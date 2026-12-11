@@ -2,11 +2,14 @@
 //!
 //! Construct one [`JavaHeaderClassifier`] per physical line, pass its borrowed
 //! content chunks to `push`, then supply the completed descriptor to `finish`.
-//! No input text is retained. Logical event assembly is a later task.
+//! Or construct [`JavaLogParser`] with an explicit profile and a fresh physical
+//! line cursor to pull finalized logical events. No input text is retained.
 
 mod header;
 mod model;
+mod parser;
 mod timestamp;
 
 pub use header::{HeaderClassification, HeaderError, JavaHeaderClassifier};
 pub use model::*;
+pub use parser::{JavaLogParser, JavaParserError, ParserControl, ParserState};

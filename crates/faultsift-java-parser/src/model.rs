@@ -176,7 +176,7 @@ pub struct ExceptionSummary {
     pub flags: ExceptionFlags,
 }
 
-/// Fixed-size domain schema. FS-011 will assemble finalized logical events.
+/// Fixed-size domain schema for a finalized logical event.
 /// Public Rust layout is not a persistence or IPC contract.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct JavaLogEvent {

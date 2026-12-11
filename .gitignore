@@ -23,6 +23,8 @@ Thumbs.db
 # Private development and agent workflow documents
 .agents/
 **/AGENTS.md
+!/AGENTS.md
+!/crates/AGENTS.md
 !crates/faultsift-file-access/AGENTS.md
 !crates/faultsift-line-access/AGENTS.md
 !crates/faultsift-java-parser/AGENTS.md

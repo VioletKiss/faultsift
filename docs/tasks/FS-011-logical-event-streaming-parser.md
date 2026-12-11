@@ -1,6 +1,6 @@
 # FS-011: Logical Event Streaming Parser
 
-- Status: Proposed
+- Status: Implemented — local verification and independent review passed; exact-commit CI pending
 - Owner: Unassigned
 - Related ADRs: ADR-0003, ADR-0004, ADR-0005
 - Roadmap stage: M3 — Java Parsing
@@ -62,17 +62,17 @@ FS-010 provides the Java parser crate, fixed event/header model, and incremental
 
 ## Acceptance Criteria
 
-- [ ] `JavaLogParser` requires an explicit profile and owns the supplied `PhysicalLineCursor` without depending on `LineIndex`.
-- [ ] `next_event()` emits exactly one finalized event per call in source order and returns stable `Ok(None)` after EOF exhaustion.
-- [ ] A recognized next header finalizes the preceding event while retaining only fixed-size metadata for the new event's header.
-- [ ] Full and malformed headers both split events, while every topology-damaged or unrecognized physical line remains continuation or prefix fallback content.
-- [ ] Prefix content is one fallback event, a no-header file is one fallback event, and an empty file emits no event.
-- [ ] Every emitted event has exact generation, line, and physical byte ranges; parsed and malformed events have consistent `MessageSource` coordinates and fallback does not.
-- [ ] A single event containing an extremely long line, millions of continuation lines, or a whole-file fallback does not make parser-owned memory grow with event size or line count.
-- [ ] Cancellation is observed at every non-empty content chunk and empty completed line, returns no incomplete event, and leaves the parser stably cancelled.
-- [ ] Stale/source/read/overflow/invariant failures return no incomplete event and leave the parser in a stable failed state; earlier finalized events remain valid metadata.
-- [ ] Results are identical across supported scan chunk sizes, including one-byte chunks, for the same snapshot and selected profile.
-- [ ] No exception recognition, profile inference, event collection, async runtime, parser framework, persistence, Pattern, Timeline, Search, UI, or AI behavior is introduced.
+- [x] `JavaLogParser` requires an explicit profile and owns the supplied `PhysicalLineCursor` without depending on `LineIndex`.
+- [x] `next_event()` emits exactly one finalized event per call in source order and returns stable `Ok(None)` after EOF exhaustion.
+- [x] A recognized next header finalizes the preceding event while retaining only fixed-size metadata for the new event's header.
+- [x] Full and malformed headers both split events, while every topology-damaged or unrecognized physical line remains continuation or prefix fallback content.
+- [x] Prefix content is one fallback event, a no-header file is one fallback event, and an empty file emits no event.
+- [x] Every emitted event has exact generation, line, and physical byte ranges; parsed and malformed events have consistent `MessageSource` coordinates and fallback does not.
+- [x] A single event containing an extremely long line, millions of continuation lines, or a whole-file fallback does not make parser-owned memory grow with event size or line count.
+- [x] Cancellation is observed at every non-empty content chunk and empty completed line, returns no incomplete event, and leaves the parser stably cancelled.
+- [x] Stale/source/read/overflow/invariant failures return no incomplete event and leave the parser in a stable failed state; earlier finalized events remain valid metadata.
+- [x] Results are identical across supported scan chunk sizes, including one-byte chunks, for the same snapshot and selected profile.
+- [x] No exception recognition, profile inference, event collection, async runtime, parser framework, persistence, Pattern, Timeline, Search, UI, or AI behavior is introduced.
 
 ## Test Cases
 
@@ -105,6 +105,16 @@ git diff --check
 ```
 
 Inspect the parser state and tests to confirm only one current event and one fixed-size header lookahead are retained, all LF/CRLF knowledge comes from Line Access descriptors, and no API returns or stores an event collection. Required Windows and Ubuntu CI must pass for the exact pushed commit.
+
+## Implementation and Local Evidence
+
+- Branch: `feature/fs-011-logical-event-streaming-parser`, based on the completed FS-010 tip `dd524a58567c9274959a7624697cb7912ac8f2ba` because FS-010 is not yet integrated into `main`.
+- Public API: `JavaLogParser::new(profile, cursor)`, `next_event()`, `next_event_with_control(...)`, `profile()`, `generation()`, and `state()`. Control is an infallible `FnMut() -> ParserControl`; terminal calls neither read nor invoke control. The initial error preserves its lower-layer source; later failed calls return `JavaParserError::Failed`.
+- Boundary, fallback, message-coordinate, and chunk-equivalence coverage exercises all four profiles with chunks of 1, 2, 7, 31, 64, and 4096 bytes. Lifecycle tests cover cancelled lookahead, content-free lines, truncated/explicitly stale sources, stale transitions inside control, and a consumed-cursor invariant failure.
+- Fixed-block fixtures stream a 4 MiB physical line and 2,097,152 blank continuation lines for both parsed and whole-file fallback events. Production source inspection confirms only a fixed classifier, one current event, one fixed header lookahead, counters, and the cursor's configured scan buffer; no retained line/event collection exists. This is logical memory evidence, not an allocator or RSS benchmark. Checked helpers cover coordinates beyond 4 GiB, `u64::MAX`, overflow, mismatched generations, and noncontiguous coordinates.
+- Local Windows verification: `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test -p faultsift-java-parser` (28 passed), `cargo test --workspace`, `cargo tree -p faultsift-java-parser --edges normal`, and `git diff --check` passed. The prescribed unsafe scan found no matches (expected exit code 1). Cargo commands use the installed toolchain through `rtk`, with a session-only PATH adjustment; no machine-local configuration is committed.
+- The applicable root and `crates/AGENTS.md` instructions were present locally but ignored. Anchored `.gitignore` exceptions track these existing governance files as required by the repository's pre-commit rules, with whitespace-only cleanup and no instruction changes or force-adding.
+- No dependencies were added or removed. No accepted ADR decision changed. Independent `faultsift-review` verdict: `PASS_WITH_WARNINGS`, no Blocking issues; the sole remaining evidence gap is exact pushed-commit Windows/Ubuntu CI. The initially reported governance-file trailing whitespace was corrected and independently rechecked with `git diff --cached --check` before this verdict.
 
 ## Expected Files
 
