@@ -1,6 +1,6 @@
 # FS-010: Java Parser Foundation and Header Profiles
 
-- Status: Implemented — local verification and independent review passed; remote CI pending
+- Status: Completed — 2026-12-11
 - Owner: Unassigned
 - Related ADRs: ADR-0003, ADR-0004, ADR-0005
 - Roadmap stage: M3 — Java Parsing
@@ -140,9 +140,18 @@ No core, Line Access implementation, File Access implementation, desktop, UI, be
 - Added `faultsift-java-parser` with scoped instructions, fixed metadata schemas, the four explicit header profiles, descriptor/generation checks, incremental shell recognition, independent semantic field validation, and timezone-preserving timestamp conversion.
 - Added no third-party dependencies; normal dependencies are only the approved Line Access and File Access layers. The existing Windows bindings remain transitive File Access dependencies.
 - Local verification passed: `cargo fmt --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings`; `cargo test -p faultsift-java-parser` (14 passed); `cargo test --workspace` (136 passed); and `cargo tree -p faultsift-java-parser --edges normal`.
-- The required Rust unsafe search returned no matches. Staged whitespace checks are required before commit.
-- Independent `faultsift-review`: `PASS_WITH_WARNINGS`, no Blocking issues; the only warning is pending exact-commit Windows/Ubuntu CI. The reviewer independently reran the 14 parser tests and inspected the complete implementation and contract.
-- Remote verification: pending. Do not begin FS-011 until required exact-commit CI is green.
+- The required Rust unsafe search returned no matches, and `git diff --cached --check` passed for all new and changed files.
+- Independent `faultsift-review`: final verdict `PASS`, no Blocking issues or review warnings. The initial pending-CI warning was resolved by independent verification of the full implementation SHA and all three successful jobs. The reviewer independently reran the 14 parser tests, inspected the complete implementation and contract, and re-reviewed the completion-only documentation diff.
+- Implementation commit: `c16e36d27c443db3d35ef8cfbbed7ca627d83eec` on `feature/fs-010-java-parser-foundation-and-header-profiles`.
+- Exact-commit [CI run #23](https://github.com/VioletKiss/faultsift/actions/runs/48755803696) succeeded: Frontend quality, [Rust Ubuntu](https://github.com/VioletKiss/faultsift/actions/runs/48755803696/job/149882812694), and [Rust Windows](https://github.com/VioletKiss/faultsift/actions/runs/48755803696/job/149882812641). Public run metadata was correlated with the full implementation SHA; the REST API was rate-limited.
+- CI reports an existing Node.js 20 action-runtime deprecation warning; no verification was weakened. Action revision maintenance is outside FS-010.
+- M3 remains incomplete. FS-011 through FS-013 have not started; there are no open FS-010 design decisions.
+
+### Changed Files
+
+- Workspace integration: `.gitignore`, `Cargo.toml`, `Cargo.lock`.
+- Java parser: `crates/faultsift-java-parser/AGENTS.md`, `Cargo.toml`, `src/lib.rs`, `src/model.rs`, `src/header.rs`, `src/timestamp.rs`, and `tests/headers.rs`.
+- Current status and approved design: `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/adr/README.md`, ADR-0005, and task contracts FS-010 through FS-013. The M3 design and later-task contracts already existed as approved uncommitted documents when FS-010 resumed; later-task code was not implemented.
 
 ## Risks
 
