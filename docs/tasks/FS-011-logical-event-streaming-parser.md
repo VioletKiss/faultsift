@@ -1,6 +1,6 @@
 # FS-011: Logical Event Streaming Parser
 
-- Status: Implemented — local verification and independent review passed; exact-commit CI pending
+- Status: Completed — 2026-12-11
 - Owner: Unassigned
 - Related ADRs: ADR-0003, ADR-0004, ADR-0005
 - Roadmap stage: M3 — Java Parsing
@@ -114,7 +114,15 @@ Inspect the parser state and tests to confirm only one current event and one fix
 - Fixed-block fixtures stream a 4 MiB physical line and 2,097,152 blank continuation lines for both parsed and whole-file fallback events. Production source inspection confirms only a fixed classifier, one current event, one fixed header lookahead, counters, and the cursor's configured scan buffer; no retained line/event collection exists. This is logical memory evidence, not an allocator or RSS benchmark. Checked helpers cover coordinates beyond 4 GiB, `u64::MAX`, overflow, mismatched generations, and noncontiguous coordinates.
 - Local Windows verification: `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test -p faultsift-java-parser` (28 passed), `cargo test --workspace`, `cargo tree -p faultsift-java-parser --edges normal`, and `git diff --check` passed. The prescribed unsafe scan found no matches (expected exit code 1). Cargo commands use the installed toolchain through `rtk`, with a session-only PATH adjustment; no machine-local configuration is committed.
 - The applicable root and `crates/AGENTS.md` instructions were present locally but ignored. Anchored `.gitignore` exceptions track these existing governance files as required by the repository's pre-commit rules, with whitespace-only cleanup and no instruction changes or force-adding.
-- No dependencies were added or removed. No accepted ADR decision changed. Independent `faultsift-review` verdict: `PASS_WITH_WARNINGS`, no Blocking issues; the sole remaining evidence gap is exact pushed-commit Windows/Ubuntu CI. The initially reported governance-file trailing whitespace was corrected and independently rechecked with `git diff --cached --check` before this verdict.
+- No dependencies were added or removed. No accepted ADR decision changed. Independent `faultsift-review` verdict before push: `PASS_WITH_WARNINGS`, no Blocking issues; at review time the sole remaining evidence gap was exact pushed-commit Windows/Ubuntu CI, resolved below. The initially reported governance-file trailing whitespace was corrected and independently rechecked with `git diff --cached --check` before this verdict.
+
+## Completion Evidence
+
+- Implementation commit: `870e26d57bc538db3673565b130dcd10dbcb0989`, pushed to `feature/fs-011-logical-event-streaming-parser`.
+- Exact-commit [CI run 48761436223](https://github.com/VioletKiss/faultsift/actions/runs/48761436223): completed successfully. Required [Windows Rust](https://github.com/VioletKiss/faultsift/actions/runs/48761436223/job/149902102330), [Ubuntu Rust](https://github.com/VioletKiss/faultsift/actions/runs/48761436223/job/149902101794), and [Frontend quality](https://github.com/VioletKiss/faultsift/actions/runs/48761436223/job/149902102126) jobs all passed. This closes the independent review's sole remaining CI evidence warning.
+- Final independent review: `PASS`, after independently verifying the implementation commit's CI and reviewing the completion-documentation diff; no Blocking issues or warnings remain.
+- Changed files: `.gitignore`, `AGENTS.md`, `crates/AGENTS.md`, Java Parser `src/parser.rs`, `src/lib.rs`, `src/model.rs`, `tests/events.rs`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, and this task contract.
+- Remaining risks: no unresolved correctness findings or open decisions. Memory evidence is structural and functional; allocator/RSS benchmarking remains FS-013. Exception recognition remains FS-012. Integration into `main` requires explicit user approval.
 
 ## Expected Files
 
