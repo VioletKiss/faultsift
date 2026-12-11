@@ -889,6 +889,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "faultsift-java-parser"
+version = "0.0.0"
+dependencies = [
+ "faultsift-file-access",
+ "faultsift-line-access",
+]
+
+[[package]]
 name = "faultsift-line-access"
 version = "0.0.0"
 dependencies = [

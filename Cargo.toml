@@ -4,6 +4,7 @@ members = [
     "crates/faultsift-core",
     "crates/faultsift-file-access",
     "crates/faultsift-line-access",
+    "crates/faultsift-java-parser",
 ]
 resolver = "2"
 
