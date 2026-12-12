@@ -55,7 +55,7 @@ Later search, anomaly, AI, correlation, and format-expansion work remains in the
 
 [FS-041](tasks/FS-041-windows-desktop-reads.md) reduced the Windows working set and cancellation latency. [FS-042](tasks/FS-042-open-progress.md) added scan progress and cancellation feedback. Keep the 200 ms progress sampling interval. [FS-044](tasks/FS-044-desktop-error-recovery.md) added recovery from failed reads and changed files. The [pre-release regression report](acceptance/v0.1.0/regression.md) covers the integrated desktop on Windows.
 
-Defer investigation of the [FS-043 paired measurements](acceptance/v0.1.0/open-performance.md) to a separate optimization task. On 36 GiB the median paired increase was 0.62% in elapsed time and 1.1325 seconds in sampled host CPU time. Isolate scan reporting and webview sampling costs before considering changes. The 4 GiB differences reversed with run order.
+The [FS-043 paired measurements](acceptance/v0.1.0/open-performance.md) showed a median paired increase of 0.62% in elapsed time and 1.1325 seconds in sampled host CPU time on 36 GiB. The 4 GiB differences reversed with run order. [FS-045](benchmarks/progress/README.md) provides a controlled comparison of scan reporting and webview sampling. The full 36 GiB experiment remains deferred while desktop development continues.
 
 ### Product Releases
 
