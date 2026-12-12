@@ -199,6 +199,61 @@ fn overlap_and_exact_group_activity_follow_each_logical_event() {
 }
 
 #[test]
+fn pattern_activity_counts_sparse_minutes_in_time_order_and_keeps_the_first_peak() {
+    let early = "1969-12-31 23:59:59.000";
+    let middle = "1970-01-01 00:00:00.000";
+    let late = "1970-01-02 00:00:00.000";
+    let invalid = "1970-02-30 00:00:00.000";
+    let raw = [
+        classic(late, "ERROR", "A", "failed").repeat(2),
+        classic(late, "ERROR", "B", "failed").repeat(3),
+        classic(invalid, "WARN", "A", "failed"),
+        classic(middle, "ERROR", "A", "failed").repeat(2),
+        classic(invalid, "ERROR", "C", "failed").repeat(2),
+        classic(early, "WARN", "A", "failed"),
+    ]
+    .concat();
+    let f = Fixture::bytes(raw.as_bytes());
+    let t = build_timeline(f.snapshot(), CLASSIC, options(4, 3, 4), &|| false).unwrap();
+    assert_eq!(
+        t.pattern_activity(0),
+        Some(PatternActivity {
+            active_buckets: 3,
+            untimed: 1,
+            range: Some(ActivityRange {
+                first_second: -60,
+                last_second: 86_400,
+                peak_second: 0,
+                peak_count: 2,
+            }),
+        }),
+    );
+    assert_eq!(
+        t.pattern_activity(1),
+        Some(PatternActivity {
+            active_buckets: 1,
+            untimed: 0,
+            range: Some(ActivityRange {
+                first_second: 86_400,
+                last_second: 86_400,
+                peak_second: 86_400,
+                peak_count: 3,
+            }),
+        }),
+    );
+    assert_eq!(
+        t.pattern_activity(2),
+        Some(PatternActivity {
+            active_buckets: 0,
+            untimed: 2,
+            range: None
+        })
+    );
+    assert_eq!(t.pattern_activity(3), None);
+    assert_eq!(t.pattern_activity(usize::MAX), None);
+}
+
+#[test]
 fn severity_peaks_use_earliest_tied_bucket_and_ignore_untimed_counts() {
     let early = "1969-12-31 23:59:59.000";
     let late = "1970-01-01 08:00:00.000";
@@ -283,6 +338,9 @@ fn non_minute_width_aligns_to_origin_across_midnight() {
         [-7, 0, 7, 86394]
     );
     assert_eq!(timeline.pattern_buckets(86400..86401)[0].occurrences, 1);
+    let activity = timeline.pattern_activity(0).unwrap();
+    assert_eq!(activity.active_buckets, 4);
+    assert_eq!(activity.range.unwrap().peak_second, -7);
 }
 #[test]
 fn fatal_is_only_pattern_activity_and_civil_time_stays_local() {

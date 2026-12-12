@@ -3,7 +3,7 @@ mod error;
 mod session;
 #[cfg(test)]
 mod tests;
-use document::{Bucket, Document, Evidence, Group, Page, Profile, Sample, Summary};
+use document::{Activity, Bucket, Document, Evidence, Group, Page, Profile, Sample, Summary};
 use error::{CommandError, Reply};
 use session::{Progress, Sessions};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
@@ -90,6 +90,10 @@ async fn pattern_page(
     query(app, id, move |doc| doc.groups(bucket, page)).await
 }
 #[tauri::command]
+async fn pattern_activity(app: AppHandle, id: String, index: usize) -> Reply<Activity> {
+    query(app, id, move |doc| doc.pattern_activity(index)).await
+}
+#[tauri::command]
 async fn source_page(
     app: AppHandle,
     id: String,
@@ -113,6 +117,7 @@ pub fn run() {
             close_log,
             timeline_page,
             pattern_page,
+            pattern_activity,
             source_page
         ])
         .run(tauri::generate_context!())

@@ -426,6 +426,59 @@ function Original({ data, hex }: { data: Evidence; hex: boolean }) {
     </pre>
   );
 }
+function Activity({
+  doc,
+  index,
+  invalidate,
+}: {
+  doc: Summary;
+  index: number;
+  invalidate: Invalidate;
+}) {
+  const { data, error, retry } = useRead(
+    useCallback(
+      () => call("pattern_activity", { id: doc.id, index }),
+      [doc.id, index],
+    ),
+    invalidate,
+  );
+  if (!data) return <LoadState label="模式活动" error={error} retry={retry} />;
+  const { range } = data;
+  const minute = (seconds: number) => stamp(seconds).slice(0, -3);
+  return (
+    <aside className="activity" aria-label="模式活动">
+      <div>
+        <strong>此模式 · 全文件 · {doc.utc ? "UTC" : "日志本地时间"}</strong>
+        {range ? (
+          <span>活跃 {data.activeMinutes.toLocaleString("zh-CN")} 分钟</span>
+        ) : (
+          <span>没有可定位的分钟</span>
+        )}
+        {data.untimed !== "0" && (
+          <span>无有效时间 {number(data.untimed)} 次</span>
+        )}
+      </div>
+      {range && (
+        <div>
+          {range.first !== range.last && (
+            <>
+              <span>
+                最早 <time>{minute(range.first)}</time>
+              </span>
+              <span>
+                最晚 <time>{minute(range.last)}</time>
+              </span>
+            </>
+          )}
+          <span>
+            峰值 <time>{minute(range.peak)}</time> ·{" "}
+            <b>{number(range.count)} 次</b>
+          </span>
+        </div>
+      )}
+    </aside>
+  );
+}
 function SourcePanel({
   doc,
   group,
@@ -470,6 +523,7 @@ function SourcePanel({
           ))}
         </div>
       </header>
+      <Activity doc={doc} index={group.index} invalidate={invalidate} />
       {data ? (
         <>
           <div className="source-toolbar">

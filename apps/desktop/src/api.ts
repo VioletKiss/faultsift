@@ -51,6 +51,11 @@ export type Group = {
   count: string;
   global: string;
 };
+export type PatternActivity = {
+  activeMinutes: number;
+  untimed: string;
+  range: { first: number; last: number; peak: number; count: string } | null;
+};
 export type Evidence = {
   start: string;
   bytes: number[];
@@ -73,6 +78,7 @@ type Commands = {
     { id: string; bucket: number | null; page: number },
     Page<Group>,
   ];
+  pattern_activity: [{ id: string; index: number }, PatternActivity];
   source_page: [
     { id: string; index: number; sample: Sample; page: number },
     Evidence,

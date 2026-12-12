@@ -97,6 +97,22 @@ pub struct PatternBucket {
     pub group_index: usize,
     pub occurrences: u64,
 }
+/// Whole-snapshot activity for one group. Gaps do not count as active buckets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PatternActivity {
+    pub active_buckets: usize,
+    pub untimed: u64,
+    /// Absent when no occurrence has a usable timestamp.
+    pub range: Option<ActivityRange>,
+}
+/// Chronological bucket starts on the timeline's axis, independent of file order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActivityRange {
+    pub first_second: i64,
+    pub last_second: i64,
+    pub peak_second: i64,
+    pub peak_count: u64,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CapacityResource {
     Buckets,
@@ -193,6 +209,32 @@ impl Timeline {
     /// Group activity in the same window, ordered by bucket start and group index.
     pub fn pattern_buckets(&self, seconds: Range<i64>) -> &[PatternBucket] {
         window(&self.activity, seconds, self.width, |b| b.start_second)
+    }
+    /// Summarize one group in a single pass over occupied pairs. Unknown indices return None.
+    pub fn pattern_activity(&self, index: usize) -> Option<PatternActivity> {
+        let group = self.patterns.groups(index..index.checked_add(1)?)?.next()?;
+        let mut result = PatternActivity {
+            active_buckets: 0,
+            untimed: group.count,
+            range: None,
+        };
+        for row in self.activity.iter().filter(|row| row.group_index == index) {
+            // Each timed occurrence belongs to exactly one (bucket, group) pair.
+            result.untimed = result.untimed.checked_sub(row.occurrences)?;
+            result.active_buckets += 1;
+            let range = result.range.get_or_insert(ActivityRange {
+                first_second: row.start_second,
+                last_second: row.start_second,
+                peak_second: row.start_second,
+                peak_count: row.occurrences,
+            });
+            range.last_second = row.start_second;
+            if row.occurrences > range.peak_count {
+                range.peak_second = row.start_second;
+                range.peak_count = row.occurrences;
+            }
+        }
+        Some(result)
     }
 }
 

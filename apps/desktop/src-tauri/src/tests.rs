@@ -203,6 +203,41 @@ fn pages_filter_exact_bucket_and_link_to_global_first_last_samples() {
 }
 
 #[test]
+fn activity_uses_global_group_identity_and_preserves_file_order_samples() {
+    let invalid = row(0, "A", "same").replace("1970-01-01", "1970-02-30");
+    let log = [
+        row(5, "B", "other"),
+        row(9, "A", "same"),
+        invalid.clone(),
+        row(0, "A", "same").repeat(2),
+        invalid.replace("same", "untimed"),
+    ]
+    .concat();
+    let f = Fixture::new(log.as_bytes());
+    let d = f.document();
+    let index = d.groups(Some(540), 0).unwrap().rows[0].index;
+    assert_eq!(index, 1);
+    let activity = tauri::ipc::InvokeError::from(d.pattern_activity(index).unwrap()).0;
+    assert_eq!(activity["activeMinutes"], 2);
+    assert_eq!(activity["untimed"], "1");
+    assert_eq!(activity["range"]["first"], 0);
+    assert_eq!(activity["range"]["last"], 540);
+    assert_eq!(activity["range"]["peak"], 0);
+    assert_eq!(activity["range"]["count"], "2");
+    assert_eq!(d.evidence(index, Sample::First, 0).unwrap().first_line, "2");
+    assert_eq!(d.evidence(index, Sample::Last, 0).unwrap().first_line, "5");
+    let untimed = tauri::ipc::InvokeError::from(d.pattern_activity(2).unwrap()).0;
+    assert_eq!(untimed["activeMinutes"], 0);
+    assert_eq!(untimed["untimed"], "1");
+    assert!(untimed.get("range").unwrap().is_null());
+    check_error(
+        d.pattern_activity(usize::MAX).err().unwrap(),
+        "other",
+        "模式编号超出范围",
+    );
+}
+
+#[test]
 fn peak_summary_uses_sparse_pages_for_both_severities() {
     let mut log = String::new();
     for minute in (0..34).step_by(2) {

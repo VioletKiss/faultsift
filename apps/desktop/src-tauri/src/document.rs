@@ -86,6 +86,20 @@ pub(crate) struct Group {
     count: String,
     global: String,
 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Activity {
+    active_minutes: usize,
+    untimed: String,
+    range: Option<ActivityRange>,
+}
+#[derive(Serialize)]
+struct ActivityRange {
+    first: i64,
+    last: i64,
+    peak: i64,
+    count: String,
+}
 #[derive(Copy, Clone, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Sample {
@@ -246,6 +260,22 @@ impl Document {
             });
         }
         Ok(Page { rows, total })
+    }
+    pub fn pattern_activity(&self, index: usize) -> Reply<Activity> {
+        let activity = self
+            .timeline
+            .pattern_activity(index)
+            .ok_or("模式编号超出范围")?;
+        Ok(Activity {
+            active_minutes: activity.active_buckets,
+            untimed: activity.untimed.to_string(),
+            range: activity.range.map(|r| ActivityRange {
+                first: r.first_second,
+                last: r.last_second,
+                peak: r.peak_second,
+                count: r.peak_count.to_string(),
+            }),
+        })
     }
     // Shift only a boundary lying strictly inside a valid UTF-8 scalar.
     fn boundary(&self, at: u64) -> Reply<u64> {
