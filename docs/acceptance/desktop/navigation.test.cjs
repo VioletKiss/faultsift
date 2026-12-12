@@ -5,7 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { probePort, connect } = require("../v0.1.0/run_desktop.cjs");
 const { runIsolated } = require("./run_navigation.cjs");
-const { fixture } = require("./navigation.cjs");
+const { fixture, expectedPage, verifyByte } = require("./navigation.cjs");
 
 function scratch(t) {
   const prefix = path.join(os.tmpdir(), "faultsift-nav-");
@@ -18,6 +18,85 @@ function scratch(t) {
 test("the fixture is small and spans multiple nominal source pages", () => {
   assert(Buffer.isBuffer(fixture));
   assert(fixture.length > 8192 && fixture.length < 128 * 1024);
+});
+
+test("the page ranges cover the file and keep the split UTF-8 character intact", () => {
+  const sampleStart = fixture.indexOf("1970-01-01T00:17:");
+  const sampleEnd = fixture.indexOf("1970-01-01T00:03:", sampleStart);
+  const last = fixture.lastIndexOf("1970-01-01T00:03:");
+  assert(0 < sampleStart && sampleStart < sampleEnd && sampleEnd < last);
+  const split = fixture.indexOf("界");
+  assert.equal(split, sampleStart + 3 * 8192 - 2);
+  const edges = [
+    0,
+    sampleStart,
+    sampleStart + 8192,
+    sampleStart + 2 * 8192,
+    split,
+    sampleStart + 4 * 8192,
+    fixture.length,
+  ];
+  for (let i = 0; i + 1 < edges.length; i++) {
+    assert.deepEqual(expectedPage(i - 1), {
+      start: edges[i],
+      end: edges[i + 1],
+      sampleStart,
+      sampleEnd,
+    });
+  }
+  assert.deepEqual(expectedPage(0, true), {
+    start: last,
+    end: fixture.length,
+    sampleStart: last,
+    sampleEnd: fixture.length,
+  });
+  assert.throws(() => expectedPage(-2));
+  assert.throws(() => expectedPage(5));
+  assert.throws(() => expectedPage(1, true));
+});
+
+test("a matching byte at the wrong position cannot satisfy a jump", () => {
+  const { start, end } = expectedPage(-1);
+  // The leading '1' in 1970 occurs again in the month.
+  assert.equal(fixture[0], fixture[6]);
+  const target = { text: "31", offset: 18, visible: true };
+  const state = {
+    targets: [target],
+    addressLabel: "字节 6 · 样本外",
+    focused: true,
+  };
+  verifyByte(state, 6, start, end, false);
+  for (const patch of [
+    { targets: [] },
+    { targets: [target, target] },
+    { targets: [{ ...target, offset: 0 }] },
+    { targets: [{ ...target, text: "39" }] },
+    { targets: [{ ...target, visible: false }] },
+    { addressLabel: "字节 6 · 样本内" },
+    { addressLabel: "字节 0 · 样本外" },
+    { focused: false },
+  ]) {
+    assert.throws(
+      () => verifyByte({ ...state, ...patch }, 6, start, end, false),
+      { code: "ERR_ASSERTION" },
+      JSON.stringify(patch),
+    );
+  }
+  assert.throws(() => verifyByte(state, 6, start, 6, false));
+});
+
+test("a retained marker uses page-relative hex coordinates and must clear with its label", () => {
+  const { start, end } = expectedPage(3);
+  const state = {
+    targets: [{ text: "95", offset: 3, visible: true }],
+    addressLabel: `字节 ${start + 1} · 样本内`,
+    focused: false,
+  };
+  verifyByte(state, start + 1, start, end, true, false);
+  const cleared = (s) => verifyByte(s, null, start, end, false);
+  cleared({ targets: [], addressLabel: null });
+  assert.throws(() => cleared({ ...state, targets: [] }));
+  assert.throws(() => cleared({ ...state, addressLabel: null }));
 });
 
 test("only read a complete port line, allowing either profile location", () => {

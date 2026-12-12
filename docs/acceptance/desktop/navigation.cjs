@@ -31,6 +31,11 @@ const first = Buffer.from(
 const short = Buffer.from(
   header("03") + main + frame + `Caused by: ${cause}\n` + frame,
 );
+// Replace the final three ASCII bytes of one "payments" frame prefix in
+// place. The nominal fourth page now starts inside this three-byte scalar.
+const split = 3 * pageSize - 2;
+assert.equal(first.subarray(split, split + 3).toString(), "nts");
+assert.equal(first.write("界", split), 3);
 const fixture = Buffer.concat([prelude, first, short, short]);
 assert(fixture.length < 128 * 1024);
 assert(
@@ -39,7 +44,60 @@ assert(
     .equals(Buffer.from(cause)),
 );
 
+// Explicit fixture edges, including the prelude before the first sample.
+const edges = [
+  0,
+  prelude.length,
+  prelude.length + pageSize,
+  prelude.length + 2 * pageSize,
+  prelude.length + split,
+  prelude.length + 4 * pageSize,
+  fixture.length,
+];
+function expectedPage(page, last = false) {
+  if (last) {
+    assert.equal(page, 0);
+    const start = fixture.length - short.length;
+    return {
+      start,
+      end: fixture.length,
+      sampleStart: start,
+      sampleEnd: fixture.length,
+    };
+  }
+  assert(Number.isInteger(page) && page >= -1 && page <= 4);
+  return {
+    start: edges[page + 1],
+    end: edges[page + 2],
+    sampleStart: prelude.length,
+    sampleEnd: prelude.length + first.length,
+  };
+}
+
+function verifyByte(state, address, start, end, inside, reveal = true) {
+  if (address === null) {
+    assert.equal(state.targets.length, 0);
+    assert.equal(state.addressLabel, null);
+    return;
+  }
+  assert(Number.isInteger(address) && start <= address && address < end);
+  assert.equal(state.targets.length, 1);
+  const [target] = state.targets;
+  assert.equal(target.offset, (address - start) * 3, "hex marker position");
+  assert.equal(
+    target.text,
+    fixture.subarray(address, address + 1).toString("hex"),
+  );
+  assert.equal(
+    state.addressLabel,
+    `字节 ${address} · ${inside ? "样本内" : "样本外"}`,
+  );
+  if (reveal)
+    assert(state.focused && target.visible, "byte focus and visibility");
+}
+
 function render(bytes, hex) {
+  if (!bytes.length) return "";
   return hex ? bytes.toString("hex").match(/../g).join(" ") : bytes.toString();
 }
 
@@ -50,6 +108,27 @@ function readEvidence() {
   const mark = $(".source-text mark");
   const active = $(".source-nav button:focus");
   const rect = active?.getBoundingClientRect();
+  const targets = [...source.querySelectorAll("[data-byte-target]")].map(
+    (node) => {
+      const range = document.createRange();
+      range.selectNodeContents(source);
+      range.setEndBefore(node);
+      const r = node.getBoundingClientRect();
+      const box = source.getBoundingClientRect();
+      return {
+        text: node.textContent,
+        offset: range.toString().length,
+        kind: node.closest("[data-class]")?.dataset.class ?? null,
+        visible:
+          r.height > 0 &&
+          r.width > 0 &&
+          r.top >= Math.max(0, box.top) - 1 &&
+          r.bottom <= Math.min(innerHeight, box.bottom) + 1 &&
+          r.left >= Math.max(0, box.left) - 1 &&
+          r.right <= Math.min(innerWidth, box.right) + 1,
+      };
+    },
+  );
   const tokens = [...mark.querySelectorAll("[data-class]")].map((node) => {
     const range = document.createRange();
     range.selectNodeContents(mark);
@@ -73,6 +152,8 @@ function readEvidence() {
   });
   return {
     tokens,
+    targets,
+    addressLabel: $(".byte-jump [role=status]")?.textContent ?? null,
     focused: document.activeElement === source,
     control: active && {
       label: active.textContent,
@@ -136,12 +217,17 @@ async function verifyNavigation({ socket, evaluate }, pick, checks) {
       jump = false,
       control,
       disabled = false,
+      address = null,
+      reveal = true,
     } = {},
   ) {
-    const local = page * pageSize;
-    const start = last ? fixture.length - short.length : prelude.length + local;
-    const bytes = fixture.subarray(start, start + pageSize);
-    const selected = (last ? short : first).subarray(local, local + pageSize);
+    const { start, end, sampleStart, sampleEnd } = expectedPage(page, last);
+    const local = start - sampleStart;
+    const bytes = fixture.subarray(start, end);
+    const selected = fixture.subarray(
+      Math.max(start, sampleStart),
+      Math.min(end, sampleEnd),
+    );
     const stamp = minute ? "1970-01-01 00:" + minute : null;
     const count = minute === "03" ? "2 / 3" : minute === "17" ? "1 / 3" : "3";
     await wait(
@@ -173,7 +259,16 @@ async function verifyNavigation({ socket, evaluate }, pick, checks) {
     assert.equal(state.count, count);
     assert.equal(state.sample, last ? "末个样本" : "首个样本");
     const sampleMinute = last ? "03" : "17";
-    assert(state.cue.includes("1970-01-01 00:" + sampleMinute), name);
+    assert(
+      state.cue.includes(
+        "样本时间 1970-01-01 00:" + sampleMinute + ":00.000 UTC+00:00",
+      ),
+      name,
+    );
+    assert(
+      state.cue.includes("样本分钟 1970-01-01 00:" + sampleMinute + " · UTC"),
+      name,
+    );
     if (minute)
       assert(
         state.cue.includes(
@@ -182,8 +277,6 @@ async function verifyNavigation({ socket, evaluate }, pick, checks) {
         name,
       );
     assert.equal(state.hex, String(hex));
-    const sampleStart = start - local;
-    const sampleEnd = sampleStart + (last ? short : first).length;
     assert(
       state.sampleRange.endsWith(`字节 [${sampleStart}, ${sampleEnd})`),
       name,
@@ -200,6 +293,23 @@ async function verifyNavigation({ socket, evaluate }, pick, checks) {
     );
     assert(state.page === render(bytes, hex), name + " page bytes");
     assert(state.selected === render(selected, hex), name + " sample bytes");
+    verifyByte(
+      state,
+      address,
+      start,
+      end,
+      address >= sampleStart && address < sampleEnd,
+      reveal,
+    );
+    if (address !== null) {
+      const relative = address - sampleStart;
+      assert.equal(
+        state.targets[0].kind,
+        !last && relative >= causeStart && relative < causeStart + cause.length
+          ? "cause"
+          : null,
+      );
+    }
 
     // The primary class is on page one. The cause spans pages four and five.
     const hasToken = !last && [0, 3, 4].includes(page);
@@ -220,7 +330,13 @@ async function verifyNavigation({ socket, evaluate }, pick, checks) {
       );
       if (jump) assert(state.focused && token.visible, name + " token focus");
     }
-    checks.push({ name, start, selectedBytes: selected.length, count });
+    checks.push({
+      name,
+      start,
+      selectedBytes: selected.length,
+      count,
+      address,
+    });
   }
 
   send("Emulation.setDeviceMetricsOverride", {
@@ -269,6 +385,56 @@ async function verifyNavigation({ socket, evaluate }, pick, checks) {
   await check("hex end", "17", { page: 4, hex: true });
   await enter(".exception-detail button", "主链最深原因");
   await check("hex start", "17", { page: 3, hex: true, jump: true });
+
+  async function submitByte(address) {
+    const field = "document.querySelector('.byte-jump input')";
+    await evaluate(`${field}.focus(); ${field}.select()`);
+    send("Input.insertText", { text: String(address) });
+    await wait(
+      "byte entry",
+      `${field}.value === '${address}' && document.activeElement === ${field}`,
+    );
+    pressEnter();
+  }
+  async function locate(name, address, page) {
+    await submitByte(address);
+    await wait(
+      name,
+      `document.querySelector('.byte-jump [role=status]')?.textContent.startsWith('字节 ${address} ·')`,
+    );
+    await check(name, "17", { page, hex: true, address });
+  }
+  const nested = prelude.length + causeStart + 2;
+  await locate("inside cause", nested, 3);
+  await enter(".evidence header button", "返回所选模式");
+  await wait(
+    "selected row",
+    "!!document.querySelector('.pattern[aria-pressed=true]:focus')",
+  );
+  await enter(".patterns footer button", "查看所选原文");
+  await wait(
+    "reader heading",
+    "!!document.querySelector('.evidence h2:focus')",
+  );
+  const retained = { page: 3, hex: true, address: nested, reveal: false };
+  await check("return to marker", "17", retained);
+  await submitByte(fixture.length);
+  await wait("past EOF", "!!document.querySelector('.byte-jump [role=alert]')");
+  await check("reject past EOF", "17", retained);
+  await locate("file start", 0, -1);
+  await enter(".source-nav button", "回到样本");
+  await check("clear marker on return", "17", {
+    hex: true,
+    control: "回到样本",
+    disabled: true,
+  });
+  const lead = prelude.length + split;
+  await locate("before shifted scalar", lead - 1, 2);
+  await locate("shifted lead", lead, 3);
+  await locate("shifted continuation", lead + 1, 3);
+  await enter(".source-toolbar button", "十六进制");
+  await check("clear marker in text", "17", { page: 3 });
+  await locate("file end", fixture.length - 1, 4);
 }
 
-module.exports = { fixture, verifyNavigation };
+module.exports = { fixture, expectedPage, verifyByte, verifyNavigation };
