@@ -33,6 +33,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: python -B docs/releases/check_version.py v0.1.0
       - run: python -B docs/releases/check_notices.py
+        env:
+          CARGO_TERM_COLOR: always
       - name: Build locked ${{ matrix.format }} installer
         run: pnpm tauri build --ci --bundles ${{ matrix.format }} -- --locked
       - name: Install, open synthetic logs and uninstall

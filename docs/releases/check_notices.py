@@ -16,8 +16,9 @@ def run(*command):
 
 
 def dependencies():
+    # The CI toolchain enables ANSI color even on pipes, including the (*) suffix.
     tree = run(
-        "cargo", "tree", "--locked", "--target", "x86_64-pc-windows-msvc",
+        "cargo", "tree", "--color", "never", "--locked", "--target", "x86_64-pc-windows-msvc",
         "-p", "faultsift-desktop", "--features", "tauri/custom-protocol",
         "--edges", "normal,no-proc-macro", "--prefix", "none", "--format", "{p} {l}",
     )
