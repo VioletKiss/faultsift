@@ -1572,6 +1572,156 @@ describe("desktop investigation", () => {
     ]);
   });
 
+  async function openFrequencyFixture(readTarget?: () => Promise<void>) {
+    const huge = "9007199254740993";
+    const common = { ...group, global: "9007199254740999" };
+    const leader = {
+      ...group,
+      index: 79,
+      logger: "payments.Worker",
+      global: "9007199254740996",
+    };
+    const tied = { ...group, index: 80, logger: "other.Worker", count: "3" };
+    const first = { ...group, index: 75, logger: "events.Queue" };
+    const invoke = bridge(async (cmd, args) => {
+      if (cmd === "open_log") return { ...doc, groups: 81 };
+      if (cmd === "timeline_page")
+        return {
+          total: 2,
+          rows: [
+            { ...timeline.rows[0], patterns: "7", groups: 3 },
+            {
+              ...timeline.rows[0],
+              start: 120,
+              patterns: "9007199254741034",
+              groups: 42,
+            },
+          ],
+        };
+      if (cmd === "pattern_page") {
+        if (args.bucket === null)
+          return { rows: [common], total: 81, mostFrequent: null };
+        if (args.bucket === 60)
+          return {
+            total: 3,
+            rows: [common, { ...leader, count: "3" }, tied],
+            mostFrequent: { index: 79, count: "3", page: 0, tied: true },
+          };
+        if (args.page === 2) await readTarget?.();
+        return {
+          total: 42,
+          rows:
+            args.page === 2 ? [first, { ...leader, count: huge }] : [common],
+          mostFrequent: { index: 79, count: huge, page: 2, tied: false },
+        };
+      }
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "pattern_neighbors") return neighbors;
+      if (cmd === "source_page")
+        return { ...evidence, bytes: [args.sample === "last" ? 76 : 65] };
+    });
+    render(<App />);
+    openFile();
+    await screen.findByRole("button", { name: /orders.Service/ });
+    expect(screen.queryByRole("button", { name: /最高频/ })).toBeNull();
+    return invoke;
+  }
+
+  it("focuses the first tied minute leader and preserves its last sample on a repeated jump", async () => {
+    const invoke = await openFrequencyFixture();
+    fireEvent.click(screen.getByRole("button", { name: /^1970-01-01 00:01/ }));
+    const jump = await screen.findByRole("button", {
+      name: "定位并列最高频 · 3 次",
+    });
+    expect(jump.title).toContain("按列表顺序定位第一个");
+    const row = screen.getByRole("button", { name: /payments.Worker/ });
+    jump.focus();
+    fireEvent.click(jump);
+    await screen.findByLabelText("日志原文");
+    expect(row).toHaveFocus();
+    expect(row).toHaveAttribute("aria-pressed", "true");
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "pattern_page"),
+    ).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "末个样本" }));
+    fireEvent.click(await screen.findByRole("button", { name: "十六进制" }));
+    const source = screen.getByLabelText("日志原文");
+    expect(source.textContent).toBe("4c");
+    const calls = invoke.mock.calls.length;
+    jump.focus();
+    fireEvent.click(jump);
+    expect(row).toHaveFocus();
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    expect(source.textContent).toBe("4c");
+    expect(invoke).toHaveBeenCalledTimes(calls);
+  });
+
+  it("retries the exact scoped leader page and respects focus moved during the read", async () => {
+    const incoming = deferred<void>();
+    let attempts = 0;
+    const invoke = await openFrequencyFixture(async () => {
+      if (++attempts === 1) throw temporary;
+      await incoming.promise;
+    });
+    const minute = screen.getByRole("button", { name: /^1970-01-01 00:02/ });
+    fireEvent.click(minute);
+    const jump = await screen.findByRole("button", {
+      name: "定位最高频 · 9,007,199,254,740,993 次",
+    });
+    fireEvent.click(screen.getByRole("button", { name: /orders.Service/ }));
+    await screen.findByLabelText("日志原文");
+    fireEvent.click(jump);
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "重试读取故障模式" }),
+    );
+    minute.focus();
+    await act(async () => incoming.resolve());
+    await screen.findByLabelText("日志原文");
+    expect(minute).toHaveFocus();
+    expect(minute).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByRole("button", { name: /payments.Worker/, pressed: true }),
+    ).toBeVisible();
+    expect(invoke).toHaveBeenCalledWith("source_page", {
+      id: doc.id,
+      index: 79,
+      sample: "first",
+      page: 0,
+    });
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === "pattern_page")
+        .map(([, args]) => [args.bucket, args.page]),
+    ).toEqual([
+      [null, 0],
+      [120, 0],
+      [120, 2],
+      [120, 2],
+    ]);
+  });
+
+  it("discards a pending leader jump when another minute supersedes it", async () => {
+    const late = deferred<void>();
+    const invoke = await openFrequencyFixture(() => late.promise);
+    fireEvent.click(screen.getByRole("button", { name: /^1970-01-01 00:02/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /定位最高频/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^1970-01-01 00:01/ }));
+    const row = await screen.findByRole("button", { name: /orders.Service/ });
+    row.focus();
+    fireEvent.click(row);
+    const source = await screen.findByLabelText("日志原文");
+    await act(async () => late.resolve());
+    expect(row).toHaveFocus();
+    expect(row).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === "source_page")
+        .map(([, args]) => args.index),
+    ).toEqual([0]);
+  });
+
   it("distinguishes matching events from distinct groups without requesting pattern previews per minute", async () => {
     const rows = [
       { start: -60, warn: "1", error: "0", patterns: "0", groups: 0 },

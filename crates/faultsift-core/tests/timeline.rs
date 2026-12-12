@@ -254,6 +254,45 @@ fn pattern_activity_counts_sparse_minutes_in_time_order_and_keeps_the_first_peak
 }
 
 #[test]
+fn frequent_pattern_keeps_the_first_exact_maximum_and_resets_an_earlier_tie() {
+    let row = |group_index, occurrences| PatternBucket {
+        start_second: -60,
+        group_index,
+        occurrences,
+    };
+    let large = 1_u64 << 53;
+    let rows = [
+        row(1, large),
+        row(4, large),
+        row(7, large + 1),
+        row(9, large + 1),
+        row(10, 1),
+    ];
+    assert_eq!(FrequentPattern::in_bucket(&[]), None);
+    assert_eq!(
+        FrequentPattern::in_bucket(&[
+            row(1, 1),
+            PatternBucket {
+                start_second: 0,
+                ..row(2, 2)
+            }
+        ]),
+        None
+    );
+    let best = FrequentPattern {
+        group_index: 7,
+        position: 2,
+        occurrences: large + 1,
+        tied: false,
+    };
+    assert_eq!(FrequentPattern::in_bucket(&rows[..3]), Some(best));
+    assert_eq!(
+        FrequentPattern::in_bucket(&rows),
+        Some(FrequentPattern { tied: true, ..best })
+    );
+}
+
+#[test]
 fn pattern_neighbors_require_an_exact_pair_and_skip_other_groups_and_gaps() {
     let raw = [
         classic("1970-01-01 00:01:00.000", "WARN", "other", "x"),

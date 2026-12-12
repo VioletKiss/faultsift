@@ -220,8 +220,39 @@ fn adjacent_minutes_distinguish_pattern_occurrences_from_distinct_groups() {
         let bucket = &page["rows"][index];
         assert_eq!(bucket["patterns"], occurrences);
         assert_eq!(bucket["groups"], groups);
-        assert_eq!(d.groups(Some(index as i64 * 60), 0).unwrap().total, groups);
+        let scoped = d.groups(Some(index as i64 * 60), 0).unwrap();
+        assert_eq!(scoped.total, groups);
+        let reply = tauri::ipc::InvokeError::from(scoped).0;
+        assert!(reply.get("mostFrequent").unwrap().is_null());
     }
+    let global = tauri::ipc::InvokeError::from(d.groups(None, 0).unwrap()).0;
+    assert!(global.get("mostFrequent").unwrap().is_null());
+    assert!(page.get("mostFrequent").is_none());
+}
+
+#[test]
+fn most_frequent_uses_minute_counts_and_keeps_the_first_of_a_cross_page_tie() {
+    let mut log = row(1, "global", "failed").repeat(5);
+    log.push_str(&row(0, "global", "failed"));
+    log.push_str(&row(0, "first", "failed").repeat(2));
+    for n in 2..20 {
+        log.push_str(&row(0, &format!("other{n}"), "failed"));
+    }
+    log.push_str(&row(0, "second", "failed").repeat(2));
+    let f = Fixture::new(log.as_bytes());
+    let d = f.document();
+    let page = |n| tauri::ipc::InvokeError::from(d.groups(Some(0), n).unwrap()).0;
+    let first = page(0);
+    let second = page(1);
+    assert_eq!(first["rows"][0]["global"], "6");
+    assert_eq!(first["rows"][0]["count"], "1");
+    assert_eq!(second["rows"][0]["count"], "2");
+    let target = &first["mostFrequent"];
+    assert_eq!(target, &second["mostFrequent"]);
+    assert_eq!(target["index"], 1);
+    assert_eq!(target["page"], 0);
+    assert_eq!(target["count"], "2");
+    assert_eq!(target["tied"], true);
 }
 
 #[test]
@@ -276,6 +307,12 @@ fn activity_targets_resolve_sparse_pages_and_minute_local_group_positions() {
     let d = f.document();
     let index = d.groups(None, 2).unwrap().rows[0].index;
     assert_eq!(index, 40);
+    let scoped = tauri::ipc::InvokeError::from(d.groups(Some(46 * 60), 0).unwrap()).0;
+    let target = &scoped["mostFrequent"];
+    assert_eq!(target["index"], index);
+    assert_eq!(target["page"], 1);
+    assert_eq!(target["count"], "3");
+    assert_eq!(target["tied"], false);
     let activity = tauri::ipc::InvokeError::from(d.pattern_activity(index).unwrap()).0;
     assert_eq!(activity["range"]["count"], "3");
     // In file order the first sample is at the peak, and the last is before the epoch.

@@ -97,6 +97,41 @@ pub struct PatternBucket {
     pub group_index: usize,
     pub occurrences: u64,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrequentPattern {
+    pub group_index: usize,
+    /// Zero-based position within the bucket's group order.
+    pub position: usize,
+    pub occurrences: u64,
+    pub tied: bool,
+}
+impl FrequentPattern {
+    /// First maximum in a single bucket from [`Timeline::pattern_buckets`].
+    /// Returns None for empty input or rows spanning multiple buckets.
+    pub fn in_bucket(rows: &[PatternBucket]) -> Option<Self> {
+        let mut best = rows.first()?;
+        let mut position = 0;
+        let mut tied = false;
+        for (i, row) in rows.iter().enumerate().skip(1) {
+            if row.start_second != best.start_second {
+                return None;
+            }
+            if row.occurrences > best.occurrences {
+                best = row;
+                position = i;
+                tied = false;
+            } else if row.occurrences == best.occurrences {
+                tied = true;
+            }
+        }
+        Some(Self {
+            group_index: best.group_index,
+            position,
+            occurrences: best.occurrences,
+            tied,
+        })
+    }
+}
 /// Whole-snapshot activity for one group. Gaps do not count as active buckets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PatternActivity {

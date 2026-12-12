@@ -443,6 +443,16 @@ kbd {
 .pattern-grid {
   grid-template-columns: minmax(0, 1fr) max-content;
 }
+.patterns header {
+  flex-wrap: wrap;
+}
+.frequent-pattern {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: 0.84rem;
+  color: #174587;
+  font-variant-numeric: tabular-nums;
+}
 .column-labels {
   color: #526781;
   background: #f3f6fa;

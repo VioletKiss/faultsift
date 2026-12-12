@@ -38,6 +38,12 @@ export type Summary = {
   warnPeak: Peak | null;
 };
 export type Page<T> = { rows: T[]; total: number };
+type FrequentPattern = {
+  index: number;
+  page: number;
+  count: string;
+  tied: boolean;
+};
 export type Bucket = {
   start: number;
   warn: string;
@@ -100,7 +106,7 @@ type Commands = {
   timeline_page: [{ id: string; page: number }, Page<Bucket>];
   pattern_page: [
     { id: string; bucket: number | null; page: number },
-    Page<Group>,
+    Page<Group> & { mostFrequent: FrequentPattern | null },
   ];
   pattern_activity: [{ id: string; index: number }, PatternActivity];
   pattern_neighbors: [

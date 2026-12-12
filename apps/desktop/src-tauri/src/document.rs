@@ -2,7 +2,7 @@ use crate::error::Reply;
 use faultsift_core::{
     patterns::{AggregateOptions, PatternBudget, PatternGroup},
     timeline::{
-        SeverityPeak, SeverityPeaks, TimeAxis, Timeline, TimelineOptions,
+        FrequentPattern, SeverityPeak, SeverityPeaks, TimeAxis, Timeline, TimelineOptions,
         build_timeline_with_progress,
     },
 };
@@ -79,6 +79,30 @@ pub(crate) struct Bucket {
     error: String,
     patterns: String,
     groups: usize,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PatternPage {
+    pub rows: Vec<Group>,
+    pub total: usize,
+    most_frequent: Option<MostFrequent>,
+}
+#[derive(Serialize)]
+struct MostFrequent {
+    index: usize,
+    page: usize,
+    count: String,
+    tied: bool,
+}
+impl From<FrequentPattern> for MostFrequent {
+    fn from(pattern: FrequentPattern) -> Self {
+        Self {
+            index: pattern.group_index,
+            page: pattern.position / GROUP_ROWS,
+            count: pattern.occurrences.to_string(),
+            tied: pattern.tied,
+        }
+    }
 }
 #[derive(Serialize)]
 pub(crate) struct Group {
@@ -298,7 +322,7 @@ impl Document {
             page: (class.offset().get() - first.offset().get()) / CHUNK,
         }))
     }
-    pub fn groups(&self, bucket: Option<i64>, page: usize) -> Reply<Page<Group>> {
+    pub fn groups(&self, bucket: Option<i64>, page: usize) -> Reply<PatternPage> {
         let activity = if let Some(t) = bucket {
             let end = t.checked_add(WIDTH).ok_or("时间桶超出范围")?;
             if t.rem_euclid(WIDTH) != 0 || self.timeline.buckets(t..end).is_empty() {
@@ -335,7 +359,16 @@ impl Document {
                 global: group.count.to_string(),
             });
         }
-        Ok(Page { rows, total })
+        let most_frequent = activity
+            .filter(|rows| rows.len() > 1)
+            .and_then(FrequentPattern::in_bucket)
+            .filter(|pattern| pattern.occurrences > 1)
+            .map(MostFrequent::from);
+        Ok(PatternPage {
+            rows,
+            total,
+            most_frequent,
+        })
     }
     fn minute_target(&self, start: i64, index: usize) -> Reply<MinuteTarget> {
         let end = start.checked_add(WIDTH).ok_or("时间桶超出范围")?;
@@ -490,6 +523,18 @@ fn source_window(anchor: u64, page: i64, len: u64) -> Reply<std::ops::Range<u64>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn frequent_pattern_pages_use_local_positions_and_exact_counts() {
+        let target = MostFrequent::from(FrequentPattern {
+            group_index: 2 * GROUP_ROWS,
+            position: GROUP_ROWS,
+            occurrences: (1_u64 << 53) + 1,
+            tied: true,
+        });
+        assert_eq!(target.page, 1);
+        assert_eq!(target.count, "9007199254740993");
+    }
+
     #[test]
     fn peak_pages_follow_occupied_rows_and_keep_exact_counts() {
         let peak = Peak::from(SeverityPeak {

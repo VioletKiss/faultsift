@@ -2,6 +2,7 @@ import {
   Fragment,
   type ReactNode,
   type Ref,
+  type RefObject,
   useCallback,
   useEffect,
   useId,
@@ -454,6 +455,10 @@ function ExceptionHint({ exception }: { exception: Group["exception"] }) {
     </small>
   );
 }
+function focusPattern(row: HTMLButtonElement | null) {
+  row?.focus({ preventScroll: true });
+  row?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+}
 function PatternPanel({
   doc,
   invalidate,
@@ -467,7 +472,7 @@ function PatternPanel({
   doc: Summary;
   invalidate: Invalidate;
   position: TimelinePosition;
-  heading: Ref<HTMLHeadingElement>;
+  heading: RefObject<HTMLHeadingElement | null>;
   page: number;
   setPage: (page: number) => void;
   group: Group | null;
@@ -483,9 +488,54 @@ function PatternPanel({
   );
   const data = res.data;
   const selectedRow = useRef<HTMLButtonElement>(null);
+  const frequent = data?.mostFrequent;
+  const pending = useRef<{
+    position: TimelinePosition;
+    page: number;
+    index: number;
+  } | null>(null);
   useLayoutEffect(() => {
     revealRow(selectedRow.current);
   }, [position, data]);
+  useLayoutEffect(() => {
+    const target = pending.current;
+    if (!target) return;
+    // A minute can be revisited while an earlier request is in flight.
+    if (target.position !== position || target.page !== page) {
+      pending.current = null;
+      return;
+    }
+    if (!data) return;
+    if (!group) {
+      const row = data.rows.find((g) => g.index === target.index);
+      if (row) {
+        choose(row);
+        return;
+      }
+    }
+    pending.current = null;
+    if (
+      group?.index === target.index &&
+      document.activeElement === heading.current
+    )
+      focusPattern(selectedRow.current);
+  }, [position, page, data, group, choose, heading]);
+  function locateFrequent() {
+    if (!frequent || !data) return;
+    const { index, page: destination } = frequent;
+    if (group?.index === index && page === destination) {
+      focusPattern(selectedRow.current);
+      return;
+    }
+    heading.current?.focus({ preventScroll: true });
+    pending.current = { position, page: destination, index };
+    choose(
+      page === destination
+        ? (data.rows.find((g) => g.index === index) ?? null)
+        : null,
+    );
+    setPage(destination);
+  }
   return (
     <section className="panel patterns">
       <header>
@@ -495,6 +545,20 @@ function PatternPanel({
           </h2>
           <p>{bucket === null ? "整个文件" : stamp(bucket) + " 起的一分钟"}</p>
         </div>
+        {bucket !== null && frequent && (
+          <button
+            className="frequent-pattern"
+            onClick={locateFrequent}
+            title={
+              frequent.tied
+                ? "本分钟有多个模式并列出现最多，按列表顺序定位第一个"
+                : "定位本分钟出现次数最多的故障模式"
+            }
+          >
+            {frequent.tied ? "定位并列最高频" : "定位最高频"} ·{" "}
+            {number(frequent.count)} 次
+          </button>
+        )}
       </header>
       {data ? (
         <>
@@ -538,7 +602,15 @@ function PatternPanel({
           />
         </>
       ) : (
-        <LoadState label="故障模式" error={res.error} retry={res.retry} />
+        <LoadState
+          label="故障模式"
+          error={res.error}
+          retry={() => {
+            if (pending.current)
+              heading.current?.focus({ preventScroll: true });
+            res.retry();
+          }}
+        />
       )}
     </section>
   );

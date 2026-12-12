@@ -4,7 +4,7 @@ mod session;
 #[cfg(test)]
 mod tests;
 use document::{
-    Activity, Bucket, Document, Evidence, Group, Neighbors, Page, Profile, Sample, Summary,
+    Activity, Bucket, Document, Evidence, Neighbors, Page, PatternPage, Profile, Sample, Summary,
 };
 use error::{CommandError, Reply};
 use session::{Progress, Sessions};
@@ -88,7 +88,7 @@ async fn pattern_page(
     id: String,
     bucket: Option<i64>,
     page: usize,
-) -> Reply<Page<Group>> {
+) -> Reply<PatternPage> {
     query(app, id, move |doc| doc.groups(bucket, page)).await
 }
 #[tauri::command]
