@@ -404,6 +404,32 @@ kbd {
   font: 0.8rem var(--mono);
   color: var(--muted);
 }
+.neighbors {
+  padding: 8px 12px 10px;
+  background: #f2f6fd;
+  border-top: 1px solid #d9e3f1;
+  font-size: 0.8rem;
+  color: #254778;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.neighbors div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.neighbors button {
+  padding: 5px 7px;
+}
+.neighbors button[aria-disabled="true"] {
+  border-color: transparent;
+  color: #617289;
+  background: transparent;
+}
+.neighbors button:last-child {
+  margin-left: auto;
+}
 .bucket-grid {
   grid-template-columns: minmax(115px, 2fr) repeat(3, minmax(36px, 0.72fr));
 }

@@ -113,6 +113,13 @@ pub struct ActivityRange {
     pub peak_second: i64,
     pub peak_count: u64,
 }
+/// Count at the requested bucket and adjacent active bucket starts for the same group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PatternNeighbors {
+    pub previous_second: Option<i64>,
+    pub next_second: Option<i64>,
+    pub occurrences: u64,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CapacityResource {
     Buckets,
@@ -235,6 +242,22 @@ impl Timeline {
             }
         }
         Some(result)
+    }
+    /// Requires an exact occupied pair. Only walk the gaps to the nearest matches.
+    pub fn pattern_neighbors(&self, index: usize, start_second: i64) -> Option<PatternNeighbors> {
+        let pos = self
+            .activity
+            .binary_search_by_key(&(start_second, index), |row| {
+                (row.start_second, row.group_index)
+            })
+            .ok()?;
+        let same_group =
+            |row: &PatternBucket| (row.group_index == index).then_some(row.start_second);
+        Some(PatternNeighbors {
+            previous_second: self.activity[..pos].iter().rev().find_map(same_group),
+            next_second: self.activity[pos + 1..].iter().find_map(same_group),
+            occurrences: self.activity[pos].occurrences,
+        })
     }
 }
 

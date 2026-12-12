@@ -1,4 +1,5 @@
 import {
+  type ReactNode,
   type Ref,
   useCallback,
   useEffect,
@@ -193,8 +194,64 @@ function LoadState({
     </div>
   );
 }
+function Neighbors({
+  id,
+  index,
+  bucket,
+  invalidate,
+  step,
+  showGlobal,
+}: {
+  id: string;
+  index: number;
+  bucket: number;
+  invalidate: Invalidate;
+  step: Locate;
+  showGlobal: (page: number) => void;
+}) {
+  const { data, error, retry } = useRead(
+    useCallback(
+      () => call("pattern_neighbors", { id, index, bucket }),
+      [id, index, bucket],
+    ),
+    invalidate,
+  );
+  if (error)
+    return <LoadState label="相邻活跃分钟" error={error} retry={retry} />;
+  const direction = (label: string, target?: ActivityMinute | null) => (
+    <button
+      aria-disabled={!target}
+      title={target ? stamp(target.start).slice(0, -3) : undefined}
+      onClick={() => {
+        if (target) step(target);
+      }}
+    >
+      {label}
+    </button>
+  );
+  return (
+    <nav className="neighbors" aria-label="所选模式的活跃分钟">
+      <p aria-live="polite" aria-atomic="true">
+        此模式 · <time>{stamp(bucket).slice(0, -3)}</time> ·{" "}
+        {data ? <b>{number(data.count)} 次</b> : "读取中…"}
+      </p>
+      <div>
+        {direction("上一活跃分钟", data?.previous)}
+        {direction("下一活跃分钟", data?.next)}
+        <button
+          disabled={!data}
+          title="在全文件中定位此模式，保留当前样本和原文位置"
+          onClick={() => data && showGlobal(data.globalPage)}
+        >
+          回到全文件
+        </button>
+      </div>
+    </nav>
+  );
+}
+
 // Align each list independently. Only scroll the window while focus
-// remains at the timeline jump target or severity shortcut.
+// remains at the jump target or the controls that initiated the step.
 function revealRow(row: HTMLButtonElement | null) {
   const list = row?.parentElement;
   if (!row || !list) return;
@@ -205,7 +262,9 @@ function revealRow(row: HTMLButtonElement | null) {
   )
     list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight;
   if (
-    list.closest(".timeline")?.querySelector(".peaks button:focus, h2:focus")
+    list
+      .closest(".panel")
+      ?.querySelector(".peaks button:focus, .neighbors button:focus, h2:focus")
   ) {
     row.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }
@@ -215,12 +274,14 @@ function TimelinePanel({
   invalidate,
   position,
   heading,
+  navigation,
   select,
 }: {
   doc: Summary;
   invalidate: Invalidate;
   position: TimelinePosition;
   heading: Ref<HTMLHeadingElement>;
+  navigation: ReactNode;
   select: (b: number | null, page?: number) => void;
 }) {
   const { page, bucket: selected } = position;
@@ -283,7 +344,9 @@ function TimelinePanel({
           <p>每分钟 · {doc.utc ? "UTC" : "日志本地时间"}</p>
         </div>
         {selected !== null && (
-          <button onClick={() => select(null)}>全部时间</button>
+          <button title="清除分钟筛选和模式选择" onClick={() => select(null)}>
+            全部时间
+          </button>
         )}
       </header>
       {(doc.errorPeak || doc.warnPeak) && (
@@ -292,6 +355,7 @@ function TimelinePanel({
           {peakButton("WARN", doc.warnPeak)}
         </div>
       )}
+      {navigation}
       {data ? (
         <>
           <div className="bucket-grid column-labels">
@@ -342,6 +406,7 @@ function PatternPanel({
   doc,
   invalidate,
   position,
+  heading,
   page,
   setPage,
   group,
@@ -350,6 +415,7 @@ function PatternPanel({
   doc: Summary;
   invalidate: Invalidate;
   position: TimelinePosition;
+  heading: Ref<HTMLHeadingElement>;
   page: number;
   setPage: (page: number) => void;
   group: Group | null;
@@ -372,7 +438,9 @@ function PatternPanel({
     <section className="panel patterns">
       <header>
         <div>
-          <h2 tabIndex={-1}>故障模式</h2>
+          <h2 tabIndex={-1} ref={heading}>
+            故障模式
+          </h2>
           <p>{bucket === null ? "整个文件" : stamp(bucket) + " 起的一分钟"}</p>
         </div>
       </header>
@@ -604,12 +672,17 @@ export function Investigation({
   // investigation, while a successful one starts with no retired state.
   const [invalid, setInvalid] = useState<DesktopFailure | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const patternHeading = useRef<HTMLHeadingElement>(null);
   const [position, setPosition] = useState<TimelinePosition>({
       page: 0,
       bucket: null,
     }),
     [patternPage, setPatternPage] = useState(0),
     [group, setGroup] = useState<Group | null>(null);
+  const step: Locate = ({ start, timelinePage, patternPage }) => {
+    setPosition({ bucket: start, page: timelinePage });
+    setPatternPage(patternPage);
+  };
   if (invalid || doc.bytes === "0") {
     const title = !invalid
       ? "日志文件为空"
@@ -657,6 +730,23 @@ export function Investigation({
           invalidate={setInvalid}
           heading={heading}
           position={position}
+          navigation={
+            group &&
+            position.bucket !== null && (
+              <Neighbors
+                id={doc.id}
+                index={group.index}
+                bucket={position.bucket}
+                invalidate={setInvalid}
+                step={step}
+                showGlobal={(page) => {
+                  patternHeading.current?.focus();
+                  setPosition({ bucket: null, page: position.page });
+                  setPatternPage(page);
+                }}
+              />
+            )
+          }
           select={(bucket, page = position.page) => {
             setPosition({ bucket, page });
             if (bucket !== position.bucket) setPatternPage(0);
@@ -664,7 +754,7 @@ export function Investigation({
           }}
         />
         <PatternPanel
-          key={position.bucket ?? "all"}
+          heading={patternHeading}
           doc={doc}
           invalidate={setInvalid}
           position={position}
@@ -680,10 +770,9 @@ export function Investigation({
           group={group}
           key={group.index}
           invalidate={setInvalid}
-          locate={({ start, timelinePage, patternPage }) => {
+          locate={(target) => {
             heading.current?.focus();
-            setPosition({ bucket: start, page: timelinePage });
-            setPatternPage(patternPage);
+            step(target);
           }}
         />
       ) : (

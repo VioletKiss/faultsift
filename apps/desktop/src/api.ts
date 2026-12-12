@@ -89,6 +89,15 @@ type Commands = {
     Page<Group>,
   ];
   pattern_activity: [{ id: string; index: number }, PatternActivity];
+  pattern_neighbors: [
+    { id: string; index: number; bucket: number },
+    {
+      previous: ActivityMinute | null;
+      next: ActivityMinute | null;
+      count: string;
+      globalPage: number;
+    },
+  ];
   source_page: [
     { id: string; index: number; sample: Sample; page: number },
     Evidence,

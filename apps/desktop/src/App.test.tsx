@@ -40,6 +40,7 @@ const minute = (start: number, timelinePage = 0, patternPage = 0) => ({
   timelinePage,
   patternPage,
 });
+const neighbors = { previous: null, next: null, count: "1", globalPage: 0 };
 const activity = {
   activeMinutes: 2,
   untimed: "1",
@@ -94,6 +95,174 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe("desktop investigation", () => {
+  it("steps through sparse minutes and reveals the same global row without reloading evidence", async () => {
+    const middle = deferred<unknown>();
+    const row = { ...group, index: 40 };
+    const first = minute(-3600),
+      last = minute(3600, 2);
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return { ...doc, groups: 41 };
+      if (cmd === "timeline_page")
+        return {
+          total: 33,
+          rows: [
+            { ...timeline.rows[0], start: (Number(args.page) - 1) * 3600 },
+          ],
+        };
+      if (cmd === "pattern_page") {
+        if (args.bucket === null)
+          return {
+            total: 41,
+            rows: args.page === 2 ? [{ ...row, count: "3" }] : [group],
+          };
+        return { total: args.bucket === 0 ? 21 : 1, rows: [row] };
+      }
+      if (cmd === "pattern_activity")
+        return {
+          activeMinutes: 3,
+          untimed: "0",
+          range: { first, last, peak: first, count: "1" },
+        };
+      if (cmd === "pattern_neighbors") {
+        if (args.bucket === 0) return middle.promise;
+        return {
+          ...neighbors,
+          globalPage: 2,
+          [args.bucket === -3600 ? "next" : "previous"]: minute(0, 1, 1),
+        };
+      }
+      if (cmd === "source_page") return evidence;
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^1969-12-31 23:00/ }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    const source = await screen.findByLabelText("日志原文");
+    fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+    const next = screen.getByRole("button", { name: "下一活跃分钟" });
+    const prev = screen.getByRole("button", { name: "上一活跃分钟" });
+    expect(prev).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(prev);
+    next.focus();
+    fireEvent.click(next);
+    expect(next).toHaveFocus();
+    expect(next).toHaveAttribute("aria-disabled", "true");
+    expect(prev).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(next);
+    expect(screen.getByRole("button", { name: "回到全文件" })).toBeDisabled();
+    expect(screen.getByLabelText("所选模式的活跃分钟")).toHaveTextContent(
+      "1970-01-01 00:00 · 读取中",
+    );
+    await act(async () =>
+      middle.resolve({
+        ...neighbors,
+        previous: first,
+        next: last,
+        globalPage: 2,
+      }),
+    );
+    expect(screen.getByRole("textbox", { name: "模式页码" })).toHaveValue("2");
+    fireEvent.click(next);
+    await screen.findByRole("button", {
+      name: /^1970-01-01 01:00/,
+      pressed: true,
+    });
+    expect(next).toHaveFocus();
+    expect(next).toHaveAttribute("aria-disabled", "true");
+    expect(prev).toHaveAttribute("aria-disabled", "false");
+    prev.focus();
+    fireEvent.click(prev);
+    await screen.findByRole("button", {
+      name: /^1970-01-01 00:00/,
+      pressed: true,
+    });
+    expect(prev).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "回到全文件" }));
+    expect(screen.getByRole("heading", { name: "故障模式" })).toHaveFocus();
+    await screen.findByRole("button", {
+      name: /orders.Service/,
+      pressed: true,
+    });
+    expect(screen.getByRole("textbox", { name: "模式页码" })).toHaveValue("3");
+    expect(screen.getByRole("textbox", { name: "时间线页码" })).toHaveValue(
+      "2",
+    );
+    expect(screen.queryByLabelText("所选模式的活跃分钟")).toBeNull();
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    expect(source).toHaveTextContent("41");
+    const calls = (name: string) =>
+      invoke.mock.calls.filter(([cmd]) => cmd === name).map(([, args]) => args);
+    expect(calls("pattern_neighbors")).toEqual(
+      [-3600, 0, 3600, 0].map((bucket) => ({ id: doc.id, index: 40, bucket })),
+    );
+    expect(calls("source_page")).toHaveLength(1);
+    expect(calls("pattern_activity")).toHaveLength(1);
+  });
+
+  it("retries neighbor reads, discards retired failures and invalidates only the active selection", async () => {
+    const late = deferred<void>();
+    const huge = "9007199254740993";
+    let attempts = 0;
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return { ...doc, groups: 2 };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page")
+        return {
+          total: 2,
+          rows: [
+            group,
+            {
+              ...group,
+              index: 1,
+              logger: "other.Service",
+              count: huge,
+              global: huge,
+            },
+          ],
+        };
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page") return evidence;
+      if (cmd === "pattern_neighbors") {
+        if (args.index === 0) {
+          if (++attempts === 1)
+            return late.promise.then(() => {
+              throw expired;
+            });
+          throw changed;
+        }
+        if (++attempts === 2) throw temporary;
+        return { ...neighbors, count: huge };
+      }
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(await screen.findByRole("button", { name: /^1970-01-01/ }));
+    const orders = await screen.findByRole("button", {
+      name: /orders.Service/,
+    });
+    fireEvent.click(orders);
+    fireEvent.click(screen.getByRole("button", { name: /other.Service/ }));
+    const retry = await screen.findByRole("button", {
+      name: "重试读取相邻活跃分钟",
+    });
+    const source = screen.getByLabelText("日志原文");
+    const before = invoke.mock.calls.length;
+    fireEvent.click(retry);
+    await act(async () => late.resolve());
+    expect(screen.getByLabelText("所选模式的活跃分钟")).toHaveTextContent(
+      "9,007,199,254,740,993 次",
+    );
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    expect(invoke).toHaveBeenCalledTimes(before + 1);
+    fireEvent.click(orders);
+    expect(await screen.findByRole("alert")).toHaveTextContent(changed.message);
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+  });
+
   it("locates the peak on both pages and retries just the scoped patterns, preserving the evidence page", async () => {
     let fail = true;
     const row = { ...group, index: 40, global: "4" };
@@ -116,6 +285,7 @@ describe("desktop investigation", () => {
             }
           : { total: 21, rows: [{ ...row, count: "3" }] };
       }
+      if (cmd === "pattern_neighbors") return neighbors;
       if (cmd === "pattern_activity")
         return {
           activeMinutes: 2,
@@ -223,6 +393,7 @@ describe("desktop investigation", () => {
           return obsolete.promise.then(() => ({ total: 0, rows: [] }));
         return patterns;
       }
+      if (cmd === "pattern_neighbors") return neighbors;
       if (cmd === "pattern_activity")
         return {
           activeMinutes: 3,
@@ -440,6 +611,7 @@ describe("desktop investigation", () => {
         }
         return { ...patterns, total: 41 };
       }
+      if (cmd === "pattern_neighbors") return neighbors;
       if (cmd === "pattern_activity") return activity;
       if (cmd === "source_page") return evidence;
     });
@@ -513,6 +685,7 @@ describe("desktop investigation", () => {
         };
       }
       if (cmd === "pattern_page") return patterns;
+      if (cmd === "pattern_neighbors") return neighbors;
       if (cmd === "pattern_activity") return activity;
       if (cmd === "source_page") return evidence;
     });
@@ -593,6 +766,7 @@ describe("desktop investigation", () => {
         return { ...timeline, total: 33 };
       }
       if (cmd === "pattern_page") return patterns;
+      if (cmd === "pattern_neighbors") return neighbors;
       if (cmd === "pattern_activity") return activity;
       if (cmd === "source_page") return evidence;
     });
@@ -759,6 +933,8 @@ describe("desktop investigation", () => {
             total: 1,
             rows: [{ ...group, count: args.bucket === null ? "3" : "1" }],
           };
+        case "pattern_neighbors":
+          return neighbors;
         case "pattern_activity":
           return activity;
         case "source_page":
@@ -899,6 +1075,7 @@ describe("desktop investigation", () => {
       }
       if (cmd === "timeline_page") return timeline;
       if (cmd === "pattern_page") return patterns;
+      if (cmd === "pattern_neighbors") return neighbors;
       if (cmd === "pattern_activity") return activity;
       if (cmd === "source_page") return evidence;
     });
@@ -999,6 +1176,7 @@ describe("desktop investigation", () => {
         return ++opens === 1 ? doc : { ...doc, id: "13", name: "fresh.log" };
       if (cmd === "timeline_page") return timeline;
       if (cmd === "pattern_page") return patterns;
+      if (cmd === "pattern_neighbors") return neighbors;
       if (cmd === "pattern_activity") return activity;
       if (cmd === "source_page") {
         if (args.page === 0) return evidence;

@@ -107,6 +107,14 @@ struct MinuteTarget {
     timeline_page: usize,
     pattern_page: usize,
 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Neighbors {
+    previous: Option<MinuteTarget>,
+    next: Option<MinuteTarget>,
+    count: String,
+    global_page: usize,
+}
 #[derive(Copy, Clone, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Sample {
@@ -306,6 +314,19 @@ impl Document {
             active_minutes: activity.active_buckets,
             untimed: activity.untimed.to_string(),
             range,
+        })
+    }
+    pub fn pattern_neighbors(&self, index: usize, bucket: i64) -> Reply<Neighbors> {
+        let neighbors = self
+            .timeline
+            .pattern_neighbors(index, bucket)
+            .ok_or("该时间桶中没有此模式")?;
+        let target = |start| self.minute_target(start, index);
+        Ok(Neighbors {
+            previous: neighbors.previous_second.map(target).transpose()?,
+            next: neighbors.next_second.map(target).transpose()?,
+            count: neighbors.occurrences.to_string(),
+            global_page: index / GROUP_ROWS,
         })
     }
     // Shift only a boundary lying strictly inside a valid UTF-8 scalar.

@@ -254,6 +254,48 @@ fn pattern_activity_counts_sparse_minutes_in_time_order_and_keeps_the_first_peak
 }
 
 #[test]
+fn pattern_neighbors_require_an_exact_pair_and_skip_other_groups_and_gaps() {
+    let raw = [
+        classic("1970-01-01 00:01:00.000", "WARN", "other", "x"),
+        classic("1970-01-02 00:00:00.000", "WARN", "target", "x"),
+        classic("1970-02-30 00:00:00.000", "ERROR", "target", "x"),
+        classic("1970-01-01 00:02:00.000", "ERROR", "target", "x"),
+        classic("1969-12-31 23:59:59.000", "ERROR", "target", "x"),
+        classic("1970-01-01 00:00:00.000", "WARN", "other", "x"),
+        classic("1970-01-01 00:00:00.000", "WARN", "target", "x").repeat(2),
+        classic("1970-01-01 00:00:00.000", "WARN", "single", "x"),
+    ]
+    .concat();
+    let file = Fixture::bytes(raw.as_bytes());
+    let t = build_timeline(file.snapshot(), CLASSIC, options(8, 5, 7), &|| false).unwrap();
+    for (index, start, previous_second, next_second, occurrences) in [
+        (1, -60, None, Some(0), 1),
+        (1, 0, Some(-60), Some(120), 2),
+        (1, 120, Some(0), Some(86_400), 1),
+        (1, 86_400, Some(120), None, 1),
+        (2, 0, None, None, 1),
+    ] {
+        assert_eq!(
+            t.pattern_neighbors(index, start),
+            Some(PatternNeighbors {
+                previous_second,
+                next_second,
+                occurrences,
+            })
+        );
+    }
+    for (index, start) in [
+        (1, 60),
+        (1, 1),
+        (1, i64::MIN),
+        (1, i64::MAX),
+        (usize::MAX, 0),
+    ] {
+        assert_eq!(t.pattern_neighbors(index, start), None);
+    }
+}
+
+#[test]
 fn severity_peaks_use_earliest_tied_bucket_and_ignore_untimed_counts() {
     let early = "1969-12-31 23:59:59.000";
     let late = "1970-01-01 08:00:00.000";

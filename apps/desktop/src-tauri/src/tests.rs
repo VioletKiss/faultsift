@@ -256,6 +256,25 @@ fn activity_targets_resolve_sparse_pages_and_minute_local_group_positions() {
     assert_eq!(index, 40);
     let activity = tauri::ipc::InvokeError::from(d.pattern_activity(index).unwrap()).0;
     assert_eq!(activity["range"]["count"], "3");
+    let neighbors =
+        |start| tauri::ipc::InvokeError::from(d.pattern_neighbors(index, start).unwrap()).0;
+    let first = neighbors(-60);
+    assert!(first.get("previous").unwrap().is_null());
+    assert_eq!(first["next"], activity["range"]["peak"]);
+    assert_eq!(first["count"], "1");
+    assert_eq!(first["globalPage"], 2);
+    let peak = neighbors(46 * 60);
+    assert_eq!(peak["previous"], activity["range"]["first"]);
+    assert_eq!(peak["next"], activity["range"]["last"]);
+    assert_eq!(peak["count"], "3");
+    let last = neighbors(59 * 60);
+    assert_eq!(last["previous"], activity["range"]["peak"]);
+    assert!(last.get("next").unwrap().is_null());
+    check_error(
+        d.pattern_neighbors(index, 60).err().unwrap(),
+        "other",
+        "没有此模式",
+    );
     for (key, start, timeline_page, pattern_page) in [
         ("first", -60, 0, 0),
         ("peak", 46 * 60, 1, 1),
