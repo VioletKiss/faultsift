@@ -604,14 +604,49 @@ function revealTail(source: HTMLPreElement | null, focus: boolean) {
     source.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }
 }
+function SampleMinute({
+  target,
+  bucket,
+  utc,
+  locate,
+}: {
+  target: ActivityMinute | null;
+  bucket: number | null;
+  utc: boolean;
+  locate: Locate;
+}) {
+  const outside = bucket !== null && target?.start !== bucket;
+  return (
+    <div className="sample-minute" role="group" aria-label="全文件样本时间">
+      {target ? (
+        <>
+          <span>
+            样本分钟 <time>{stamp(target.start).slice(0, -3)}</time> ·{" "}
+            {utc ? "UTC" : "日志本地时间"}
+          </span>
+          {bucket !== null && (
+            <strong className={outside ? "outside" : undefined}>
+              {outside ? "不在当前分钟" : "属于当前分钟"}
+            </strong>
+          )}
+          <button onClick={() => locate(target)}>定位样本分钟</button>
+        </>
+      ) : (
+        <span>样本无有效时间，无法定位分钟</span>
+      )}
+    </div>
+  );
+}
 function SourcePanel({
   doc,
   group,
+  bucket,
   invalidate,
   locate,
 }: {
   doc: Summary;
   group: Group;
+  bucket: number | null;
   invalidate: Invalidate;
   locate: Locate;
 }) {
@@ -669,6 +704,12 @@ function SourcePanel({
       />
       {data ? (
         <>
+          <SampleMinute
+            target={data.sampleMinute}
+            bucket={bucket}
+            utc={doc.utc}
+            locate={locate}
+          />
           <div className="source-toolbar">
             <span>
               样本行 {data.firstLine}–{data.lastLine} · 字节 [{data.start},{" "}
@@ -841,6 +882,7 @@ export function Investigation({
         <SourcePanel
           doc={doc}
           group={group}
+          bucket={position.bucket}
           key={group.index}
           invalidate={setInvalid}
           locate={(target) => {

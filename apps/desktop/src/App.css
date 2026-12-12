@@ -621,6 +621,31 @@ kbd {
 .activity time {
   white-space: nowrap;
 }
+.sample-minute {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 7px 16px;
+  border-top: 1px solid var(--line);
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.sample-minute time {
+  color: #20324a;
+  font-variant-numeric: tabular-nums;
+}
+.sample-minute strong {
+  color: #21644e;
+}
+.sample-minute .outside {
+  color: #8a430c;
+}
+.sample-minute button {
+  margin-left: auto;
+  color: #174587;
+  padding: 4px 8px;
+}
 .source-toolbar {
   justify-content: space-between;
   background: #e9eef4;

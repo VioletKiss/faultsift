@@ -183,6 +183,11 @@ impl Timeline {
     pub fn width_seconds(&self) -> NonZeroU32 {
         self.width
     }
+    /// Map a parsed timestamp from this profile to the start second of its bucket.
+    /// Uses the build's time axis and width, without testing whether the bucket is occupied.
+    pub fn bucket_start(&self, time: ParsedTimestamp) -> Result<i64, TimelineError> {
+        self.axis().bucket_start(time, self.width)
+    }
     pub fn missing_time(&self) -> UntimedCounts {
         self.missing
     }

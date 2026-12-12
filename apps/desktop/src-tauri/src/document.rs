@@ -129,6 +129,7 @@ pub(crate) struct Evidence {
     pub selected_start: usize,
     pub selected_end: usize,
     pub sample_end_page: u64,
+    sample_minute: Option<MinuteTarget>,
     pub first_line: String,
     pub last_line: String,
     pub previous: bool,
@@ -362,6 +363,11 @@ impl Document {
             Sample::First => &group.first,
             Sample::Last => group.last(),
         };
+        let sample_minute = sample
+            .timestamp
+            .parsed
+            .map(|time| self.minute_target(self.timeline.bucket_start(time)?, index))
+            .transpose()?;
         let len = self.snapshot.len().get();
         let anchor = sample.bytes.offset().get();
         let window = source_window(anchor, page, len)?;
@@ -375,6 +381,7 @@ impl Document {
             selected_start: (anchor.clamp(start, end) - start) as usize,
             selected_end: (sample.bytes.end().get().clamp(start, end) - start) as usize,
             sample_end_page: sample_end_page(sample.bytes.length().get()),
+            sample_minute,
             first_line: (sample.lines.start().get() + 1).to_string(),
             last_line: sample.lines.end().get().to_string(),
             previous: start > 0,

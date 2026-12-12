@@ -57,6 +57,7 @@ const evidence = {
   selectedStart: 0,
   selectedEnd: 1,
   sampleEndPage: 0,
+  sampleMinute: null,
   firstLine: "1",
   lastLine: "1",
   previous: false,
@@ -96,6 +97,146 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe("desktop investigation", () => {
+  it("locates a sample's own minute, preserving context bytes across changes of scope", async () => {
+    const original = minute(0, 1, 1);
+    const row = { ...group, index: 20 };
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return { ...doc, utc: true, groups: 21 };
+      if (cmd === "timeline_page")
+        return {
+          total: 17,
+          rows: [{ ...timeline.rows[0], start: args.page === 0 ? -3600 : 0 }],
+        };
+      if (cmd === "pattern_page")
+        return { total: args.bucket === 0 ? 21 : 1, rows: [row] };
+      if (cmd === "pattern_activity")
+        return {
+          activeMinutes: 2,
+          untimed: "1",
+          range: {
+            first: minute(-3600),
+            last: original,
+            peak: minute(-3600),
+            count: "1",
+          },
+        };
+      if (cmd === "pattern_neighbors")
+        return args.bucket === 0
+          ? { ...neighbors, previous: minute(-3600), globalPage: 1 }
+          : { ...neighbors, next: original, globalPage: 1 };
+      if (cmd === "source_page")
+        return {
+          ...evidence,
+          sampleMinute: original,
+          previous: true,
+          ...(args.page === -1
+            ? { bytes: [255], selectedStart: 1, selectedEnd: 1 }
+            : { start: "1" }),
+        };
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^1969-12-31 23:00/ }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    const cue = () => screen.getByLabelText("全文件样本时间");
+    await screen.findByText("不在当前分钟");
+    fireEvent.click(screen.getByRole("button", { name: /上一段/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "十六进制" }));
+    const source = screen.getByLabelText("日志原文");
+    expect(source).toHaveTextContent("ff");
+    expect(cue()).toHaveTextContent("样本分钟 1970-01-01 00:00 · UTC");
+    expect(cue()).toHaveTextContent("不在当前分钟");
+    fireEvent.click(screen.getByRole("button", { name: "定位样本分钟" }));
+    expect(screen.getByRole("heading", { name: "事件时间线" })).toHaveFocus();
+    await screen.findByRole("button", {
+      name: /^1970-01-01 00:00/,
+      pressed: true,
+    });
+    expect(
+      await screen.findByRole("button", {
+        name: /orders.Service/,
+        pressed: true,
+      }),
+    ).toBeVisible();
+    expect(cue()).toHaveTextContent("属于当前分钟");
+    expect(invoke).toHaveBeenCalledWith("pattern_page", {
+      id: doc.id,
+      bucket: 0,
+      page: 1,
+    });
+    const reads = invoke.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "定位样本分钟" }));
+    expect(invoke).toHaveBeenCalledTimes(reads);
+    fireEvent.click(screen.getByRole("button", { name: "上一活跃分钟" }));
+    await screen.findByRole("button", {
+      name: /^1969-12-31 23:00/,
+      pressed: true,
+    });
+    expect(cue()).toHaveTextContent("不在当前分钟");
+    fireEvent.click(screen.getByRole("button", { name: "回到全文件" }));
+    await screen.findByText("整个文件");
+    expect(cue()).not.toHaveTextContent("当前分钟");
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
+    ).toHaveLength(2);
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "pattern_activity"),
+    ).toHaveLength(1);
+  });
+
+  it("hides the previous minute while loading or retrying another sample and ignores a late reply", async () => {
+    const pending = deferred<unknown>();
+    let attempts = 0;
+    bridge((cmd, args) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page")
+        return { ...timeline, rows: [{ ...timeline.rows[0], start: 0 }] };
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "pattern_neighbors") return neighbors;
+      if (cmd === "source_page") {
+        if (args.sample === "first")
+          return { ...evidence, sampleMinute: minute(-60) };
+        if (++attempts === 1) return pending.promise;
+        if (attempts === 2) throw temporary;
+        return evidence;
+      }
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^1970-01-01 00:00/ }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    const last = screen.getByRole("button", { name: "末个样本" });
+    await screen.findByRole("button", { name: "定位样本分钟" });
+    fireEvent.click(last);
+    expect(screen.queryByLabelText("全文件样本时间")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "首个样本" }));
+    await screen.findByLabelText("全文件样本时间");
+    await act(async () =>
+      pending.resolve({ ...evidence, sampleMinute: minute(0) }),
+    );
+    expect(screen.getByLabelText("全文件样本时间")).toHaveTextContent(
+      "1969-12-31 23:59 · 日志本地时间",
+    );
+    fireEvent.click(last);
+    const retry = await screen.findByRole("button", { name: "重试读取原文" });
+    expect(screen.queryByLabelText("全文件样本时间")).toBeNull();
+    fireEvent.click(retry);
+    const cue = await screen.findByLabelText("全文件样本时间");
+    expect(cue).toHaveTextContent("样本无有效时间");
+    expect(cue).not.toHaveTextContent("当前分钟");
+    expect(within(cue).queryByRole("button")).toBeNull();
+  });
+
   it("jumps straight to the last sample page, retries it and distinguishes following bytes", async () => {
     let fail = true;
     const invoke = bridge((cmd, args) => {
@@ -1048,6 +1189,7 @@ describe("desktop investigation", () => {
             selectedStart: 0,
             selectedEnd: 1,
             sampleEndPage: 0,
+            sampleMinute: minute(-60),
             firstLine: "21",
             lastLine: "23",
             previous: true,

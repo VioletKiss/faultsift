@@ -72,6 +72,7 @@ export type Evidence = {
   selectedStart: number;
   selectedEnd: number;
   sampleEndPage: number;
+  sampleMinute: ActivityMinute | null;
   firstLine: string;
   lastLine: string;
   previous: boolean;

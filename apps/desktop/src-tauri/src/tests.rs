@@ -247,8 +247,8 @@ fn activity_targets_resolve_sparse_pages_and_minute_local_group_positions() {
     for minute in (2..=28).step_by(2) {
         log.push_str(&row(minute, "other0", "failed"));
     }
-    log.push_str(&row(59, "target", "failed"));
     log.push_str(&row(46, "target", "failed").repeat(3));
+    log.push_str(&row(59, "target", "failed"));
     log.push_str(&row(59, "target", "failed").replace("1970-01-01 00", "1969-12-31 23"));
     let f = Fixture::new(log.as_bytes());
     let d = f.document();
@@ -256,6 +256,11 @@ fn activity_targets_resolve_sparse_pages_and_minute_local_group_positions() {
     assert_eq!(index, 40);
     let activity = tauri::ipc::InvokeError::from(d.pattern_activity(index).unwrap()).0;
     assert_eq!(activity["range"]["count"], "3");
+    // In file order the first sample is at the peak, and the last is before the epoch.
+    for (sample, key) in [(Sample::First, "peak"), (Sample::Last, "first")] {
+        let evidence = tauri::ipc::InvokeError::from(d.evidence(index, sample, 0).unwrap()).0;
+        assert_eq!(evidence["sampleMinute"], activity["range"][key]);
+    }
     let neighbors =
         |start| tauri::ipc::InvokeError::from(d.pattern_neighbors(index, start).unwrap()).0;
     let first = neighbors(-60);
@@ -316,6 +321,32 @@ fn peak_summary_uses_sparse_pages_for_both_severities() {
 }
 
 #[test]
+fn evidence_uses_the_selected_offset_timestamp_and_keeps_invalid_time_unavailable() {
+    let log = [
+        "1970-01-01T00:59:59.999+01:00",
+        "1970-01-01T01:00:00.000+01:00",
+        "1970-02-30T01:00:00.000+01:00",
+    ]
+    .map(|t| {
+        format!(
+            "{t} ERROR [ctx] 1 --- [app] [worker] {:40} : message\n",
+            "L"
+        )
+    })
+    .concat();
+    let f = Fixture::new(log.as_bytes());
+    let d = Document::open(&f.0, Profile::SpringModern, &OpenJob::default()).unwrap();
+    let evidence = |sample| tauri::ipc::InvokeError::from(d.evidence(0, sample, 0).unwrap()).0;
+    assert_eq!(evidence(Sample::First)["sampleMinute"]["start"], -60);
+    assert!(
+        evidence(Sample::Last)
+            .get("sampleMinute")
+            .unwrap()
+            .is_null()
+    );
+}
+
+#[test]
 fn evidence_end_page_is_relative_to_each_sample_and_excludes_following_context() {
     let mut file = b"preamble\n".to_vec();
     let first_start = file.len();
@@ -337,6 +368,11 @@ fn evidence_end_page_is_relative_to_each_sample_and_excludes_following_context()
     assert!(first.next);
     let last = d.evidence(0, Sample::Last, 0).unwrap();
     assert_eq!(tauri::ipc::InvokeError::from(last).0["sampleEndPage"], 1);
+    // Both context pages contain the other sample's header.
+    for (sample, page, minute) in [(Sample::First, 1, 0), (Sample::Last, -1, 60)] {
+        let context = tauri::ipc::InvokeError::from(d.evidence(0, sample, page).unwrap()).0;
+        assert_eq!(context["sampleMinute"]["start"], minute);
+    }
     let tail = d.evidence(0, Sample::Last, 1).unwrap();
     assert_eq!(&tail.bytes[tail.selected_start..tail.selected_end], b"\n");
     assert_eq!(&tail.bytes[tail.selected_end..], following.as_bytes());

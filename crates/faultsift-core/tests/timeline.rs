@@ -371,6 +371,15 @@ fn non_minute_width_aligns_to_origin_across_midnight() {
     let mut opts = options(2, 4, 4);
     opts.width_seconds = 7.try_into().unwrap();
     let timeline = build_timeline(f.snapshot(), MODERN, opts, &|| false).unwrap();
+    let group = timeline.patterns().groups(0..1).unwrap().next().unwrap();
+    for (sample, expected) in [(&group.first, -7), (group.last(), 86394)] {
+        assert_eq!(
+            timeline
+                .bucket_start(sample.timestamp.parsed.unwrap())
+                .unwrap(),
+            expected
+        );
+    }
     assert_eq!(
         timeline
             .buckets(i64::MIN..i64::MAX)
@@ -395,6 +404,17 @@ fn fatal_is_only_pattern_activity_and_civil_time_stays_local() {
     )
     .unwrap();
     assert_eq!(t.axis(), TimeAxis::LocalCivil);
+    let group = t.patterns().groups(0..1).unwrap().next().unwrap();
+    assert_eq!(
+        t.bucket_start(group.first.timestamp.parsed.unwrap())
+            .unwrap(),
+        -60
+    );
+    assert_eq!(
+        t.bucket_start(group.last().timestamp.parsed.unwrap())
+            .unwrap(),
+        0
+    );
     assert_eq!(t.buckets(-1..0)[0].counts, series(0, 0, 1));
     assert_eq!(t.buckets(0..1)[0].counts, series(0, 1, 1));
     assert_eq!(t.severity_peaks().error.unwrap().bucket_index, 1);
