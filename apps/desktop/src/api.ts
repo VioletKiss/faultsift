@@ -130,6 +130,10 @@ type Commands = {
     { id: string; index: number; sample: Sample; page: number },
     Evidence,
   ];
+  source_at_byte: [
+    { id: string; index: number; sample: Sample; offset: string },
+    { page: number; evidence: Evidence },
+  ];
 };
 type Bridge = {
   core: { invoke: <T>(name: string, args: object) => Promise<T> };

@@ -1,6 +1,6 @@
 use crate::error::Reply;
 use faultsift_core::{
-    patterns::{AggregateOptions, PatternBudget, PatternGroup},
+    patterns::{AggregateOptions, PatternBudget, PatternGroup, PatternSample},
     timeline::{
         FrequentPattern, SeverityPeak, SeverityPeaks, TimeAxis, Timeline, TimelineOptions,
         build_timeline_with_progress,
@@ -181,6 +181,19 @@ pub(crate) struct Neighbors {
 pub(crate) enum Sample {
     First,
     Last,
+}
+impl Sample {
+    fn select(self, group: &PatternGroup) -> &PatternSample {
+        match self {
+            Self::First => &group.first,
+            Self::Last => group.last(),
+        }
+    }
+}
+#[derive(Serialize)]
+pub(crate) struct LocatedEvidence {
+    pub page: i64,
+    pub evidence: Evidence,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -483,12 +496,30 @@ impl Document {
         }
         Ok(at)
     }
+    pub fn source_at_byte(
+        &self,
+        index: usize,
+        which: Sample,
+        offset: &str,
+    ) -> Reply<LocatedEvidence> {
+        let len = self.snapshot.len().get();
+        let offset = parse_offset(offset, len)?;
+        let anchor = which.select(self.group(index)?).bytes.offset().get();
+        let mut page = nominal_page(anchor, offset);
+        let end = source_window(anchor, page, len)?.end;
+        // A valid UTF-8 scalar can move at most the last three bytes to the
+        // following page. Only those offsets need an extra boundary probe.
+        if end < len && end - offset <= 3 && offset >= self.boundary(end)? {
+            page += 1;
+        }
+        Ok(LocatedEvidence {
+            page,
+            evidence: self.evidence(index, which, page)?,
+        })
+    }
     pub fn evidence(&self, index: usize, which: Sample, page: i64) -> Reply<Evidence> {
         let group = self.group(index)?;
-        let sample = match which {
-            Sample::First => &group.first,
-            Sample::Last => group.last(),
-        };
+        let sample = which.select(group);
         let sample_minute = sample
             .timestamp
             .parsed
@@ -570,6 +601,26 @@ fn sample_end_page(length: u64) -> u64 {
     length.saturating_sub(1) / CHUNK
 }
 
+fn parse_offset(input: &str, len: u64) -> Reply<u64> {
+    if input.len() > 20
+        || (input.len() > 1 && input.starts_with('0'))
+        || !input.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err("请输入有效的十进制字节偏移".into());
+    }
+    input
+        .parse::<u64>()
+        .ok()
+        .filter(|&offset| offset < len)
+        .ok_or_else(|| "字节偏移超出文件范围".into())
+}
+
+fn nominal_page(anchor: u64, offset: u64) -> i64 {
+    // Floor division puts the preceding byte on page -1. Even a full u64
+    // distance needs at most 2^51 pages, exact in both i64 and JavaScript.
+    (i128::from(offset) - i128::from(anchor)).div_euclid(i128::from(CHUNK)) as i64
+}
+
 fn source_window(anchor: u64, page: i64, len: u64) -> Reply<std::ops::Range<u64>> {
     let nominal = i128::from(anchor) + i128::from(page) * i128::from(CHUNK);
     let upper = nominal + i128::from(CHUNK);
@@ -610,6 +661,30 @@ mod tests {
         assert_eq!(sample_end_page(2 * CHUNK), 1);
         assert_eq!(sample_end_page((1_u64 << 53) + 1), 1_u64 << 40);
         assert_eq!(sample_end_page(u64::MAX), (1_u64 << 51) - 1);
+    }
+
+    #[test]
+    fn byte_pages_are_exact_for_the_full_file_offset_range() {
+        let last = u64::MAX - 1;
+        for (anchor, offset, expected) in [
+            (0, last, (1_i64 << 51) - 1),
+            (last, 0, -(1_i64 << 51)),
+            (last, last - 1, -1),
+            (last, last - CHUNK, -1),
+            (last, last - CHUNK - 1, -2),
+            ((1_u64 << 53) + 1, 1_u64 << 53, -1),
+            (1_u64 << 32, (1_u64 << 32) + CHUNK, 1),
+        ] {
+            assert_eq!(parse_offset(&offset.to_string(), u64::MAX).unwrap(), offset);
+            assert_eq!(nominal_page(anchor, offset), expected);
+            assert!(
+                source_window(anchor, expected, u64::MAX)
+                    .unwrap()
+                    .contains(&offset)
+            );
+        }
+        assert!(parse_offset("0", 0).is_err());
+        assert!(parse_offset(&u64::MAX.to_string(), u64::MAX).is_err());
     }
 
     #[test]

@@ -4,8 +4,8 @@ mod session;
 #[cfg(test)]
 mod tests;
 use document::{
-    Activity, Bucket, Document, Evidence, MinuteLocation, Neighbors, Page, PatternPage, Profile,
-    Sample, Summary,
+    Activity, Bucket, Document, Evidence, LocatedEvidence, MinuteLocation, Neighbors, Page,
+    PatternPage, Profile, Sample, Summary,
 };
 use error::{CommandError, Reply};
 use session::{Progress, Sessions};
@@ -120,6 +120,20 @@ async fn source_page(
     query(app, id, move |doc| doc.evidence(index, sample, page)).await
 }
 
+#[tauri::command]
+async fn source_at_byte(
+    app: AppHandle,
+    id: String,
+    index: usize,
+    sample: Sample,
+    offset: String,
+) -> Reply<LocatedEvidence> {
+    query(app, id, move |doc| {
+        doc.source_at_byte(index, sample, &offset)
+    })
+    .await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -136,7 +150,8 @@ pub fn run() {
             pattern_page,
             pattern_activity,
             pattern_neighbors,
-            source_page
+            source_page,
+            source_at_byte
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -786,6 +786,43 @@ html:has(.patterns) {
 .byte-counts {
   color: #465b73;
 }
+.byte-jump,
+.byte-jump label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.byte-jump {
+  padding: 6px 12px;
+  font-size: 0.82rem;
+  background: #f6f8fb;
+  color: #254778;
+  overflow-wrap: anywhere;
+}
+.byte-jump input,
+.byte-jump button {
+  padding: 4px 8px;
+}
+.byte-jump input {
+  font: 0.85rem var(--mono);
+  width: 23ch;
+  max-width: 100%;
+  color: #1b2b42;
+  border: 1px solid #b7c3d2;
+  border-radius: 4px;
+}
+.byte-jump [role="status"] {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.byte-jump input[aria-invalid="true"] {
+  border-color: #a7352b;
+}
+.byte-jump [role="alert"] {
+  flex-basis: 100%;
+  color: #9b352d;
+}
 .source-ranges small {
   font-size: 0.8rem;
 }
@@ -830,6 +867,12 @@ html:has(.patterns) {
   color: #400d1d;
   background: #ffb3c5;
   outline: 2px solid #ffb3c5;
+  white-space: nowrap;
+}
+.source-text [data-byte-target] {
+  color: #0c2a32;
+  background: #7cf1df;
+  outline: 2px solid #7cf1df;
   white-space: nowrap;
 }
 .source-nav {

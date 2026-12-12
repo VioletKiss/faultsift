@@ -341,6 +341,14 @@ describe("desktop investigation", () => {
     ).toHaveLength(4);
   });
 
+  const byteField = () => screen.getByLabelText("文件字节偏移");
+  function locateByte(value: string) {
+    const field = byteField();
+    field.focus();
+    fireEvent.change(field, { target: { value } });
+    fireEvent.submit(field.closest("form")!);
+  }
+
   it("highlights only the class bytes and preserves exact text and hex while jumping within a page", async () => {
     const exception = {
       primary: { name: "AB", page: 0 },
@@ -358,6 +366,7 @@ describe("desktop investigation", () => {
           ...evidence,
           bytes: [0xe7, 0x95, 0x8c, 65, 66, 32, 67, 255, 67],
           invalidUtf8: 7,
+          sampleEnd: "8",
           selectedEnd: 8,
           classSpans: [
             { kind: "primary", start: 3, end: 5 },
@@ -395,6 +404,22 @@ describe("desktop investigation", () => {
     expect(source.querySelector("[data-class=primary]")?.textContent).toBe(
       "41 42",
     );
+    const before = invoke.mock.calls.length;
+    locateByte("4");
+    expect(
+      source.querySelector("[data-class=primary] [data-byte-target]")
+        ?.textContent,
+    ).toBe("42");
+    expect(screen.getByText("字节 4 · 样本内")).toBeVisible();
+    locateByte("7");
+    expect(source.querySelector("[data-invalid-byte]")?.textContent).toBe("ff");
+    expect(source.querySelector("[data-byte-target]")?.textContent).toBe("ff");
+    expect(source.querySelectorAll("[data-byte-target]")).toHaveLength(1);
+    expect(source.textContent).toBe("e7 95 8c 41 42 20 43 ff 43");
+    fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+    expect(source.querySelector("[data-byte-target]")).toBeNull();
+    expect(source.textContent).toBe("界AB C�C");
+    expect(invoke).toHaveBeenCalledTimes(before);
     expect(
       invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
     ).toHaveLength(1);
@@ -761,6 +786,7 @@ describe("desktop investigation", () => {
 
   async function openScopedSample(
     read: (args: Record<string, unknown>) => unknown,
+    readByte?: (args: Record<string, unknown>) => unknown,
   ) {
     const invoke = bridge((cmd, args) => {
       if (cmd === "open_log") return { ...doc, bytes: "18446744073709551615" };
@@ -769,6 +795,7 @@ describe("desktop investigation", () => {
       if (cmd === "pattern_neighbors") return neighbors;
       if (cmd === "pattern_activity") return activity;
       if (cmd === "source_page") return read(args);
+      if (cmd === "source_at_byte") return readByte?.(args);
     });
     render(<App />);
     openFile();
@@ -781,6 +808,142 @@ describe("desktop investigation", () => {
     await screen.findByLabelText("日志原文");
     return invoke;
   }
+
+  it("validates exact byte offsets and retains a local hex target across reader round trips", async () => {
+    const invoke = await openScopedSample(() => evidence);
+    const before = invoke.mock.calls.length;
+    expect(byteField()).toHaveValue("");
+    for (const bad of [
+      "",
+      "01",
+      "-1",
+      "1e2",
+      "1.0",
+      "18446744073709551615",
+      "1".repeat(80),
+    ]) {
+      locateByte(bad);
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "请输入 0 到 18446744073709551614 之间的整数",
+      );
+    }
+    fireEvent.keyDown(byteField(), { key: "Escape" });
+    expect(byteField()).toHaveValue("");
+    expect(screen.queryByRole("alert")).toBeNull();
+    for (const pasted of ["1234\n", "12\r\n34", "\r1234"]) {
+      fireEvent.change(byteField(), { target: { value: "42" } });
+      expect(
+        fireEvent.paste(byteField(), {
+          clipboardData: { getData: () => pasted },
+        }),
+      ).toBe(false);
+      expect(byteField()).toHaveValue("");
+      expect(screen.getByRole("alert")).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "定位字节" }));
+      expect(invoke).toHaveBeenCalledTimes(before);
+      fireEvent.keyDown(byteField(), { key: "Escape" });
+    }
+    expect(
+      fireEvent.paste(byteField(), {
+        clipboardData: { getData: () => "1234" },
+      }),
+    ).toBe(true);
+    locateByte("0");
+    const source = screen.getByLabelText("日志原文");
+    expect(source).toHaveFocus();
+    expect(source.querySelector("mark [data-byte-target]")?.textContent).toBe(
+      "41",
+    );
+    fireEvent.change(byteField(), { target: { value: "25" } });
+    fireEvent.keyDown(byteField(), { key: "Escape" });
+    expect(byteField()).toHaveValue("0");
+    fireEvent.click(screen.getByRole("button", { name: "定位字节" }));
+    expect(source).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "返回所选模式" }));
+    fireEvent.click(screen.getByRole("button", { name: "查看所选原文" }));
+    expect(source.querySelector("[data-byte-target]")?.textContent).toBe("41");
+    expect(invoke).toHaveBeenCalledTimes(before);
+  });
+
+  it("retries the exact last byte and continues paging without stale targets or late focus changes", async () => {
+    const offset = "18446744073709551614";
+    const last = {
+      ...evidence,
+      start: "16381",
+      sampleStart: "16381",
+      sampleEnd: "16382",
+      previous: true,
+    };
+    const end = {
+      page: 2 ** 51 - 2,
+      evidence: {
+        ...last,
+        start: "18446744073709551613",
+        bytes: [66, 67],
+        selectedEnd: 0,
+        next: false,
+      },
+    };
+    const incoming = deferred<unknown>(),
+      retired = deferred<unknown>();
+    let attempts = 0;
+    const invoke = await openScopedSample(
+      ({ sample, page }) => {
+        if (sample === "first") return evidence;
+        return page
+          ? { ...last, start: "18446744073709543421", selectedEnd: 0 }
+          : last;
+      },
+      () => {
+        if (++attempts === 1) throw temporary;
+        return attempts === 2 ? incoming.promise : retired.promise;
+      },
+    );
+    const first = screen.getByRole("button", { name: "首个样本" });
+    fireEvent.click(screen.getByRole("button", { name: "末个样本" }));
+    await screen.findByLabelText("日志原文");
+    locateByte(offset);
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "重试读取原文" }),
+    );
+    first.focus();
+    await act(async () => incoming.resolve(end));
+    const source = await screen.findByLabelText("日志原文");
+    expect(first).toHaveFocus();
+    expect(source.textContent).toBe("42 43");
+    expect(source.querySelector("[data-byte-target]")?.textContent).toBe("43");
+    expect(screen.getByText(`字节 ${offset} · 样本外`)).toBeVisible();
+    locateByte(end.evidence.start);
+    expect(source.querySelector("[data-byte-target]")?.textContent).toBe("42");
+    expect(source).toHaveFocus();
+    const request = { id: doc.id, index: 0, sample: "last", offset };
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === "source_at_byte")
+        .map(([, a]) => a),
+    ).toEqual([request, request]);
+    fireEvent.click(screen.getByRole("button", { name: /上一段/ }));
+    expect(
+      (await screen.findByLabelText("日志原文")).querySelector(
+        "[data-byte-target]",
+      ),
+    ).toBeNull();
+    locateByte(offset);
+    expect(attempts).toBe(3);
+    fireEvent.click(first);
+    await screen.findByLabelText("日志原文");
+    await act(async () => retired.resolve(end));
+    expect(
+      screen.getByLabelText("日志原文").querySelector("[data-byte-target]"),
+    ).toBeNull();
+    expect(byteField()).toHaveValue("");
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === "source_page")
+        .map(([, a]) => a.page),
+    ).toEqual([0, 0, end.page - 1, 0]);
+  });
 
   it("distinguishes reverse-ordered global samples within the same local second", async () => {
     await openScopedSample(({ sample }) => ({

@@ -24,6 +24,7 @@ import {
   type Summary,
 } from "./api";
 import { MinuteLocator } from "./MinuteLocator";
+import { ByteJump } from "./ByteJump";
 import { ResultRows } from "./ResultRows";
 import { stamp } from "./minute";
 
@@ -692,27 +693,53 @@ function bytesText(bytes: number[], hex: boolean) {
         Uint8Array.from(bytes),
       );
 }
-function pageSlice(data: Evidence, start: number, end: number, hex: boolean) {
+function pageSlice(
+  data: Evidence,
+  start: number,
+  end: number,
+  hex: boolean,
+  target: number | null,
+) {
   const text = bytesText(data.bytes.slice(start, end), hex);
-  const index = data.invalidUtf8;
   // Splitting a malformed sequence in text mode could change how it decodes.
-  if (!hex || index == null || index < start || index >= end) return text;
-  const at = (index - start) * 3;
+  if (!hex) return text;
+  const markers = [data.invalidUtf8, target]
+    .filter(
+      (index): index is number =>
+        index != null && index >= start && index < end,
+    )
+    .sort((a, b) => a - b);
+  if (!markers.length) return text;
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  for (const index of new Set(markers)) {
+    const at = (index - start) * 3;
+    parts.push(
+      text.slice(cursor, at),
+      <span
+        key={index}
+        data-invalid-byte={index === data.invalidUtf8 ? "" : undefined}
+        data-byte-target={index === target ? "" : undefined}
+      >
+        {text.slice(at, at + 2)}
+      </span>,
+    );
+    cursor = at + 2;
+  }
   return (
     <Fragment key={start}>
-      {text.slice(0, at)}
-      <span data-invalid-byte="">{text.slice(at, at + 2)}</span>
-      {text.slice(at + 2)}
+      {parts}
+      {text.slice(cursor)}
     </Fragment>
   );
 }
-function selectionContent(data: Evidence, hex: boolean) {
+function selectionContent(data: Evidence, hex: boolean, target: number | null) {
   const parts: ReactNode[] = [];
   let cursor = data.selectedStart;
   function append(end: number, kind?: ClassKind) {
     if (end <= cursor) return;
     if (hex && cursor > data.selectedStart) parts.push(" ");
-    const text = pageSlice(data, cursor, end, hex);
+    const text = pageSlice(data, cursor, end, hex, target);
     parts.push(
       kind ? (
         <span key={kind} data-class={kind}>
@@ -760,10 +787,12 @@ function Original({
   data,
   hex,
   source,
+  target,
 }: {
   data: Evidence;
   hex: boolean;
   source: Ref<HTMLPreElement>;
+  target: number | null;
 }) {
   const { bytes, selectedStart: a, selectedEnd: b } = data;
   return (
@@ -773,11 +802,11 @@ function Original({
       tabIndex={0}
       aria-label="日志原文"
     >
-      {pageSlice(data, 0, a, hex)}
+      {pageSlice(data, 0, a, hex, target)}
       {hex && a > 0 && a < bytes.length ? " " : ""}
-      <mark>{selectionContent(data, hex)}</mark>
+      <mark>{selectionContent(data, hex, target)}</mark>
       {hex && b > a && b < bytes.length ? " " : ""}
-      {pageSlice(data, b, bytes.length, hex)}
+      {pageSlice(data, b, bytes.length, hex, target)}
     </pre>
   );
 }
@@ -849,7 +878,7 @@ function Activity({
     </aside>
   );
 }
-type SourceTarget = ClassKind | "tail" | "segment" | "invalid";
+type SourceTarget = ClassKind | "tail" | "segment" | "invalid" | "byte";
 function revealSource(
   source: HTMLPreElement | null,
   target: SourceTarget,
@@ -859,13 +888,14 @@ function revealSource(
   if (target === "segment") {
     source.scrollTop = 0;
   } else {
-    const mark = source.querySelector(
-      target === "tail"
-        ? "mark"
-        : target === "invalid"
-          ? "[data-invalid-byte]"
-          : `mark [data-class="${target}"]`,
-    );
+    const selectors = {
+      tail: "mark",
+      invalid: "[data-invalid-byte]",
+      byte: "[data-byte-target]",
+      primary: 'mark [data-class="primary"]',
+      cause: 'mark [data-class="cause"]',
+    };
+    const mark = source.querySelector(selectors[target]);
     if (!mark) return;
     const token = mark.getBoundingClientRect();
     const viewport = source.getBoundingClientRect();
@@ -962,22 +992,32 @@ function SourcePanel({
   invalidate: Invalidate;
   locate: Locate;
 }) {
-  const [sample, setSample] = useState<Sample>("first"),
-    [page, setPage] = useState(0),
-    [hex, setHex] = useState(false);
+  const [sample, setSample] = useState<Sample>("first");
+  // A page number is sample-relative. An absolute offset always travels as a
+  // decimal string. Moving the marker within this page must not change the read.
+  const [request, setRequest] = useState<number | string>(0);
+  const [address, setAddress] = useState<string | null>(null);
+  const [hex, setHex] = useState(false);
   const source = useRef<HTMLPreElement>(null);
   const reader = useRef<HTMLDivElement>(null);
   const navigation = useRef<HTMLElement>(null);
   const pending = useRef<SourceTarget | null>(null);
   const res = useRead(
-    useCallback(
-      () =>
-        call("source_page", { id: doc.id, index: group.index, sample, page }),
-      [doc.id, group.index, sample, page],
-    ),
+    useCallback(async () => {
+      const args = { id: doc.id, index: group.index, sample };
+      if (typeof request === "string")
+        return call("source_at_byte", { ...args, offset: request });
+      const evidence = await call("source_page", { ...args, page: request });
+      return { page: request, evidence };
+    }, [doc.id, group.index, sample, request]),
     invalidate,
   );
-  const data = res.data;
+  const data = res.data?.evidence;
+  const page = res.data?.page ?? (typeof request === "number" ? request : 0);
+  const targetByte =
+    data && address !== null
+      ? Number(BigInt(address) - BigInt(data.start))
+      : null;
   useLayoutEffect(() => {
     if (!data && !res.error) return;
     if (reader.current) reader.current.style.minHeight = "";
@@ -995,8 +1035,23 @@ function SourcePanel({
       target,
       document.activeElement === heading.current,
     );
-  }, [data, hex, heading]);
+  }, [data, hex, heading, address]);
+  function locateByte(offset: string) {
+    if (!data) return;
+    if (address === offset) {
+      revealSource(source.current, "byte", true);
+      return;
+    }
+    heading.current?.focus({ preventScroll: true });
+    pending.current = "byte";
+    setAddress(offset);
+    setHex(true);
+    const relative = BigInt(offset) - BigInt(data.start);
+    if (relative < 0n || relative >= BigInt(data.bytes.length))
+      setRequest(offset);
+  }
   function locateInvalid() {
+    setAddress(null);
     if (hex) {
       revealSource(source.current, "invalid", true);
       return;
@@ -1009,7 +1064,9 @@ function SourcePanel({
     // Only the first sample owns the representative's class coordinates.
     const nextSample =
       target === "tail" || target === "segment" ? sample : "first";
-    const samePage = sample === nextSample && page === destination;
+    const samePage =
+      sample === nextSample && (res.data?.page ?? request) === destination;
+    setAddress(null);
     if (samePage && data) {
       revealSource(source.current, target, true);
       return;
@@ -1019,7 +1076,7 @@ function SourcePanel({
     pending.current = target;
     if (samePage && res.error) res.retry();
     setSample(nextSample);
-    setPage(destination);
+    setRequest(destination);
   }
   function pageButton(
     label: string,
@@ -1038,7 +1095,8 @@ function SourcePanel({
           const panel = reader.current;
           if (panel)
             panel.style.minHeight = panel.getBoundingClientRect().height + "px";
-          setPage(destination);
+          setAddress(null);
+          setRequest(destination);
         }}
       >
         {label}
@@ -1065,8 +1123,9 @@ function SourcePanel({
               disabled={s === "last" && group.global === "1"}
               onClick={() => {
                 pending.current = null;
+                setAddress(null);
                 setSample(s);
-                setPage(0);
+                if (s !== sample || !data || page !== 0) setRequest(0);
               }}
             >
               {s === "first" ? "首个样本" : "末个样本"}
@@ -1102,10 +1161,27 @@ function SourcePanel({
                       : `样本第 ${page + 1} / ${data.sampleEndPage + 1} 段`}
                 </b>
               )}
-              <button aria-pressed={hex} onClick={() => setHex(!hex)}>
+              <button
+                aria-pressed={hex}
+                onClick={() => {
+                  setAddress(null);
+                  setHex(!hex);
+                }}
+              >
                 十六进制
               </button>
             </div>
+            <ByteJump
+              key={address ?? ""}
+              size={doc.bytes}
+              address={address}
+              selected={
+                targetByte !== null &&
+                targetByte >= data.selectedStart &&
+                targetByte < data.selectedEnd
+              }
+              locate={locateByte}
+            />
             {data.invalidUtf8 != null && (
               <div
                 className="encoding-notice"
@@ -1123,7 +1199,12 @@ function SourcePanel({
                 <button onClick={locateInvalid}>定位原始字节</button>
               </div>
             )}
-            <Original data={data} hex={hex} source={source} />
+            <Original
+              data={data}
+              hex={hex}
+              source={source}
+              target={targetByte}
+            />
           </>
         ) : (
           <LoadState

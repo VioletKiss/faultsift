@@ -528,6 +528,84 @@ fn evidence_end_page_is_relative_to_each_sample_and_excludes_following_context()
 }
 
 #[test]
+fn source_at_byte_rejects_noncanonical_or_out_of_file_addresses() {
+    let log = row(0, "L", "failed");
+    let f = Fixture::new(log.as_bytes());
+    let d = f.document();
+    for bad in [
+        "",
+        "00",
+        "01",
+        " 1",
+        "1 ",
+        "1\n",
+        "-0",
+        "+1",
+        "２",
+        "1e1",
+        "1.0",
+        "18446744073709551616",
+        &"9".repeat(1000),
+        &log.len().to_string(),
+    ] {
+        let error = d.source_at_byte(0, Sample::First, bad).err().unwrap();
+        check_error(error, "other", "字节偏移");
+    }
+    let error = d
+        .source_at_byte(usize::MAX, Sample::Last, "0")
+        .err()
+        .unwrap();
+    check_error(error, "other", "模式编号");
+}
+
+#[test]
+fn source_at_byte_matches_paging_for_both_samples_and_shifted_context() {
+    let mut file = b"prefix\n".to_vec();
+    let start = file.len();
+    let first_edge = start + 8192;
+    let second_edge = start + 2 * 8192;
+    let last = start + 3 * 8192;
+    file.extend_from_slice(row(0, "L", "same").as_bytes());
+    file.resize(first_edge - 3, b'a');
+    file.extend_from_slice("🗼".as_bytes());
+    file.resize(second_edge - 2, b'b');
+    file.extend_from_slice(b"\xe2\x82!"); // malformed, so the boundary stays put
+    file.resize(last - 1, b'c');
+    file.push(b'\n');
+    file.extend_from_slice(row(1, "L", "same").as_bytes());
+    let f = Fixture::new(&file);
+    let d = f.document();
+    for (offset, first_page) in [
+        (0, -1),
+        (start, 0),
+        (first_edge - 4, 0),
+        (first_edge - 3, 1),
+        (first_edge - 2, 1),
+        (first_edge - 1, 1),
+        (first_edge, 1),
+        (second_edge - 2, 1),
+        (second_edge - 1, 1),
+        (second_edge, 2),
+        (last - 1, 2),
+        (last, 3),
+        (file.len() - 1, 3),
+    ] {
+        for (sample, page) in [(Sample::First, first_page), (Sample::Last, first_page - 3)] {
+            let found = d.source_at_byte(0, sample, &offset.to_string()).unwrap();
+            assert_eq!(found.page, page, "byte {offset}");
+            let from = found.evidence.start.parse::<usize>().unwrap();
+            assert_eq!(found.evidence.bytes[offset - from], file[offset]);
+            let wire = tauri::ipc::InvokeError::from(found).0;
+            assert_eq!(wire["page"], page);
+            assert_eq!(
+                wire["evidence"],
+                tauri::ipc::InvokeError::from(d.evidence(0, sample, page).unwrap()).0
+            );
+        }
+    }
+}
+
+#[test]
 fn evidence_end_page_includes_complete_utf8_scalar_at_eof() {
     let mut file = row(0, "L", "failed").into_bytes();
     file.resize(8191, b'a');
