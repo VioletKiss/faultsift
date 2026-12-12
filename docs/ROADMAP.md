@@ -17,7 +17,8 @@ This document tracks engineering milestones, product releases, current status, a
 | M1 / FS-002–FS-005 File Access | Completed |
 | M2 / FS-006–FS-009 Line Access / Index | Completed |
 | M3 / FS-010–FS-013 Java Parsing | Completed |
-| M4 / FS-020–FS-022 Patterns | Completed on feature branches |
+| M4 / FS-020–FS-022 Patterns | Completed and merged into main |
+| M5 / FS-030 Timeline | Completed on feature branch |
 | Later UI and AI work | Not started |
 
 ## Two Independent Numbering Systems
@@ -41,6 +42,8 @@ Engineering milestones use `M0`, `M1`, `M2`, and so on. A milestone groups depen
 M1 completed on 2026-08-27 after FS-002 through FS-005 passed local verification, independent review, and required Windows/Ubuntu CI. M2 completed on 2026-09-01 after FS-006 through FS-009 passed local verification, independent review, and required Windows/Ubuntu CI; its Line Access / Index architecture remains the accepted ADR-0004 design. The M3 architecture is accepted in ADR-0005 and mapped to FS-010 through FS-013. FS-010 completed on 2026-12-11 after local verification, independent review, and exact-commit Windows/Ubuntu CI; it implements the Java parser foundation and physical-header profiles. FS-011 completed on 2026-12-11 after local verification, independent review, and exact-commit Windows/Ubuntu CI; it implements bounded logical-event streaming and terminal parser lifecycle. FS-012 completed on 2026-12-12 after local verification, independent review, and Windows/Ubuntu CI for the pushed implementation. It provides bounded exception summaries. FS-013 completed on 2026-12-12 after local measurement, independent review and Windows/Ubuntu CI for the pushed implementation. Its [parser benchmark baseline](benchmarks/java-parser.md) closes M3. UI and AI work remain not started.
 
 M4 completed its engineering checks on 2026-12-12. The FS-022 branch contains all three implementations. Each task record identifies the independently reviewed commit and its Windows/Ubuntu CI run. [FS-020 normalization](tasks/FS-020-pattern-normalization.md), [FS-021 fingerprints](tasks/FS-021-pattern-fingerprint.md), [FS-022 aggregation](tasks/FS-022-bounded-pattern-aggregation.md).
+
+M5 delivers the core WARN, ERROR and pattern timeline. FS-030 passed local workspace verification, independent review and Windows/Ubuntu CI on its feature branch. Desktop integration belongs to M6. [FS-030 verification](tasks/FS-030-timeline-buckets.md#completion-evidence).
 
 Later search, anomaly, AI, correlation, and format-expansion work remains in the documented product direction but receives milestone numbers only when its design and dependencies are approved.
 

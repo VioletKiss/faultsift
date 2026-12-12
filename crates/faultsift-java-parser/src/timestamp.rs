@@ -97,6 +97,15 @@ impl ParsedTimestamp {
         let TimestampTimezone::ExplicitOffset { seconds } = self.timezone else {
             return None;
         };
+        Some(AbsoluteInstant {
+            unix_seconds: self.civil_seconds()?.checked_sub(i64::from(seconds))?,
+            nanosecond: self.fractional_value.checked_mul(1_000_000)?,
+        })
+    }
+
+    /// Whole Gregorian wall-clock seconds relative to local 1970-01-01 midnight.
+    /// This coordinate has no timezone and does not identify an absolute instant.
+    pub fn civil_seconds(self) -> Option<i64> {
         // March-based Gregorian eras, with floor division for year 0000's Jan/Feb.
         let local = self.local;
         let year = i64::from(local.year) - i64::from(local.month <= 2);
@@ -109,17 +118,8 @@ impl ParsedTimestamp {
             .checked_mul(146_097)?
             .checked_add(day_of_era)?
             .checked_sub(719_468)?;
-        let unix_seconds = days
-            .checked_mul(86_400)?
-            .checked_add(
-                i64::from(local.hour) * 3600
-                    + i64::from(local.minute) * 60
-                    + i64::from(local.second),
-            )?
-            .checked_sub(i64::from(seconds))?;
-        Some(AbsoluteInstant {
-            unix_seconds,
-            nanosecond: self.fractional_value.checked_mul(1_000_000)?,
-        })
+        days.checked_mul(86_400)?.checked_add(
+            i64::from(local.hour) * 3600 + i64::from(local.minute) * 60 + i64::from(local.second),
+        )
     }
 }

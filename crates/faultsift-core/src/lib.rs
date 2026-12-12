@@ -1,6 +1,7 @@
 //! Local incident analysis over generation-bound log evidence.
 
 pub mod patterns;
+pub mod timeline;
 
 #[cfg(test)]
 mod tests {

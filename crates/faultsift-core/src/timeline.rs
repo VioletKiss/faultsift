@@ -1,0 +1,329 @@
+//! Exact occurrence counts for a single snapshot and profile (ADR-0007).
+use crate::patterns::{
+    AggregateOptions, PatternError, PatternSet, fingerprint, scan_groups, validate_build,
+};
+use faultsift_file_access::{ByteRange, FileSnapshot, SnapshotGeneration};
+use faultsift_java_parser::{JavaLogEvent, JavaLogProfile, LogLevel, ParsedTimestamp};
+use faultsift_line_access::LineRange;
+use std::{collections::HashMap, fmt, hash::Hash, num::NonZeroU32, ops::Range, sync::Arc};
+
+#[derive(Debug, Clone, Copy)]
+pub struct TimelineOptions {
+    pub patterns: AggregateOptions,
+    pub width_seconds: NonZeroU32,
+    /// Maximum number of distinct materialized bucket starts.
+    pub max_buckets: usize,
+    /// Maximum number of distinct (bucket start, pattern index) pairs.
+    pub max_pattern_buckets: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeAxis {
+    Utc,
+    /// Wall-clock seconds since local 1970-01-01 midnight. No offset is inferred.
+    LocalCivil,
+}
+
+impl TimeAxis {
+    fn for_profile(profile: JavaLogProfile) -> Self {
+        match profile {
+            JavaLogProfile::SpringBootModern => Self::Utc,
+            JavaLogProfile::SpringBootClassic
+            | JavaLogProfile::LogbackDateThreadLevelLogger
+            | JavaLogProfile::Log4j2DateThreadLevelLogger => Self::LocalCivil,
+        }
+    }
+    fn bucket_start(self, time: ParsedTimestamp, width: NonZeroU32) -> Result<i64, TimelineError> {
+        let seconds = match self {
+            Self::Utc => time.absolute_instant().map(|t| t.unix_seconds),
+            Self::LocalCivil => time.civil_seconds(),
+        }
+        .ok_or(TimelineError::Overflow)?;
+        let width = i64::from(width.get());
+        seconds
+            .div_euclid(width)
+            .checked_mul(width)
+            .ok_or(TimelineError::Overflow)
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SeriesCounts {
+    pub warn: u64,
+    pub error: u64,
+    pub pattern_events: u64,
+}
+impl SeriesCounts {
+    fn record(&mut self, level: Option<LogLevel>, grouped: bool) -> Result<(), TimelineError> {
+        match level {
+            Some(LogLevel::Warn) => increment(&mut self.warn)?,
+            Some(LogLevel::Error) => increment(&mut self.error)?,
+            _ => {}
+        }
+        if grouped {
+            increment(&mut self.pattern_events)?;
+        }
+        Ok(())
+    }
+}
+
+/// Includes events contributing to none of the three series.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct UntimedCounts {
+    pub events: u64,
+    pub series: SeriesCounts,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct TimeBucket {
+    pub start_second: i64,
+    pub counts: SeriesCounts,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct PatternBucket {
+    pub start_second: i64,
+    /// Index in this timeline's accompanying PatternSet.
+    pub group_index: usize,
+    pub occurrences: u64,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapacityResource {
+    Buckets,
+    PatternBuckets,
+}
+
+#[derive(Debug)]
+pub enum TimelineError {
+    Patterns(PatternError),
+    Capacity {
+        resource: CapacityResource,
+        limit: usize,
+        generation: SnapshotGeneration,
+        event_bytes: ByteRange,
+        event_lines: LineRange,
+    },
+    Allocation,
+    Overflow,
+}
+impl From<PatternError> for TimelineError {
+    fn from(e: PatternError) -> Self {
+        Self::Patterns(e)
+    }
+}
+impl fmt::Display for TimelineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "timeline build failed: {self:?}")
+    }
+}
+impl std::error::Error for TimelineError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        if let Self::Patterns(e) = self {
+            Some(e)
+        } else {
+            None
+        }
+    }
+}
+
+fn increment(n: &mut u64) -> Result<(), TimelineError> {
+    *n = n.checked_add(1).ok_or(TimelineError::Overflow)?;
+    Ok(())
+}
+
+#[derive(Debug)]
+pub struct Timeline {
+    patterns: PatternSet,
+    width: NonZeroU32,
+    buckets: Vec<TimeBucket>,
+    activity: Vec<PatternBucket>,
+    missing: UntimedCounts,
+    invalid: UntimedCounts,
+}
+impl Timeline {
+    pub fn patterns(&self) -> &PatternSet {
+        &self.patterns
+    }
+    pub fn axis(&self) -> TimeAxis {
+        TimeAxis::for_profile(self.patterns.profile())
+    }
+    pub fn width_seconds(&self) -> NonZeroU32 {
+        self.width
+    }
+    pub fn missing_time(&self) -> UntimedCounts {
+        self.missing
+    }
+    pub fn invalid_time(&self) -> UntimedCounts {
+        self.invalid
+    }
+    /// All populated buckets intersecting [start, end) on this timeline's axis.
+    /// Returns a borrowed empty slice for an empty or reversed window.
+    pub fn buckets(&self, seconds: Range<i64>) -> &[TimeBucket] {
+        window(&self.buckets, seconds, self.width, |b| b.start_second)
+    }
+    /// Group activity in the same window, ordered by bucket start and group index.
+    pub fn pattern_buckets(&self, seconds: Range<i64>) -> &[PatternBucket] {
+        window(&self.activity, seconds, self.width, |b| b.start_second)
+    }
+}
+
+fn window<T>(
+    rows: &[T],
+    seconds: Range<i64>,
+    width: NonZeroU32,
+    start: impl Fn(&T) -> i64,
+) -> &[T] {
+    if seconds.is_empty() {
+        return &[];
+    }
+    let first =
+        rows.partition_point(|r| start(r).saturating_add(i64::from(width.get())) <= seconds.start);
+    let end = rows.partition_point(|r| start(r) < seconds.end);
+    &rows[first..end]
+}
+
+// The index is private scratch. The rows are reused as the sorted result.
+// Reserve before both insertions so growth is fallible. Each key uses fixed-size storage.
+struct SparseRows<K, V> {
+    indices: HashMap<K, usize>,
+    rows: Vec<V>,
+    limit: usize,
+    resource: CapacityResource,
+}
+impl<K: Eq + Hash, V> SparseRows<K, V> {
+    fn new(limit: usize, resource: CapacityResource) -> Self {
+        Self {
+            indices: HashMap::new(),
+            rows: Vec::new(),
+            limit,
+            resource,
+        }
+    }
+    fn row(&mut self, key: K, initial: V, e: &JavaLogEvent) -> Result<&mut V, TimelineError> {
+        if let Some(&i) = self.indices.get(&key) {
+            return Ok(&mut self.rows[i]);
+        }
+        let i = self.rows.len();
+        if i == self.limit {
+            return Err(TimelineError::Capacity {
+                resource: self.resource,
+                limit: self.limit,
+                generation: e.generation,
+                event_bytes: e.physical_range,
+                event_lines: e.line_range,
+            });
+        }
+        self.indices
+            .try_reserve(1)
+            .map_err(|_| TimelineError::Allocation)?;
+        self.rows
+            .try_reserve(1)
+            .map_err(|_| TimelineError::Allocation)?;
+        self.indices.insert(key, i);
+        self.rows.push(initial);
+        Ok(&mut self.rows[i])
+    }
+}
+
+struct Builder {
+    axis: TimeAxis,
+    width: NonZeroU32,
+    totals: SparseRows<i64, TimeBucket>,
+    activity: SparseRows<(i64, usize), PatternBucket>,
+    missing: UntimedCounts,
+    invalid: UntimedCounts,
+}
+impl Builder {
+    fn observe(&mut self, event: &JavaLogEvent, group: Option<usize>) -> Result<(), TimelineError> {
+        let level = event.header.and_then(|h| h.level.parsed);
+        let time = event.header.map(|h| h.timestamp);
+        let Some(timestamp) = time.and_then(|t| t.parsed) else {
+            let counter = if time.is_some() {
+                &mut self.invalid
+            } else {
+                &mut self.missing
+            };
+            increment(&mut counter.events)?;
+            return counter.series.record(level, group.is_some());
+        };
+        if group.is_none() && !matches!(level, Some(LogLevel::Warn | LogLevel::Error)) {
+            return Ok(());
+        }
+        let start_second = self.axis.bucket_start(timestamp, self.width)?;
+        let total = self.totals.row(
+            start_second,
+            TimeBucket {
+                start_second,
+                counts: SeriesCounts::default(),
+            },
+            event,
+        )?;
+        total.counts.record(level, group.is_some())?;
+        if let Some(group_index) = group {
+            let row = self.activity.row(
+                (start_second, group_index),
+                PatternBucket {
+                    start_second,
+                    group_index,
+                    occurrences: 0,
+                },
+                event,
+            )?;
+            increment(&mut row.occurrences)?;
+        }
+        Ok(())
+    }
+}
+
+/// Build both results privately in one traversal. The only externally visible
+/// result is returned after the final control callback and snapshot validation.
+pub fn build_timeline(
+    snapshot: Arc<FileSnapshot>,
+    profile: JavaLogProfile,
+    options: TimelineOptions,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Timeline, TimelineError> {
+    let mut build = Builder {
+        axis: TimeAxis::for_profile(profile),
+        width: options.width_seconds,
+        totals: SparseRows::new(options.max_buckets, CapacityResource::Buckets),
+        activity: SparseRows::new(
+            options.max_pattern_buckets,
+            CapacityResource::PatternBuckets,
+        ),
+        missing: UntimedCounts::default(),
+        invalid: UntimedCounts::default(),
+    };
+    let patterns = scan_groups(
+        &snapshot,
+        profile,
+        options.patterns,
+        cancel,
+        fingerprint,
+        |event, group| build.observe(event, group),
+    )?;
+    let mut buckets = build.totals.rows;
+    let mut activity = build.activity.rows;
+    drop(build.totals.indices);
+    drop(build.activity.indices);
+    buckets.sort_unstable_by_key(|r| r.start_second);
+    activity.sort_unstable_by_key(|r| (r.start_second, r.group_index));
+    validate_build(&snapshot, cancel)?;
+    Ok(Timeline {
+        patterns,
+        width: options.width_seconds,
+        buckets,
+        activity,
+        missing: build.missing,
+        invalid: build.invalid,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn occurrence_counters_do_not_wrap() {
+        let mut n = u64::MAX;
+        assert!(matches!(increment(&mut n), Err(TimelineError::Overflow)));
+        assert_eq!(n, u64::MAX);
+    }
+}

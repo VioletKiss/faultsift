@@ -250,7 +250,7 @@ impl Table {
         key: PatternKey,
         source: &mut PatternSource<'_>,
         rep: &mut PatternSource<'_>,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         let sample = PatternSample {
             generation: e.generation,
             bytes: e.physical_range,
@@ -266,7 +266,7 @@ impl Table {
                 {
                     increment(&mut entry.group.count)?;
                     entry.group.last_distinct = Some(sample);
-                    return Ok(());
+                    return Ok(i);
                 }
                 i = entry.next;
             }
@@ -288,7 +288,7 @@ impl Table {
             next: self.heads[bucket],
         });
         self.heads[bucket] = index;
-        Ok(())
+        Ok(index)
     }
 }
 
@@ -299,19 +299,26 @@ pub fn aggregate(
     options: AggregateOptions,
     cancel: &dyn Fn() -> bool,
 ) -> Result<PatternSet> {
-    build(snapshot, profile, options, cancel, fingerprint)
+    let result = scan_groups(&snapshot, profile, options, cancel, fingerprint, |_, _| {
+        Ok::<_, PatternError>(())
+    })?;
+    validate_build(&snapshot, cancel)?;
+    Ok(result)
 }
 
-fn build(
-    snapshot: Arc<FileSnapshot>,
+/// Emits the verified insertion-order group index for each finalized event.
+/// The caller owns the private result until validate_build succeeds.
+pub(crate) fn scan_groups<E: From<PatternError>>(
+    snapshot: &Arc<FileSnapshot>,
     profile: JavaLogProfile,
     options: AggregateOptions,
     cancel: &dyn Fn() -> bool,
     digest: impl Fn(PatternKey, &mut PatternSource<'_>) -> Result<Fingerprint>,
-) -> Result<PatternSet> {
-    let mut source = PatternSource::new(&snapshot, options.read_window, cancel)?;
+    mut observe: impl FnMut(&JavaLogEvent, Option<usize>) -> std::result::Result<(), E>,
+) -> std::result::Result<PatternSet, E> {
+    let mut source = PatternSource::new(snapshot, options.read_window, cancel)?;
     source.check()?;
-    let mut representative = PatternSource::new(&snapshot, options.read_window, cancel)?;
+    let mut representative = PatternSource::new(snapshot, options.read_window, cancel)?;
     let cursor = PhysicalLineCursor::new(snapshot.clone(), options.scan)
         .map_err(|e| PatternError::Parser(JavaParserError::LineAccess(e)))?;
     let mut parser = JavaLogParser::new(profile, cursor);
@@ -331,17 +338,14 @@ fn build(
             e => PatternError::Parser(e),
         })?
     {
-        if let Some(h) = counts.eligible_header(&event)? {
+        let group = if let Some(h) = counts.eligible_header(&event)? {
             let key = PatternKey::from_event(&event);
             let hash = digest(key, &mut source)?;
-            table.record(&event, h, hash, key, &mut source, &mut representative)?;
-        }
-    }
-    // The callback can change the source. Validate after the last invocation,
-    // then publish without running caller code again.
-    source.check()?;
-    if let SnapshotValidation::Stale(reason) = snapshot.validate()? {
-        return Err(FileAccessError::StaleSnapshot { reason }.into());
+            Some(table.record(&event, h, hash, key, &mut source, &mut representative)?)
+        } else {
+            None
+        };
+        observe(&event, group)?;
     }
     Ok(PatternSet {
         generation: snapshot.generation(),
@@ -349,6 +353,16 @@ fn build(
         counts,
         entries: table.entries,
     })
+}
+
+pub(crate) fn validate_build(snapshot: &FileSnapshot, cancel: &dyn Fn() -> bool) -> Result<()> {
+    if cancel() {
+        return Err(PatternError::Cancelled);
+    }
+    if let SnapshotValidation::Stale(reason) = snapshot.validate()? {
+        return Err(FileAccessError::StaleSnapshot { reason }.into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -379,7 +393,20 @@ mod tests {
         };
         let snap = f.snapshot();
         let profile = JavaLogProfile::Log4j2DateThreadLevelLogger;
-        let set = build(snap.clone(), profile, opts, &|| false, |_, _| Ok([1; 32])).unwrap();
+        let mut indices = Vec::new();
+        let set = scan_groups(
+            &snap,
+            profile,
+            opts,
+            &|| false,
+            |_, _| Ok([1; 32]),
+            |_, index| {
+                indices.push(index);
+                Ok::<_, PatternError>(())
+            },
+        )
+        .unwrap();
+        assert_eq!(indices, [Some(0), Some(1), Some(0), Some(1)]);
         assert_eq!(set.counts().eligible, 4);
         let groups: Vec<_> = set.groups(0..2).unwrap().collect();
         for (i, g) in groups.iter().enumerate() {
@@ -389,10 +416,17 @@ mod tests {
         }
         // Cancel immediately after the third digest, with two groups already stored.
         let hashed = Cell::new(0);
-        let aborted = build(snap, profile, opts, &|| hashed.get() == 3, |_, _| {
-            hashed.set(hashed.get() + 1);
-            Ok([1; 32])
-        });
+        let aborted = scan_groups(
+            &snap,
+            profile,
+            opts,
+            &|| hashed.get() == 3,
+            |_, _| {
+                hashed.set(hashed.get() + 1);
+                Ok([1; 32])
+            },
+            |_, _| Ok::<_, PatternError>(()),
+        );
         assert!(matches!(aborted, Err(PatternError::Cancelled)));
     }
 
