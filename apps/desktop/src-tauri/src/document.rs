@@ -90,9 +90,26 @@ pub(crate) struct Group {
 }
 #[derive(Serialize)]
 struct ExceptionPreview {
-    primary: Option<String>,
-    cause: Option<String>,
+    primary: Option<ClassPreview>,
+    cause: Option<ClassPreview>,
     partial: bool,
+}
+#[derive(Serialize)]
+struct ClassPreview {
+    name: String,
+    page: u64,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ClassKind {
+    Primary,
+    Cause,
+}
+#[derive(Serialize)]
+struct ClassSpan {
+    kind: ClassKind,
+    start: usize,
+    end: usize,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -136,6 +153,7 @@ pub(crate) struct Evidence {
     pub bytes: Vec<u8>,
     pub selected_start: usize,
     pub selected_end: usize,
+    class_spans: Vec<ClassSpan>,
     pub sample_end_page: u64,
     sample_minute: Option<MinuteTarget>,
     pub first_line: String,
@@ -240,9 +258,9 @@ impl Document {
             .and_then(|mut g| g.next())
             .ok_or_else(|| "模式编号超出范围".into())
     }
-    fn preview(&self, range: Option<ByteRange>, limit: usize) -> Reply<Option<String>> {
+    fn preview(&self, range: Option<ByteRange>, limit: usize) -> Reply<String> {
         let Some(r) = range else {
-            return Ok(None);
+            return Ok(String::new());
         };
         let truncated = r.length().get() > limit as u64;
         let n = if truncated {
@@ -256,7 +274,21 @@ impl Document {
         if truncated {
             text.push('…');
         }
-        Ok(Some(text))
+        Ok(text)
+    }
+    fn class_preview(
+        &self,
+        first: ByteRange,
+        range: Option<ByteRange>,
+    ) -> Reply<Option<ClassPreview>> {
+        let Some(class) = range else { return Ok(None) };
+        if class.offset() < first.offset() || class.end() > first.end() || class.is_empty() {
+            return Err("异常类超出首样本范围".into());
+        }
+        Ok(Some(ClassPreview {
+            name: self.preview(range, PREVIEW_BYTES)?,
+            page: (class.offset().get() - first.offset().get()) / CHUNK,
+        }))
     }
     pub fn groups(&self, bucket: Option<i64>, page: usize) -> Reply<Page<Group>> {
         let activity = if let Some(t) = bucket {
@@ -277,14 +309,14 @@ impl Document {
             let (status, primary, cause) = group.representative.exception_fields();
             rows.push(Group {
                 index,
-                logger: self.preview(logger, 96)?.unwrap_or_default(),
-                message: self.preview(message, PREVIEW_BYTES)?.unwrap_or_default(),
+                logger: self.preview(logger, 96)?,
+                message: self.preview(message, PREVIEW_BYTES)?,
                 exception: match status {
                     ExceptionStatus::None => None,
                     ExceptionStatus::Recognized | ExceptionStatus::Partial => {
                         Some(ExceptionPreview {
-                            primary: self.preview(primary, PREVIEW_BYTES)?,
-                            cause: self.preview(cause, PREVIEW_BYTES)?,
+                            primary: self.class_preview(group.first.bytes, primary)?,
+                            cause: self.class_preview(group.first.bytes, cause)?,
                             partial: status == ExceptionStatus::Partial,
                         })
                     }
@@ -392,13 +424,33 @@ impl Document {
         let window = source_window(anchor, page, len)?;
         let start = self.boundary(window.start)?;
         let end = self.boundary(window.end)?;
+        let selected_start = anchor.clamp(start, end);
+        let selected_end = sample.bytes.end().get().clamp(start, end);
+        let mut class_spans = Vec::new();
+        if matches!(which, Sample::First) {
+            // Only the representative has class coordinates, in primary-then-cause order.
+            let (_, primary, cause) = group.representative.exception_fields();
+            for (kind, range) in [(ClassKind::Primary, primary), (ClassKind::Cause, cause)] {
+                let Some(range) = range else { continue };
+                let from = range.offset().get().max(selected_start);
+                let to = range.end().get().min(selected_end);
+                if from < to {
+                    class_spans.push(ClassSpan {
+                        kind,
+                        start: (from - start) as usize,
+                        end: (to - start) as usize,
+                    });
+                }
+            }
+        }
         let mut bytes = vec![0; (end - start) as usize];
         self.snapshot.read_at(ByteOffset::new(start), &mut bytes)?;
         Ok(Evidence {
             start: start.to_string(),
             bytes,
-            selected_start: (anchor.clamp(start, end) - start) as usize,
-            selected_end: (sample.bytes.end().get().clamp(start, end) - start) as usize,
+            selected_start: (selected_start - start) as usize,
+            selected_end: (selected_end - start) as usize,
+            class_spans,
             sample_end_page: sample_end_page(sample.bytes.length().get()),
             sample_minute,
             first_line: (sample.lines.start().get() + 1).to_string(),

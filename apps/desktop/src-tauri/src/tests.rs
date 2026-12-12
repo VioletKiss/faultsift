@@ -535,8 +535,15 @@ fn group_previews_preserve_the_primary_chain_and_partial_recognition() {
         (5, None, None, true),
     ] {
         let exception = &rows[index]["exception"];
-        assert_eq!(exception.get("primary").unwrap().as_str(), primary);
-        assert_eq!(exception.get("cause").unwrap().as_str(), cause);
+        for (key, name) in [("primary", primary), ("cause", cause)] {
+            let class = exception.get(key).unwrap();
+            if let Some(name) = name {
+                assert_eq!(class["name"], name);
+                assert_eq!(class["page"], 0);
+            } else {
+                assert!(class.is_null());
+            }
+        }
         assert_eq!(exception["partial"], partial);
     }
     let scoped = tauri::ipc::InvokeError::from(d.groups(Some(60), 0).unwrap()).0;
@@ -545,6 +552,25 @@ fn group_previews_preserve_the_primary_chain_and_partial_recognition() {
     assert_eq!(row["exception"], rows[2]["exception"]);
     assert_eq!(row["count"], "1");
     assert_eq!(row["global"], "2");
+    assert_class_spans(&d, 2, Sample::Last, 0, &[]);
+    assert_class_spans(&d, 5, Sample::First, 0, &[]);
+}
+
+fn assert_class_spans(
+    d: &Document,
+    index: usize,
+    sample: Sample,
+    page: i64,
+    expected: &[(&str, usize, usize)],
+) {
+    let evidence = tauri::ipc::InvokeError::from(d.evidence(index, sample, page).unwrap()).0;
+    let spans = evidence["classSpans"].as_array().unwrap();
+    assert_eq!(spans.len(), expected.len());
+    for (span, &(kind, start, end)) in spans.iter().zip(expected) {
+        assert_eq!(span["kind"], kind);
+        assert_eq!(span["start"], start);
+        assert_eq!(span["end"], end);
+    }
 }
 
 #[test]
@@ -556,10 +582,51 @@ fn class_previews_mark_truncation_only_beyond_192_bytes() {
         &format!("failed\n{class}\nCaused by: {class}Longer"),
     );
     let f = Fixture::new(log.as_bytes());
-    let page = tauri::ipc::InvokeError::from(f.document().groups(None, 0).unwrap()).0;
+    let d = f.document();
+    let page = tauri::ipc::InvokeError::from(d.groups(None, 0).unwrap()).0;
     let exception = &page["rows"][0]["exception"];
-    assert_eq!(exception["primary"], class);
-    assert_eq!(exception["cause"], format!("{class}…"));
+    assert_eq!(exception["primary"]["name"], class);
+    assert_eq!(exception["cause"]["name"], format!("{class}…"));
+    let primary = row(0, "L", "failed").len();
+    let cause = primary + class.len() + "\nCaused by: ".len();
+    assert_class_spans(
+        &d,
+        0,
+        Sample::First,
+        0,
+        &[
+            ("primary", primary, primary + class.len()),
+            ("cause", cause, cause + class.len() + "Longer".len()),
+        ],
+    );
+    assert_class_spans(&d, 0, Sample::Last, 0, &[]);
+}
+
+#[test]
+fn class_links_use_first_sample_pages_and_clip_spans_to_adjusted_byte_boundaries() {
+    let mut file = b"Deep\n".to_vec();
+    let anchor = file.len();
+    file.extend_from_slice(row(0, "L", "Primary Deep").trim_end().as_bytes());
+    file.resize(anchor + 8191, b'x');
+    file.extend_from_slice(b"\nPrimary: Deep\n\tat Deep");
+    file.resize(anchor + 2 * 8192 - 1, b'x');
+    file.extend_from_slice("界".as_bytes());
+    file.push(0xff);
+    file.resize(anchor + 3 * 8192 - 2 - b"\nCaused by: ".len(), b'x');
+    file.extend_from_slice(b"\nCaused by: Deep\nCaused by: Bad class\n");
+    let f = Fixture::new(&file);
+    let d = f.document();
+    let page = tauri::ipc::InvokeError::from(d.groups(None, 0).unwrap()).0;
+    let exception = &page["rows"][0]["exception"];
+    assert_eq!(exception["partial"], true);
+    assert_eq!(exception["primary"]["page"], 1);
+    assert_eq!(exception["cause"]["page"], 2);
+    assert_class_spans(&d, 0, Sample::First, -1, &[]);
+    assert_class_spans(&d, 0, Sample::First, 0, &[]);
+    assert_class_spans(&d, 0, Sample::First, 1, &[("primary", 0, 7)]);
+    // The UTF-8 scalar moves page 2's start back one byte. The cause straddles pages 2 and 3.
+    assert_class_spans(&d, 0, Sample::First, 2, &[("cause", 8191, 8193)]);
+    assert_class_spans(&d, 0, Sample::First, 3, &[("cause", 0, 2)]);
 }
 
 #[test]

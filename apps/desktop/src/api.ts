@@ -44,13 +44,15 @@ export type Bucket = {
   error: string;
   patterns: string;
 };
+export type ExceptionClass = { name: string; page: number };
+export type ClassKind = "primary" | "cause";
 export type Group = {
   index: number;
   logger: string;
   message: string;
   exception: {
-    primary: string | null;
-    cause: string | null;
+    primary: ExceptionClass | null;
+    cause: ExceptionClass | null;
     partial: boolean;
   } | null;
   count: string;
@@ -78,6 +80,7 @@ export type Evidence = {
   selectedEnd: number;
   sampleEndPage: number;
   sampleMinute: ActivityMinute | null;
+  classSpans: { kind: ClassKind; start: number; end: number }[];
   firstLine: string;
   lastLine: string;
   previous: boolean;

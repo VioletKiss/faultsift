@@ -13,6 +13,7 @@ import {
   desktopFailure,
   type ActivityMinute,
   type Bucket,
+  type ClassKind,
   type DesktopFailure,
   type Evidence,
   type Group,
@@ -404,7 +405,7 @@ function TimelinePanel({
 }
 function ExceptionHint({ exception }: { exception: Group["exception"] }) {
   if (!exception) return null;
-  const name = exception.cause ?? exception.primary;
+  const name = (exception.cause ?? exception.primary)?.name;
   // A truncated package prefix is not a reliable simple class name.
   const hint = name?.endsWith("…")
     ? name
@@ -512,6 +513,33 @@ function bytesText(bytes: number[], hex: boolean) {
         Uint8Array.from(bytes),
       );
 }
+function selectionContent(data: Evidence, hex: boolean) {
+  const parts: ReactNode[] = [];
+  let cursor = data.selectedStart;
+  function append(end: number, kind?: ClassKind) {
+    if (end <= cursor) return;
+    if (hex && cursor > data.selectedStart) parts.push(" ");
+    const text = bytesText(data.bytes.slice(cursor, end), hex);
+    parts.push(
+      kind ? (
+        <span key={kind} data-class={kind}>
+          {text}
+        </span>
+      ) : (
+        text
+      ),
+    );
+    cursor = end;
+  }
+  // The adapter supplies ordered, disjoint byte ranges clipped to this
+  // selection. Decode each portion only after slicing on byte boundaries.
+  for (const span of data.classSpans) {
+    append(span.start);
+    append(span.end, span.kind);
+  }
+  append(data.selectedEnd);
+  return parts;
+}
 function Original({
   data,
   hex,
@@ -531,7 +559,7 @@ function Original({
     >
       {bytesText(bytes.slice(0, a), hex)}
       {hex && a > 0 && a < bytes.length ? " " : ""}
-      <mark>{bytesText(bytes.slice(a, b), hex)}</mark>
+      <mark>{selectionContent(data, hex)}</mark>
       {hex && b > a && b < bytes.length ? " " : ""}
       {bytesText(bytes.slice(b), hex)}
     </pre>
@@ -605,15 +633,22 @@ function Activity({
     </aside>
   );
 }
-function revealTail(source: HTMLPreElement | null, focus: boolean) {
-  const mark = source?.querySelector("mark");
+type SourceTarget = ClassKind | "tail";
+function revealSource(
+  source: HTMLPreElement | null,
+  target: SourceTarget,
+  focus: boolean,
+) {
+  const mark = source?.querySelector(
+    target === "tail" ? "mark" : `mark [data-class="${target}"]`,
+  );
   if (!source || !mark) return;
-  // The remainder of this page can belong to a different event. Align
-  // the end of the selection, not the bottom of the entire page.
+  const token = mark.getBoundingClientRect();
+  const viewport = source.getBoundingClientRect();
   source.scrollTop +=
-    mark.getBoundingClientRect().bottom -
-    source.getBoundingClientRect().bottom +
-    8;
+    target === "tail"
+      ? token.bottom - viewport.bottom + 8
+      : token.top - viewport.top - 32;
   if (focus) {
     source.focus({ preventScroll: true });
     source.scrollIntoView?.({ block: "nearest", inline: "nearest" });
@@ -652,21 +687,28 @@ function SampleMinute({
     </div>
   );
 }
-function ExceptionDetail({ exception }: { exception: Group["exception"] }) {
+function ExceptionDetail({
+  exception,
+  jump,
+}: {
+  exception: Group["exception"];
+  jump: (kind: ClassKind, page: number) => void;
+}) {
   if (!exception) return null;
+  function link(kind: ClassKind, label: string) {
+    const target = exception?.[kind];
+    if (!target) return null;
+    return (
+      <button onClick={() => jump(kind, target.page)}>
+        首个样本 · {label} <code>{target.name}</code>
+      </button>
+    );
+  }
   return (
     <aside className="exception-detail" aria-label="模式异常信息">
       {exception.partial && <strong>异常链部分识别</strong>}
-      {exception.primary && (
-        <span>
-          主异常 <code>{exception.primary}</code>
-        </span>
-      )}
-      {exception.cause && (
-        <span>
-          主链最深原因 <code>{exception.cause}</code>
-        </span>
-      )}
+      {link("primary", "主异常")}
+      {link("cause", "主链最深原因")}
     </aside>
   );
 }
@@ -688,7 +730,7 @@ function SourcePanel({
     [hex, setHex] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const source = useRef<HTMLPreElement>(null);
-  const pendingTail = useRef(false);
+  const pending = useRef<SourceTarget | null>(null);
   const res = useRead(
     useCallback(
       () =>
@@ -699,10 +741,30 @@ function SourcePanel({
   );
   const data = res.data;
   useLayoutEffect(() => {
-    if (!data || !pendingTail.current) return;
-    pendingTail.current = false;
-    revealTail(source.current, document.activeElement === heading.current);
+    if (!data || !pending.current) return;
+    const target = pending.current;
+    pending.current = null;
+    revealSource(
+      source.current,
+      target,
+      document.activeElement === heading.current,
+    );
   }, [data]);
+  function jump(target: SourceTarget, destination: number) {
+    // Only the first sample owns the representative's class coordinates.
+    const nextSample = target === "tail" ? sample : "first";
+    const samePage = sample === nextSample && page === destination;
+    if (samePage && data) {
+      revealSource(source.current, target, true);
+      return;
+    }
+    if (samePage && res.error && res.error.kind !== "retryable") return;
+    heading.current?.focus({ preventScroll: true });
+    pending.current = target;
+    if (samePage && res.error) res.retry();
+    setSample(nextSample);
+    setPage(destination);
+  }
   return (
     <section className="panel evidence">
       <header>
@@ -719,7 +781,7 @@ function SourcePanel({
               aria-pressed={sample === s}
               disabled={s === "last" && group.global === "1"}
               onClick={() => {
-                pendingTail.current = false;
+                pending.current = null;
                 setSample(s);
                 setPage(0);
               }}
@@ -729,7 +791,7 @@ function SourcePanel({
           ))}
         </div>
       </header>
-      <ExceptionDetail exception={group.exception} />
+      <ExceptionDetail exception={group.exception} jump={jump} />
       <Activity
         doc={doc}
         index={group.index}
@@ -774,15 +836,7 @@ function SourcePanel({
               {data.sampleEndPage > 0 && (
                 <button
                   title="查看当前样本最后一段的结尾"
-                  onClick={() => {
-                    if (page === data.sampleEndPage) {
-                      revealTail(source.current, true);
-                      return;
-                    }
-                    heading.current?.focus({ preventScroll: true });
-                    pendingTail.current = true;
-                    setPage(data.sampleEndPage);
-                  }}
+                  onClick={() => jump("tail", data.sampleEndPage)}
                 >
                   样本末尾
                 </button>
@@ -798,7 +852,7 @@ function SourcePanel({
           label="原文"
           error={res.error}
           retry={() => {
-            if (pendingTail.current)
+            if (pending.current)
               heading.current?.focus({ preventScroll: true });
             res.retry();
           }}

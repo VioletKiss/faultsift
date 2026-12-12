@@ -59,6 +59,7 @@ const evidence = {
   selectedEnd: 1,
   sampleEndPage: 0,
   sampleMinute: null,
+  classSpans: [],
   firstLine: "1",
   lastLine: "1",
   previous: false,
@@ -98,13 +99,151 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe("desktop investigation", () => {
+  it("highlights only the class bytes and preserves exact text and hex while jumping within a page", async () => {
+    const exception = {
+      primary: { name: "AB", page: 0 },
+      cause: { name: "C", page: 0 },
+      partial: false,
+    };
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page")
+        return { total: 1, rows: [{ ...group, exception }] };
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page")
+        return {
+          ...evidence,
+          bytes: [0xe7, 0x95, 0x8c, 65, 66, 32, 67, 255, 67],
+          selectedEnd: 8,
+          classSpans: [
+            { kind: "primary", start: 3, end: 5 },
+            { kind: "cause", start: 6, end: 7 },
+          ],
+        };
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    const source = await screen.findByLabelText("日志原文");
+    expect(source.textContent).toBe("界AB C�C");
+    expect(source.querySelector("[data-class=primary]")?.textContent).toBe(
+      "AB",
+    );
+    expect(source.querySelector("[data-class=cause]")?.textContent).toBe("C");
+    fireEvent.click(
+      screen.getByRole("button", { name: /首个样本 · 主异常 AB/ }),
+    );
+    expect(source).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /首个样本 · 主链最深原因 C/ }),
+    );
+    expect(source).toHaveFocus();
+    expect(source.textContent).toBe("e7 95 8c 41 42 20 43 ff 43");
+    expect(source.querySelector("mark")?.textContent).toBe(
+      "e7 95 8c 41 42 20 43 ff",
+    );
+    expect(source.querySelector("[data-class=primary]")?.textContent).toBe(
+      "41 42",
+    );
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
+    ).toHaveLength(1);
+  });
+
+  it("uses first-sample coordinates from a last sample, even on retry and superseded jumps", async () => {
+    const exception = {
+      primary: { name: "A", page: 0 },
+      cause: { name: "B", page: 8 },
+      partial: true,
+    };
+    const retired = deferred<void>();
+    let attempts = 0;
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page")
+        return { total: 1, rows: [{ ...group, exception }] };
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page") {
+        if (args.sample === "last") return evidence;
+        if (args.page === 0)
+          return {
+            ...evidence,
+            sampleEndPage: 9,
+            classSpans: [{ kind: "primary", start: 0, end: 1 }],
+          };
+        if (++attempts === 1)
+          return retired.promise.then(() => {
+            throw expired;
+          });
+        if (attempts === 2) throw temporary;
+        return {
+          ...evidence,
+          bytes: [66],
+          sampleEndPage: 9,
+          classSpans: [{ kind: "cause", start: 0, end: 1 }],
+        };
+      }
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "十六进制" }));
+    const cause = screen.getByRole("button", {
+      name: /首个样本 · 主链最深原因 B/,
+    });
+    fireEvent.click(cause);
+    fireEvent.click(
+      screen.getByRole("button", { name: /首个样本 · 主异常 A/ }),
+    );
+    const original = await screen.findByLabelText("日志原文");
+    await act(async () => retired.resolve());
+    expect(original).toHaveFocus();
+    expect(original).toHaveTextContent("41");
+    fireEvent.click(screen.getByRole("button", { name: "末个样本" }));
+    const last = await screen.findByLabelText("日志原文");
+    expect(last.querySelector("[data-class]")).toBeNull();
+    fireEvent.click(cause);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "重试读取原文" }),
+    );
+    const target = await screen.findByLabelText("日志原文");
+    expect(target).toHaveFocus();
+    expect(target.querySelector("[data-class=cause]")).toHaveTextContent("42");
+    expect(
+      screen.getByRole("button", { name: "首个样本", pressed: true }),
+    ).toBeVisible();
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === "source_page")
+        .map(([, args]) => [args.sample, args.page]),
+    ).toEqual([
+      ["first", 0],
+      ["first", 8],
+      ["first", 0],
+      ["last", 0],
+      ["first", 8],
+      ["first", 8],
+    ]);
+  });
+
   it("distinguishes equal messages by exception and keeps both class previews across minute and sample changes", async () => {
     const primary = "java.lang.IllegalStateException";
     const cause = "java.net.SocketTimeoutException";
     const rows = [cause, "java.sql.SQLException"].map((name, index) => ({
       ...group,
       index,
-      exception: { primary, cause: name, partial: false },
+      exception: {
+        primary: { name: primary, page: 0 },
+        cause: { name, page: 0 },
+        partial: false,
+      },
     }));
     const invoke = bridge((cmd) => {
       if (cmd === "open_log") return { ...doc, groups: 2 };
@@ -159,7 +298,11 @@ describe("desktop investigation", () => {
     const rows = [
       {
         ...group,
-        exception: { primary: truncated, cause: null, partial: true },
+        exception: {
+          primary: { name: truncated, page: 0 },
+          cause: null,
+          partial: true,
+        },
       },
       {
         ...group,
@@ -187,8 +330,10 @@ describe("desktop investigation", () => {
     const details = () => screen.getByLabelText("模式异常信息");
     expect(details()).toHaveTextContent("主异常 " + truncated);
     expect(details()).not.toHaveTextContent("主链最深原因");
+    expect(within(details()).getAllByRole("button")).toHaveLength(1);
     fireEvent.click(unknown);
     expect(details()).toHaveTextContent(/^异常链部分识别$/);
+    expect(within(details()).queryByRole("button")).toBeNull();
     fireEvent.click(plain);
     await screen.findByLabelText("日志原文");
     expect(screen.queryByLabelText("模式异常信息")).toBeNull();
@@ -1287,6 +1432,7 @@ describe("desktop investigation", () => {
             selectedEnd: 1,
             sampleEndPage: 0,
             sampleMinute: minute(-60),
+            classSpans: [],
             firstLine: "21",
             lastLine: "23",
             previous: true,

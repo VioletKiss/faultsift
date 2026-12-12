@@ -529,7 +529,8 @@ kbd {
 .exception-detail {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px 20px;
+  align-items: center;
+  gap: 6px 10px;
   padding: 0 16px 12px;
   font-size: 0.85rem;
   color: var(--muted);
@@ -537,6 +538,13 @@ kbd {
 }
 .exception-detail strong {
   color: #8a430c;
+}
+.exception-detail button {
+  max-width: 100%;
+  text-align: left;
+  color: #174587;
+  padding: 5px 8px;
+  border-color: #c6d5ea;
 }
 .exception-detail code {
   color: #542f22;
@@ -687,6 +695,10 @@ kbd {
 .source-text mark {
   background: #294561;
   color: #fff;
+}
+.source-text [data-class] {
+  color: #172d47;
+  background: #f8d694;
 }
 .source-nav {
   justify-content: space-between;
