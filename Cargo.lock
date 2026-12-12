@@ -873,6 +873,9 @@ name = "faultsift-core"
 version = "0.0.0"
 dependencies = [
  "faultsift-file-access",
+ "faultsift-java-parser",
+ "faultsift-line-access",
+ "sha2",
 ]
 
 [[package]]

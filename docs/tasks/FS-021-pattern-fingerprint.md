@@ -1,6 +1,6 @@
 # FS-021: pattern fingerprint
 
-- Status: Proposed
+- Status: Implemented
 - Owner: Codex
 - Roadmap stage: M4
 

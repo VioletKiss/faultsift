@@ -1,10 +1,12 @@
 //! Versioned pattern analysis (ADR-0006).
+mod fingerprint;
 mod grammar;
 mod normalize;
 use faultsift_file_access::{
     ByteLength, ByteOffset, ByteRange, FileAccessError, FileSnapshot, SnapshotGeneration,
     SnapshotState,
 };
+pub use fingerprint::{Fingerprint, PatternKey, fingerprint, same_pattern};
 pub use normalize::{MessagePieces, Piece, Placeholder};
 use std::fmt;
 use std::num::NonZeroUsize;
@@ -46,6 +48,8 @@ pub struct PatternSource<'a> {
     buf: Vec<u8>,
     start: u64,
     used: usize,
+    #[cfg(test)]
+    bytes_read: u64,
 }
 impl<'a> PatternSource<'a> {
     pub fn new(
@@ -63,6 +67,8 @@ impl<'a> PatternSource<'a> {
             buf,
             start: 0,
             used: 0,
+            #[cfg(test)]
+            bytes_read: 0,
         })
     }
     pub fn generation(&self) -> SnapshotGeneration {
@@ -106,6 +112,10 @@ impl<'a> PatternSource<'a> {
             .snapshot
             .read_at(ByteOffset::new(p), &mut self.buf[..size])?;
         self.start = p;
+        #[cfg(test)]
+        {
+            self.bytes_read += self.used as u64;
+        }
         if self.used == 0 {
             return Err(PatternError::InvalidRange);
         }
