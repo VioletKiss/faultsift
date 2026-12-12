@@ -48,6 +48,8 @@ function readEvidence() {
   const $ = (selector) => document.querySelector(selector);
   const source = $(".source-text");
   const mark = $(".source-text mark");
+  const active = $(".source-nav button:focus");
+  const rect = active?.getBoundingClientRect();
   const tokens = [...mark.querySelectorAll("[data-class]")].map((node) => {
     const range = document.createRange();
     range.selectNodeContents(mark);
@@ -72,6 +74,17 @@ function readEvidence() {
   return {
     tokens,
     focused: document.activeElement === source,
+    control: active && {
+      label: active.textContent,
+      disabled: active.getAttribute("aria-disabled"),
+      visible:
+        rect.height > 0 &&
+        rect.width > 0 &&
+        rect.top >= 0 &&
+        rect.bottom <= innerHeight &&
+        rect.left >= 0 &&
+        rect.right <= innerWidth,
+    },
     page: source.textContent,
     selected: mark.textContent,
     position: $(".source-toolbar span").textContent,
@@ -93,21 +106,31 @@ async function verifyNavigation({ socket, evaluate }, pick, checks) {
   const send = (method, params) =>
     socket.send(JSON.stringify({ id: ++id, method, params }));
   const wait = (name, expression) => until(name, () => evaluate(expression));
+  function pressEnter() {
+    const key = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 };
+    send("Input.dispatchKeyEvent", { ...key, type: "keyDown", text: "\r" });
+    send("Input.dispatchKeyEvent", { ...key, type: "keyUp" });
+  }
   async function enter(selector, label) {
     const button = `[...document.querySelectorAll('${selector}:enabled')]
       .find(b => b.textContent.includes('${label}') && b.getAttribute('aria-disabled') !== 'true')`;
     await wait(label, `!!(${button})`);
     await evaluate(`(${button}).focus()`);
     assert(await evaluate(`document.activeElement === (${button})`), label);
-    const key = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 };
-    send("Input.dispatchKeyEvent", { ...key, type: "keyDown", text: "\r" });
-    send("Input.dispatchKeyEvent", { ...key, type: "keyUp" });
+    pressEnter();
   }
 
   async function check(
     name,
     minute,
-    { page = 0, last = false, hex = false, jump = false } = {},
+    {
+      page = 0,
+      last = false,
+      hex = false,
+      jump = false,
+      control,
+      disabled = false,
+    } = {},
   ) {
     const local = page * pageSize;
     const start = last ? fixture.length - short.length : prelude.length + local;
@@ -127,6 +150,11 @@ async function verifyNavigation({ socket, evaluate }, pick, checks) {
     );
     const state = await evaluate(`(${readEvidence})()`);
     assert(state.fits, name);
+    if (control) {
+      assert(state.control?.label.includes(control), name + " button focus");
+      assert(state.control.visible, name + " button visibility");
+      assert.equal(state.control.disabled, String(disabled), name);
+    }
     assert.equal(state.minute, stamp);
     assert.equal(state.count, count);
     assert.equal(state.sample, last ? "末个样本" : "首个样本");
@@ -147,10 +175,10 @@ async function verifyNavigation({ socket, evaluate }, pick, checks) {
     assert(state.page === render(bytes, hex), name + " page bytes");
     assert(state.selected === render(selected, hex), name + " sample bytes");
 
-    // This fixture has one token per visited first-sample page. The cause
-    // starts on page four and continues onto page five.
-    assert.equal(state.tokens.length, last ? 0 : 1);
-    if (!last) {
+    // The primary class is on page one. The cause spans pages four and five.
+    const hasToken = !last && [0, 3, 4].includes(page);
+    assert.equal(state.tokens.length, hasToken ? 1 : 0);
+    if (hasToken) {
       const token = state.tokens[0];
       const origin = page ? causeStart : Buffer.byteLength(header("17"));
       const from = Math.max(origin - local, 0);
@@ -186,6 +214,25 @@ async function verifyNavigation({ socket, evaluate }, pick, checks) {
   await check("earliest", "03");
   await enter(".neighbors button", "下一活跃分钟");
   await check("next active", "17");
+
+  // Focus just once. Subsequent key presses must work on the retained button.
+  const next = "下一段";
+  await enter(".source-nav button", next);
+  for (let page = 1; page <= 4; page++) {
+    if (page > 1) pressEnter();
+    await check(`forward ${page}`, "17", {
+      page,
+      control: next,
+      disabled: page === 4,
+    });
+  }
+  pressEnter();
+  await check("end boundary", "17", { page: 4, control: next, disabled: true });
+  await enter(".source-nav button", "上一段");
+  await check("back one", "17", { page: 3, control: "上一段" });
+  await enter(".source-nav button", "回到样本");
+  await check("sample start", "17", { control: "回到样本", disabled: true });
+
   await enter(".segmented button", "末个样本");
   await check("last sample", "17", { last: true });
   await enter(".exception-detail button", "主链最深原因");

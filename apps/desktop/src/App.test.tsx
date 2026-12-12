@@ -99,6 +99,131 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe("desktop investigation", () => {
+  it("keeps the same source controls through a read, ignores repeats and stops at the file boundaries", async () => {
+    const incoming = deferred<unknown>();
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page") {
+        if (args.page === 1) return incoming.promise;
+        if (args.page === 2)
+          return {
+            ...evidence,
+            start: "16384",
+            previous: true,
+            next: false,
+            bytes: [67],
+          };
+        return evidence;
+      }
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "十六进制" }));
+    const nav = within(screen.getByRole("navigation", { name: "原文分页" }));
+    const next = nav.getByRole("button", { name: /下一段/ });
+    const previous = nav.getByRole("button", { name: /上一段/ });
+    const home = nav.getByRole("button", { name: "回到样本" });
+    expect(previous).toHaveAccessibleDescription("已到文件开头");
+    fireEvent.click(previous);
+    next.focus();
+    fireEvent.click(next);
+    expect(next).toHaveFocus();
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+    expect(screen.queryByLabelText("全文件样本时间")).toBeNull();
+    for (const button of [previous, next, home]) {
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      fireEvent.click(button);
+    }
+    await act(async () =>
+      incoming.resolve({
+        ...evidence,
+        start: "8192",
+        previous: true,
+        bytes: [66],
+      }),
+    );
+    expect(next).toHaveFocus();
+    expect(screen.getByLabelText("日志原文")).toHaveTextContent("42");
+    fireEvent.click(next);
+    expect(await screen.findByLabelText("日志原文")).toHaveTextContent("43");
+    expect(next).toHaveFocus();
+    expect(next).toHaveAccessibleDescription("已到文件末尾");
+    fireEvent.click(next);
+    home.focus();
+    fireEvent.click(home);
+    expect(await screen.findByLabelText("日志原文")).toHaveTextContent("41");
+    expect(home).toHaveFocus();
+    expect(home).toHaveAccessibleDescription("已在样本开头");
+    fireEvent.click(home);
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === "source_page")
+        .map(([, args]) => args.page),
+    ).toEqual([0, 1, 2, 0]);
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "pattern_activity"),
+    ).toHaveLength(1);
+  });
+
+  it("does not scroll or focus the old pager after the reader moves away or changes sample", async () => {
+    const late = deferred<void>(),
+      current = deferred<unknown>();
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page") {
+        if (args.sample === "last")
+          return { ...evidence, bytes: [76], next: false, previous: false };
+        if (args.page === 1) return current.promise;
+        if (args.page === 2)
+          return late.promise.then(() => {
+            throw expired;
+          });
+        return evidence;
+      }
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    await screen.findByLabelText("日志原文");
+    const next = screen.getByRole("button", { name: /下一段/ });
+    const last = screen.getByRole("button", { name: "末个样本" });
+    const reveal = vi.fn();
+    Object.defineProperty(next, "scrollIntoView", { value: reveal });
+    next.focus();
+    fireEvent.click(next);
+    last.focus();
+    await act(async () => current.resolve({ ...evidence, previous: true }));
+    expect(last).toHaveFocus();
+    expect(reveal).not.toHaveBeenCalled();
+    next.focus();
+    fireEvent.click(next);
+    last.focus();
+    fireEvent.click(last);
+    await act(async () => late.resolve());
+    expect(last).toHaveFocus();
+    expect(screen.getByLabelText("日志原文")).toHaveTextContent("L");
+    for (const button of within(screen.getByLabelText("原文分页")).getAllByRole(
+      "button",
+    )) {
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      fireEvent.click(button);
+    }
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
+    ).toHaveLength(4);
+  });
+
   it("highlights only the class bytes and preserves exact text and hex while jumping within a page", async () => {
     const exception = {
       primary: { name: "AB", page: 0 },
@@ -798,7 +923,8 @@ describe("desktop investigation", () => {
       await screen.findByRole("button", { name: /orders.Service/ }),
     );
     fireEvent.click(await screen.findByRole("button", { name: "末个样本" }));
-    fireEvent.click(await screen.findByRole("button", { name: /下一段/ }));
+    await screen.findByLabelText("日志原文");
+    fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
     fireEvent.click(await screen.findByRole("button", { name: "十六进制" }));
     const source = screen.getByLabelText("日志原文");
     expect(source).toHaveTextContent("ff");
@@ -1683,9 +1809,16 @@ describe("desktop investigation", () => {
     fireEvent.click(await screen.findByRole("button", { name: "末个样本" }));
     fireEvent.click(await screen.findByRole("button", { name: "十六进制" }));
     fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
-    fireEvent.click(
-      await screen.findByRole("button", { name: "重试读取原文" }),
-    );
+    const retry = await screen.findByRole("button", { name: "重试读取原文" });
+    const failedReads = invoke.mock.calls.length;
+    for (const button of within(screen.getByLabelText("原文分页")).getAllByRole(
+      "button",
+    )) {
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      fireEvent.click(button);
+    }
+    expect(invoke).toHaveBeenCalledTimes(failedReads);
+    fireEvent.click(retry);
     expect(invoke).toHaveBeenLastCalledWith("source_page", {
       id: doc.id,
       index: 0,

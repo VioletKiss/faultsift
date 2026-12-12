@@ -715,6 +715,11 @@ kbd {
 .source-nav button {
   font-size: 0.82rem;
 }
+.source-nav button[aria-disabled="true"] {
+  color: #617289;
+  border-color: #d9e1eb;
+  background: #f3f6fa;
+}
 @media (max-width: 840px) {
   .workbench {
     padding: 14px;

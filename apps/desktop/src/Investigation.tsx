@@ -730,6 +730,8 @@ function SourcePanel({
     [hex, setHex] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const source = useRef<HTMLPreElement>(null);
+  const reader = useRef<HTMLDivElement>(null);
+  const navigation = useRef<HTMLElement>(null);
   const pending = useRef<SourceTarget | null>(null);
   const res = useRead(
     useCallback(
@@ -740,6 +742,14 @@ function SourcePanel({
     invalidate,
   );
   const data = res.data;
+  useLayoutEffect(() => {
+    if (!data && !res.error) return;
+    if (reader.current) reader.current.style.minHeight = "";
+    const active = document.activeElement;
+    if (active && navigation.current?.contains(active)) {
+      active.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    }
+  }, [data, res.error]);
   useLayoutEffect(() => {
     if (!data || !pending.current) return;
     const target = pending.current;
@@ -764,6 +774,30 @@ function SourcePanel({
     if (samePage && res.error) res.retry();
     setSample(nextSample);
     setPage(destination);
+  }
+  function pageButton(
+    label: string,
+    destination: number,
+    available: boolean,
+    boundary: string,
+  ) {
+    // Keep the focused button mounted and focusable even when we reach
+    // a boundary. The guard also covers activation during an in-flight read.
+    return (
+      <button
+        aria-disabled={!available}
+        title={data && !available ? boundary : undefined}
+        onClick={() => {
+          if (!available) return;
+          const panel = reader.current;
+          if (panel)
+            panel.style.minHeight = panel.getBoundingClientRect().height + "px";
+          setPage(destination);
+        }}
+      >
+        {label}
+      </button>
+    );
   }
   return (
     <section className="panel evidence">
@@ -798,66 +832,62 @@ function SourcePanel({
         invalidate={invalidate}
         locate={locate}
       />
-      {data ? (
-        <>
-          <SampleMinute
-            target={data.sampleMinute}
-            bucket={bucket}
-            utc={doc.utc}
-            locate={locate}
-          />
-          <div className="source-toolbar">
-            <span>
-              样本行 {data.firstLine}–{data.lastLine} · 字节 [{data.start},{" "}
-              {(BigInt(data.start) + BigInt(data.bytes.length)).toString()})
-            </span>
-            {data.sampleEndPage > 0 && (
-              <b>
-                {page < 0
-                  ? "样本之前"
-                  : page > data.sampleEndPage
-                    ? "样本之后"
-                    : `样本第 ${page + 1} / ${data.sampleEndPage + 1} 段`}
-              </b>
-            )}
-            <button aria-pressed={hex} onClick={() => setHex(!hex)}>
-              十六进制
-            </button>
-          </div>
-          <Original data={data} hex={hex} source={source} />
-          <div className="source-nav">
-            <button disabled={!data.previous} onClick={() => setPage(page - 1)}>
-              ← 上一段
-            </button>
-            <div>
-              <button disabled={page === 0} onClick={() => setPage(0)}>
-                回到样本
-              </button>
+      <div ref={reader}>
+        {data ? (
+          <>
+            <SampleMinute
+              target={data.sampleMinute}
+              bucket={bucket}
+              utc={doc.utc}
+              locate={locate}
+            />
+            <div className="source-toolbar">
+              <span>
+                样本行 {data.firstLine}–{data.lastLine} · 字节 [{data.start},{" "}
+                {(BigInt(data.start) + BigInt(data.bytes.length)).toString()})
+              </span>
               {data.sampleEndPage > 0 && (
-                <button
-                  title="查看当前样本最后一段的结尾"
-                  onClick={() => jump("tail", data.sampleEndPage)}
-                >
-                  样本末尾
-                </button>
+                <b>
+                  {page < 0
+                    ? "样本之前"
+                    : page > data.sampleEndPage
+                      ? "样本之后"
+                      : `样本第 ${page + 1} / ${data.sampleEndPage + 1} 段`}
+                </b>
               )}
+              <button aria-pressed={hex} onClick={() => setHex(!hex)}>
+                十六进制
+              </button>
             </div>
-            <button disabled={!data.next} onClick={() => setPage(page + 1)}>
-              下一段 →
+            <Original data={data} hex={hex} source={source} />
+          </>
+        ) : (
+          <LoadState
+            label="原文"
+            error={res.error}
+            retry={() => {
+              if (pending.current)
+                heading.current?.focus({ preventScroll: true });
+              res.retry();
+            }}
+          />
+        )}
+      </div>
+      <nav className="source-nav" aria-label="原文分页" ref={navigation}>
+        {pageButton("← 上一段", page - 1, !!data?.previous, "已到文件开头")}
+        <div>
+          {pageButton("回到样本", 0, !!data && page !== 0, "已在样本开头")}
+          {data && data.sampleEndPage > 0 && (
+            <button
+              title="查看当前样本最后一段的结尾"
+              onClick={() => jump("tail", data.sampleEndPage)}
+            >
+              样本末尾
             </button>
-          </div>
-        </>
-      ) : (
-        <LoadState
-          label="原文"
-          error={res.error}
-          retry={() => {
-            if (pending.current)
-              heading.current?.focus({ preventScroll: true });
-            res.retry();
-          }}
-        />
-      )}
+          )}
+        </div>
+        {pageButton("下一段 →", page + 1, !!data?.next, "已到文件末尾")}
+      </nav>
     </section>
   );
 }
