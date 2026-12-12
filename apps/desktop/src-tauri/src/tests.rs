@@ -455,7 +455,58 @@ fn summary_flags_only_nonempty_all_fallback_results() {
         assert_eq!(summary["events"], events, "{log}");
         assert_eq!(summary["missing"], missing, "{log}");
         assert_eq!(summary["invalid"], invalid, "{log}");
+        for field in ["missingSeries", "invalidSeries"] {
+            assert_eq!(summary[field]["warn"], "0", "{log}");
+            assert_eq!(summary[field]["error"], "0", "{log}");
+            assert_eq!(summary[field]["patterns"], "0", "{log}");
+        }
         assert_eq!(summary["noHeaders"], no_headers, "{log}");
+    }
+}
+
+#[test]
+fn untimed_series_overlap_without_contributing_to_buckets_or_peaks() {
+    let warning = row(1, "A", "warning").replace("ERROR", " WARN");
+    let failure = row(1, "B", "failure");
+    let invalid = [
+        warning.clone(),
+        failure.repeat(2),
+        row(1, "A\tB", "invalid logger"),
+        row(1, "C", "exception\njava.lang.Exception").replace("ERROR", " INFO"),
+        row(1, "D", "ordinary").replace("ERROR", " INFO"),
+    ]
+    .concat()
+    .replace("1970-01-01", "1970-02-30");
+    for timed in [false, true] {
+        let log = if timed {
+            format!("preamble\n{invalid}{warning}{failure}")
+        } else {
+            invalid.clone()
+        };
+        let file = Fixture::new(log.as_bytes());
+        let doc = file.document();
+        let summary = tauri::ipc::InvokeError::from(doc.summary("1".into())).0;
+        assert_eq!(summary["missing"], if timed { "1" } else { "0" });
+        assert_eq!(summary["missingSeries"]["warn"], "0");
+        assert_eq!(summary["missingSeries"]["error"], "0");
+        assert_eq!(summary["missingSeries"]["patterns"], "0");
+        assert_eq!(summary["invalid"], "6");
+        assert_eq!(summary["invalidSeries"]["warn"], "1");
+        assert_eq!(summary["invalidSeries"]["error"], "3");
+        assert_eq!(summary["invalidSeries"]["patterns"], "4");
+        assert_eq!(summary["groups"], 3);
+        assert_eq!(
+            summary["grouping"]["eligible"],
+            if timed { "6" } else { "4" }
+        );
+        assert_eq!(doc.buckets(0).unwrap().total, usize::from(timed));
+        for (field, count) in [("warnPeak", "1"), ("errorPeak", "1"), ("patternPeak", "2")] {
+            if timed {
+                assert_eq!(summary[field]["count"], count);
+            } else {
+                assert!(summary.get(field).unwrap().is_null());
+            }
+        }
     }
 }
 

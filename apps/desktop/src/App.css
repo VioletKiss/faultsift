@@ -727,7 +727,8 @@ html:has(.patterns) {
 .patterns footer {
   justify-content: space-between;
 }
-.grouping {
+.grouping,
+.untimed {
   border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: 0.85rem;
@@ -735,20 +736,42 @@ html:has(.patterns) {
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
-.grouping summary {
+.grouping summary,
+.untimed summary {
   padding: 8px 12px;
   cursor: pointer;
   color: #174587;
 }
-.grouping summary:hover {
+.grouping summary:hover,
+.untimed summary:hover {
   background: #eef4fe;
 }
-.grouping summary:focus-visible {
+.grouping summary:focus-visible,
+.untimed summary:focus-visible {
   outline: 3px solid #4183db;
   outline-offset: -3px;
 }
-.grouping p {
+.grouping p,
+.untimed p {
   margin: 0 12px 8px;
+}
+.untimed table {
+  width: calc(100% - 24px);
+  margin: 0 12px 8px;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+.untimed th,
+.untimed td {
+  text-align: right;
+  padding: 3px 2px;
+  border-bottom: 1px solid var(--line);
+}
+.untimed th:first-child {
+  text-align: left;
+}
+.untimed td {
+  color: #153454;
 }
 .grouping dl {
   display: grid;

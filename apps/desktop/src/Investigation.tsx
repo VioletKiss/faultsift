@@ -307,6 +307,45 @@ function revealRow(row: HTMLButtonElement | null) {
     row.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }
 }
+function UntimedDetails({ doc }: { doc: Summary }) {
+  const rows = [
+    { label: "缺失时间", events: doc.missing, series: doc.missingSeries },
+    { label: "无效时间", events: doc.invalid, series: doc.invalidSeries },
+  ].filter(({ events }) => events !== "0");
+  if (!rows.length) return null;
+  const affected = rows.some(
+    ({ series }) =>
+      series.warn !== "0" || series.error !== "0" || series.patterns !== "0",
+  );
+  return (
+    <details className="untimed" open={affected}>
+      <summary>全文件未计入时间线的事件</summary>
+      <table aria-label="按时间问题统计的事件次数">
+        <thead>
+          <tr>
+            <th scope="col">原因</th>
+            <th scope="col">WARN</th>
+            <th scope="col">ERROR</th>
+            <th scope="col">模式次数</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({ label, series }) => (
+            <tr key={label}>
+              <th scope="row">{label}</th>
+              <td>{number(series.warn)}</td>
+              <td>{number(series.error)}</td>
+              <td>{number(series.patterns)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p>
+        同一事件可同时计入日志级别和模式次数。这些事件不参与分钟峰值计算，已匹配的模式仍计入全文件统计。
+      </p>
+    </details>
+  );
+}
 function TimelinePanel({
   doc,
   invalidate,
@@ -489,6 +528,7 @@ function TimelinePanel({
         缺失时间 {number(doc.missing)} <span>·</span> 无效时间{" "}
         {number(doc.invalid)}
       </footer>
+      <UntimedDetails doc={doc} />
     </section>
   );
 }

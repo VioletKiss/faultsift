@@ -19,6 +19,7 @@ const zeroGrouping = {
   invalidLogger: "0",
   noFailureEvidence: "0",
 };
+const zeroSeries = { warn: "0", error: "0", patterns: "0" };
 const doc: Summary = {
   id: "12",
   name: "service.log",
@@ -31,6 +32,8 @@ const doc: Summary = {
   utc: false,
   missing: "0",
   invalid: "1",
+  missingSeries: zeroSeries,
+  invalidSeries: zeroSeries,
   errorPeak: null,
   warnPeak: null,
   patternPeak: null,
@@ -1863,12 +1866,75 @@ describe("desktop investigation", () => {
     ).toEqual([0, 1, 2, 0]);
   });
 
+  const untimedLabel = "全文件未计入时间线的事件";
+  function expectUntimedRows(...rows: string[][]) {
+    const details = screen.getByText(untimedLabel).closest("details")!;
+    expect(details).toHaveAttribute("open");
+    const table = within(details).getByRole("table") as HTMLTableElement;
+    expect(
+      Array.from(table.rows, (row) =>
+        Array.from(row.cells, (cell) => cell.textContent),
+      ),
+    ).toEqual([["原因", "WARN", "ERROR", "模式次数"], ...rows]);
+  }
+
+  it("keeps overlapping untimed series separate from event totals and minute filters", async () => {
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log")
+        return {
+          ...doc,
+          missing: "4",
+          invalid: "10",
+          missingSeries: { warn: "1", error: "2", patterns: "3" },
+          invalidSeries: { warn: "4", error: "5", patterns: "6" },
+          grouping: {
+            ...zeroGrouping,
+            eligible: "10",
+            noFailureEvidence: "31",
+          },
+        };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return patterns;
+    });
+    render(<App />);
+    openFile();
+    const row = await screen.findByRole("button", {
+      name: /^1970-01-01 00:01/,
+    });
+    const summary = screen.getByText(untimedLabel);
+    const details = summary.closest("details")!;
+    expect(
+      details.closest("section")?.querySelector("footer"),
+    ).toHaveTextContent("缺失时间 4 · 无效时间 10");
+    expect(details.querySelector("p")).toHaveTextContent(
+      /同一事件.*分钟峰值.*全文件/,
+    );
+    expectUntimedRows(["缺失时间", "1", "2", "3"], ["无效时间", "4", "5", "6"]);
+    const before = invoke.mock.calls.length;
+    fireEvent.click(summary);
+    expect(invoke).toHaveBeenCalledTimes(before);
+    fireEvent.click(row);
+    await screen.findByRole("button", { name: /orders.Service/ });
+    expect(
+      screen.getByText(untimedLabel).closest("details"),
+    ).not.toHaveAttribute("open");
+    fireEvent.click(screen.getByText(untimedLabel));
+    expectUntimedRows(["缺失时间", "1", "2", "3"], ["无效时间", "4", "5", "6"]);
+    expect(row).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("retries all-untimed activity without replacing evidence or rounding counts", async () => {
     let fail = true;
     const total = "9007199254740993";
     const invoke = bridge((cmd) => {
       if (cmd === "open_log")
-        return { ...doc, events: total, missing: total, invalid: "0" };
+        return {
+          ...doc,
+          events: total,
+          invalid: total,
+          invalidSeries: { ...zeroSeries, patterns: total },
+          grouping: { ...zeroGrouping, eligible: total },
+        };
       if (cmd === "timeline_page") return { total: 0, rows: [] };
       if (cmd === "pattern_page")
         return { total: 1, rows: [{ ...group, count: total, global: total }] };
@@ -1884,6 +1950,8 @@ describe("desktop investigation", () => {
     render(<App />);
     openFile();
     await screen.findByRole("button", { name: /orders.Service/ });
+    expectUntimedRows(["无效时间", "0", "0", "9,007,199,254,740,993"]);
+    expect(screen.queryByRole("group", { name: "全文件分钟峰值" })).toBeNull();
     expect(invoke.mock.calls.some(([cmd]) => cmd === "pattern_activity")).toBe(
       false,
     );
@@ -2445,6 +2513,7 @@ describe("desktop investigation", () => {
     await screen.findByText("没有带有效时间的 WARN、ERROR 或故障模式事件。");
     await screen.findByText("此范围没有符合条件的模式。");
     expect(screen.queryByRole("toolbar")).toBeNull();
+    expect(screen.queryByText(untimedLabel)).toBeNull();
     const details = screen.getByText(/^全文件分组明细/).closest("details")!;
     expect(details).toHaveAttribute("open");
     expect(details.querySelector("summary")).toHaveTextContent(
@@ -2639,7 +2708,9 @@ describe("desktop investigation", () => {
     });
     render(<App />);
     openFile();
-    expect(await screen.findByText("模式次数")).toHaveAccessibleDescription(
+    expect(
+      await screen.findByText("模式次数", { selector: ".column-labels span" }),
+    ).toHaveAccessibleDescription(
       "匹配故障模式的事件次数，可与 WARN 和 ERROR 重叠",
     );
     expect(screen.getByText("模式种数")).toBeVisible();
@@ -3181,11 +3252,16 @@ describe("desktop investigation", () => {
       expect(screen.getByText("下次打开 Logback")).toBeVisible();
       expect(screen.getByLabelText("日志原文")).toBe(source);
       expect(source).toHaveTextContent("41");
+      expectUntimedRows(["无效时间", "0", "0", "0"]);
       expect(
         screen.getByText(/^全文件分组明细/).closest("details"),
       ).toHaveAttribute("open");
     }
     const before = invoke.mock.calls.length;
+    expect(
+      screen.getByText(untimedLabel).closest("details"),
+    ).not.toHaveAttribute("open");
+    fireEvent.click(screen.getByText(untimedLabel));
     fireEvent.click(screen.getByText(/^全文件分组明细/));
     fireEvent.change(selector, { target: { value: "logback" } });
     expect(invoke).toHaveBeenCalledTimes(before);
@@ -3208,6 +3284,9 @@ describe("desktop investigation", () => {
     ).toHaveLength(1);
     openFile();
     await screen.findByText("next.log");
+    expect(
+      screen.getByText(untimedLabel).closest("details"),
+    ).not.toHaveAttribute("open");
     const summary = screen.getByText(/^全文件分组明细/);
     expect(summary.closest("details")).not.toHaveAttribute("open");
     fireEvent.click(summary);
@@ -3261,6 +3340,10 @@ describe("desktop investigation", () => {
         const hint = screen.getByRole("note");
         expect(hint).toHaveTextContent("未识别到日志头");
         expect(hint).toHaveTextContent(/格式.*重新/);
+        const summary = screen.getByText(untimedLabel);
+        expect(summary.closest("details")).not.toHaveAttribute("open");
+        fireEvent.click(summary);
+        expectUntimedRows(["缺失时间", "0", "0", "0"]);
       } else expect(screen.queryByText(/未识别到日志头/)).toBeNull();
     },
   );
@@ -3435,6 +3518,7 @@ describe("desktop investigation", () => {
     );
     expect(screen.queryByText(/未识别到日志头/)).toBeNull();
     expect(screen.queryByText(/^全文件分组明细/)).toBeNull();
+    expect(screen.queryByText(untimedLabel)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "关闭文件" }));
     expect(screen.getByRole("button", { name: "正在关闭…" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "重新选择文件" })).toBeDisabled();
@@ -3483,6 +3567,7 @@ describe("desktop investigation", () => {
     expect(screen.getByText("当前格式 Spring Boot Modern")).toBeVisible();
     expect(screen.queryByText(/未识别到日志头/)).toBeNull();
     expect(screen.queryByText(/^全文件分组明细/)).toBeNull();
+    expect(screen.queryByText(untimedLabel)).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(invoke.mock.calls.some(([, args]) => args.id === "13")).toBe(false);
   });

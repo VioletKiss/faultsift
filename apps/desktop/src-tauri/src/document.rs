@@ -2,8 +2,8 @@ use crate::error::Reply;
 use faultsift_core::{
     patterns::{AggregateCounts, AggregateOptions, PatternBudget, PatternGroup, PatternSample},
     timeline::{
-        FrequentPattern, SeriesPeak, TimeAxis, Timeline, TimelineOptions, TimelinePeaks,
-        build_timeline_with_progress,
+        FrequentPattern, SeriesCounts, SeriesPeak, TimeAxis, Timeline, TimelineOptions,
+        TimelinePeaks, build_timeline_with_progress,
     },
 };
 use faultsift_file_access::{
@@ -62,9 +62,26 @@ pub(crate) struct Summary {
     utc: bool,
     missing: String,
     invalid: String,
+    missing_series: UntimedSeries,
+    invalid_series: UntimedSeries,
     error_peak: Option<Peak>,
     warn_peak: Option<Peak>,
     pattern_peak: Option<Peak>,
+}
+#[derive(Serialize)]
+struct UntimedSeries {
+    warn: String,
+    error: String,
+    patterns: String,
+}
+impl From<SeriesCounts> for UntimedSeries {
+    fn from(counts: SeriesCounts) -> Self {
+        Self {
+            warn: counts.warn.to_string(),
+            error: counts.error.to_string(),
+            patterns: counts.pattern_events.to_string(),
+        }
+    }
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -326,6 +343,8 @@ impl Document {
     pub fn summary(&self, id: String) -> Summary {
         let set = self.timeline.patterns();
         let counts = set.counts();
+        let missing = self.timeline.missing_time();
+        let invalid = self.timeline.invalid_time();
         Summary {
             id,
             name: self.name.clone(),
@@ -336,8 +355,10 @@ impl Document {
             groups: set.len(),
             grouping: counts.into(),
             utc: self.timeline.axis() == TimeAxis::Utc,
-            missing: self.timeline.missing_time().events.to_string(),
-            invalid: self.timeline.invalid_time().events.to_string(),
+            missing: missing.events.to_string(),
+            invalid: invalid.events.to_string(),
+            missing_series: missing.series.into(),
+            invalid_series: invalid.series.into(),
             error_peak: self.peaks.severity.error.map(Peak::from),
             warn_peak: self.peaks.severity.warn.map(Peak::from),
             pattern_peak: self.peaks.pattern_events.map(Peak::from),
@@ -709,6 +730,19 @@ mod tests {
         });
         assert_eq!(target.page, 1);
         assert_eq!(target.count, "9007199254740993");
+    }
+
+    #[test]
+    fn untimed_series_preserve_exact_decimal_counts() {
+        let series = UntimedSeries::from(SeriesCounts {
+            warn: (1_u64 << 53) + 1,
+            error: u64::MAX - (1_u64 << 53) - 1,
+            pattern_events: u64::MAX,
+        });
+        let value = tauri::ipc::InvokeError::from(series).0;
+        assert_eq!(value["warn"], "9007199254740993");
+        assert_eq!(value["error"], "18437736874454810622");
+        assert_eq!(value["patterns"], "18446744073709551615");
     }
 
     #[test]

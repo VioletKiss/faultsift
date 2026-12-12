@@ -25,6 +25,7 @@ export function desktopFailure(reason: unknown): DesktopFailure {
   return { kind: "retryable", message: "未能与桌面应用通信，请重试。" };
 }
 export type Peak = { start: number; page: number; count: string };
+type SeriesCounts = { warn: string; error: string; patterns: string };
 export type MinutePosition = { start: number; page: number };
 export type MinuteLookup = {
   exact: MinutePosition | null;
@@ -50,6 +51,8 @@ export type Summary = {
   utc: boolean;
   missing: string;
   invalid: string;
+  missingSeries: SeriesCounts;
+  invalidSeries: SeriesCounts;
   errorPeak: Peak | null;
   warnPeak: Peak | null;
   patternPeak: Peak | null;
@@ -61,11 +64,8 @@ type FrequentPattern = {
   count: string;
   tied: boolean;
 };
-export type Bucket = {
+export type Bucket = SeriesCounts & {
   start: number;
-  warn: string;
-  error: string;
-  patterns: string;
   groups: number;
 };
 export type ExceptionClass = { name: string; page: number };
