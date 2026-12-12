@@ -2910,6 +2910,58 @@ describe("desktop investigation", () => {
     expect(screen.queryByRole("group", { name: "全文件分钟峰值" })).toBeNull();
   }
 
+  it.each(["dismiss", "cancel", "move", "retry", "detach"])(
+    "restores Ctrl+O focus only while the reader still owns it (%s)",
+    async (action) => {
+      const invoke = await openScopedSample(() => evidence);
+      const last = screen.getByRole("button", { name: "末个样本" });
+      fireEvent.click(last);
+      const source = await screen.findByLabelText("日志原文");
+      source.scrollTop = 73;
+      source.focus();
+      const registration = deferred<void>(),
+        result = deferred<null>();
+      invoke
+        .mockImplementationOnce(() => registration.promise)
+        .mockImplementationOnce(() => result.promise);
+      fireEvent.keyDown(source, { ctrlKey: true, key: "o" });
+      if (action === "move") last.focus();
+      await act(async () => registration.resolve());
+      const cancel = screen.getByRole("button", { name: "取消" });
+      expect(action === "move" ? last : cancel).toHaveFocus();
+      if (action === "cancel") {
+        fireEvent.click(cancel);
+        expect(cancel).toBeDisabled();
+      }
+      if (action === "retry") {
+        invoke.mockRejectedValueOnce(temporary);
+        fireEvent.click(cancel);
+        last.focus();
+        await screen.findByRole("alert");
+        expect(cancel).toBeEnabled();
+        expect(last).toHaveFocus();
+      }
+      if (action === "detach") {
+        fireEvent.click(screen.getByRole("button", { name: "全部时间" }));
+        expect(source).not.toBeInTheDocument();
+      }
+      await act(async () => result.resolve(null));
+      if (action === "detach") {
+        expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
+        return;
+      }
+      expect(
+        action === "move" || action === "retry" ? last : source,
+      ).toHaveFocus();
+      expect(screen.getByLabelText("日志原文")).toBe(source);
+      expect(source.scrollTop).toBe(73);
+      expect(last).toHaveAttribute("aria-pressed", "true");
+      expect(
+        invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
+      ).toHaveLength(2);
+    },
+  );
+
   it("samples serially, freezes exact counts during cancellation and waits for the worker", async () => {
     vi.useFakeTimers();
     const result = deferred<null>();
@@ -2964,6 +3016,7 @@ describe("desktop investigation", () => {
   it("retries failed sampling and cancellation, distinguishes empty input and EOF from publication", async () => {
     vi.useFakeTimers();
     const result = deferred<null>();
+    const failure = deferred<void>();
     let polls = 0,
       cancels = 0;
     bridge((cmd) => {
@@ -2973,7 +3026,9 @@ describe("desktop investigation", () => {
         return { scanned: "0", total: "0" };
       }
       if (cmd === "cancel_open" && ++cancels === 1)
-        throw { kind: "retryable", message: "retry" };
+        return failure.promise.then(() => {
+          throw { kind: "retryable", message: "retry" };
+        });
     });
     render(<App />);
     await act(async () =>
@@ -2983,10 +3038,15 @@ describe("desktop investigation", () => {
     expect(screen.getByRole("status")).toHaveTextContent("正在整理");
     expect(screen.getByRole("status")).toHaveTextContent("0 / 0 字节");
     expect(screen.queryByRole("progressbar")).toBeNull();
-    await act(async () =>
-      fireEvent.click(screen.getByRole("button", { name: "取消" })),
-    );
+    const cancel = screen.getByRole("button", { name: "取消" });
+    expect(cancel).toHaveFocus();
+    // jsdom keeps a disabled button focused, so model focus loss before disabling it.
+    cancel.blur();
+    fireEvent.click(cancel);
+    expect(document.body).toHaveFocus();
+    await act(async () => failure.resolve());
     expect(screen.getByRole("alert")).toHaveTextContent("retry");
+    expect(screen.getByRole("button", { name: "取消" })).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(cancels).toBe(2);
     expect(screen.queryByRole("alert")).toBeNull();
@@ -3020,7 +3080,10 @@ describe("desktop investigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     await act(async () => first.resolve(doc));
     expect(screen.getByText("service.log")).toBeVisible();
+    expect(screen.getByText("service.log")).toHaveFocus();
     await act(async () => open());
+    const disclosure = screen.getByText(untimedLabel);
+    disclosure.focus();
     await act(() => vi.advanceTimersByTimeAsync(200));
     await act(async () => {
       progress.resolve({ scanned: "2", total: "10" });
@@ -3030,8 +3093,10 @@ describe("desktop investigation", () => {
     expect(screen.getByText(/正在整理/)).toBeVisible();
     expect(screen.getByRole("button", { name: "关闭文件" })).toBeDisabled();
     expect(screen.queryByRole("alert")).toBeNull();
+    expect(disclosure).toHaveFocus();
     await act(async () => second.resolve(null));
     expect(screen.getByRole("button", { name: "关闭文件" })).toBeEnabled();
+    expect(disclosure).toHaveFocus();
   });
   it("opens a profile, selects a bucket and reads the global last sample in bounded pages", async () => {
     const invoke = bridge((cmd, args) => {
@@ -3085,9 +3150,13 @@ describe("desktop investigation", () => {
       target: { value: "springClassic" },
     });
     fireEvent.click(screen.getByRole("button", { name: /打开日志/ }));
-    expect(
-      await screen.findByRole("heading", { name: "service.log" }),
-    ).toBeVisible();
+    const title = await screen.findByRole("heading", {
+      name: "service.log",
+      level: 1,
+    });
+    expect(title).toBeVisible();
+    expect(title).toHaveFocus();
+    expect(title.tabIndex).toBe(-1);
     expect(invoke).toHaveBeenCalledWith(
       "open_log",
       expect.objectContaining({ profile: "springClassic" }),
@@ -3153,6 +3222,7 @@ describe("desktop investigation", () => {
       await screen.findByRole("heading", { name: "打开日志" }),
     ).toBeVisible();
     expect(screen.getByLabelText("日志格式")).toHaveValue("springClassic");
+    expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
   });
   it("discards an old filter response and preserves the ready file after cancelling replacement", async () => {
     const old = deferred<unknown>(),
@@ -3202,6 +3272,7 @@ describe("desktop investigation", () => {
       expect.objectContaining({ request: expect.any(String) }),
     );
     expect(screen.getByText("service.log")).toBeVisible();
+    expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
     expect(selector).toHaveValue("log4j2");
     expect(screen.getByText("当前格式 Spring Boot Modern")).toBeVisible();
     expect(screen.getByText("下次打开 Log4j2")).toBeVisible();
@@ -3283,7 +3354,7 @@ describe("desktop investigation", () => {
       invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
     ).toHaveLength(1);
     openFile();
-    await screen.findByText("next.log");
+    expect(await screen.findByText("next.log")).toHaveFocus();
     expect(
       screen.getByText(untimedLabel).closest("details"),
     ).not.toHaveAttribute("open");
@@ -3528,12 +3599,14 @@ describe("desktop investigation", () => {
     ).toHaveLength(1);
     await act(async () => close.resolve());
     expect(screen.getByRole("heading", { name: "打开日志" })).toBeVisible();
+    expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
     expect(screen.queryByRole("alert")).toBeNull();
   });
   it("ignores errors from an old session after opening an empty file via keyboard", async () => {
     const late = deferred<void>();
     let opens = 0;
     const invoke = bridge((cmd) => {
+      if (cmd === "open_log" && opens === 2) return null;
       if (cmd === "open_log")
         return ++opens === 1
           ? doc
@@ -3559,10 +3632,14 @@ describe("desktop investigation", () => {
     fireEvent.keyDown(window, { ctrlKey: true, key: "o", repeat: true });
     expect(opens).toBe(1);
     fireEvent.keyDown(window, { ctrlKey: true, key: "o" });
-    expect(
-      await screen.findByRole("heading", { name: "日志文件为空" }),
-    ).toBeVisible();
+    const title = await screen.findByRole("heading", {
+      name: "日志文件为空",
+      level: 1,
+    });
+    expect(title).toBeVisible();
+    expect(title.tabIndex).toBe(-1);
     await act(async () => late.resolve());
+    expect(title).toHaveFocus();
     expect(screen.getByRole("status")).toHaveTextContent("0 字节");
     expect(screen.getByText("当前格式 Spring Boot Modern")).toBeVisible();
     expect(screen.queryByText(/未识别到日志头/)).toBeNull();
@@ -3570,6 +3647,9 @@ describe("desktop investigation", () => {
     expect(screen.queryByText(untimedLabel)).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(invoke.mock.calls.some(([, args]) => args.id === "13")).toBe(false);
+    const choose = screen.getByRole("button", { name: "重新选择文件" });
+    fireEvent.click(choose);
+    await waitFor(() => expect(choose).toHaveFocus());
   });
   it("registers a request before offering cancellation", async () => {
     const registration = deferred<void>(),
@@ -3584,8 +3664,11 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("button", { name: "取消" })).toBeNull();
     registration.resolve();
-    fireEvent.click(await screen.findByRole("button", { name: "取消" }));
+    const cancel = await screen.findByRole("button", { name: "取消" });
+    expect(cancel).toHaveFocus();
+    fireEvent.click(cancel);
     await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+    expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
     const request = invoke.mock.calls[0][1].request;
     expect(invoke.mock.calls.map(([cmd, args]) => [cmd, args.request])).toEqual(
       [

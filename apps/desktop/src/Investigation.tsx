@@ -1,5 +1,6 @@
 import {
   Fragment,
+  type MouseEventHandler,
   type ReactNode,
   type Ref,
   type RefObject,
@@ -1410,10 +1411,12 @@ export function Investigation({
   doc,
   open,
   busy,
+  title: titleRef,
   profileInfo,
 }: {
   doc: Summary;
-  open: () => void;
+  open: MouseEventHandler<HTMLButtonElement>;
+  title: Ref<HTMLHeadingElement>;
   busy: boolean;
   profileInfo: ReactNode;
 }) {
@@ -1460,7 +1463,9 @@ export function Investigation({
         <section className={`panel recovery${invalid ? " invalid" : ""}`}>
           <div role={invalid ? "alert" : "status"}>
             <p className="file-kicker">{doc.name}</p>
-            <h1>{title}</h1>
+            <h1 ref={titleRef} tabIndex={-1}>
+              {title}
+            </h1>
             <p>
               {invalid?.message ??
                 "文件大小为 0 字节。请选择包含日志内容的文件。"}
@@ -1479,7 +1484,9 @@ export function Investigation({
       <div className="file-heading">
         <div>
           {profileInfo}
-          <h1>{doc.name}</h1>
+          <h1 ref={titleRef} tabIndex={-1}>
+            {doc.name}
+          </h1>
         </div>
         <div className="file-meta">
           <span>

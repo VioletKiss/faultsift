@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type MouseEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { call, desktopFailure, type Profile, type Summary } from "./api";
 import { Investigation } from "./Investigation";
 import { OpenProgress } from "./OpenProgress";
@@ -24,25 +31,69 @@ export default function App() {
   const active = useRef(false);
   const openButton = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
-  const open = useCallback(async () => {
-    if (active.current) return;
-    const request = crypto.randomUUID();
-    active.current = true;
-    setOperation("open");
-    setError(null);
-    try {
-      await call("begin_open", { request });
-      setRegistered(request);
-      const next = await call("open_log", { request, profile });
-      if (next) setDoc(next);
-    } catch (e) {
-      setError({ operation: "open", message: desktopFailure(e).message });
-    } finally {
-      active.current = false;
-      setOperation(null);
-      setRegistered(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  const previousId = useRef(doc?.id);
+  const opening = useRef<{
+    origin: HTMLElement | null;
+    initial: Element | null;
+  } | null>(null);
+  useLayoutEffect(() => {
+    const start = opening.current;
+    const focused = document.activeElement;
+    if (busy) {
+      if (
+        registered &&
+        start &&
+        (focused === document.body || focused === start.initial)
+      )
+        cancelButton.current?.focus();
+      return;
     }
-  }, [profile]);
+    opening.current = null;
+    if (previousId.current !== doc?.id) {
+      previousId.current = doc?.id;
+      (doc ? title : openButton).current?.focus();
+    } else if (
+      start &&
+      !error &&
+      (focused === document.body || focused === start.initial)
+    ) {
+      // The picker or worker was cancelled. The original control may have
+      // disappeared while a page loaded or the old session became stale.
+      start.origin?.focus();
+      if (document.activeElement === document.body) openButton.current?.focus();
+    }
+  }, [busy, registered, doc, error]);
+  const open = useCallback(
+    async (event?: MouseEvent<HTMLButtonElement>) => {
+      if (active.current) return;
+      const request = crypto.randomUUID();
+      const initial = document.activeElement;
+      opening.current = {
+        initial,
+        origin:
+          event?.currentTarget ??
+          (initial instanceof HTMLElement ? initial : null),
+      };
+      active.current = true;
+      setOperation("open");
+      setError(null);
+      try {
+        await call("begin_open", { request });
+        setRegistered(request);
+        const next = await call("open_log", { request, profile });
+        if (next) setDoc(next);
+      } catch (e) {
+        setError({ operation: "open", message: desktopFailure(e).message });
+      } finally {
+        active.current = false;
+        setOperation(null);
+        setRegistered(null);
+      }
+    },
+    [profile],
+  );
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") {
@@ -121,7 +172,13 @@ export default function App() {
           <span className="workspace-name">本地日志工作台</span>
         )}
       </header>
-      {registered && <OpenProgress key={registered} request={registered} />}
+      {registered && (
+        <OpenProgress
+          key={registered}
+          request={registered}
+          cancelButton={cancelButton}
+        />
+      )}
       {error && (
         <div role="alert" className="banner error">
           <div>
@@ -147,6 +204,7 @@ export default function App() {
         <Investigation
           doc={doc}
           key={doc.id}
+          title={title}
           open={open}
           busy={busy}
           profileInfo={

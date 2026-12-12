@@ -1,14 +1,31 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { call, desktopFailure, type Progress } from "./api";
 
 const pollMs = 200;
 
 // A keyed instance lives exactly as long as its registered open request.
-export function OpenProgress({ request }: { request: string }) {
+export function OpenProgress({
+  request,
+  cancelButton,
+}: {
+  request: string;
+  cancelButton: RefObject<HTMLButtonElement | null>;
+}) {
   const [sample, setSample] = useState<Progress | null>(null);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState("");
   const cancelPending = useRef(false);
+
+  useLayoutEffect(() => {
+    if (error && document.activeElement === document.body)
+      cancelButton.current?.focus();
+  }, [error, cancelButton]);
 
   useEffect(() => {
     let disposed = false;
@@ -73,7 +90,7 @@ export function OpenProgress({ request }: { request: string }) {
             <progress aria-label="日志扫描进度" value={percent} max={100} />
           )}
         </div>
-        <button disabled={stopping} onClick={cancel}>
+        <button ref={cancelButton} disabled={stopping} onClick={cancel}>
           {stopping ? "取消中…" : "取消"}
         </button>
       </div>
