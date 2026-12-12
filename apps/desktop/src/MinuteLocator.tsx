@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   call,
   desktopFailure,
@@ -7,6 +7,7 @@ import {
   type MinutePosition,
 } from "./api";
 import { parseMinute, stamp } from "./minute";
+import { useNavigationInput } from "./useNavigationInput";
 
 type Feedback =
   | { kind: "invalid" | "loading" }
@@ -30,8 +31,14 @@ export function MinuteLocator({
   const initial = selected === null ? "" : stamp(selected).slice(0, -3);
   const [draft, setDraft] = useState(initial);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
-  const input = useRef<HTMLInputElement>(null);
   const pending = useRef<object | null>(null);
+  const input = useNavigationInput(
+    useCallback(() => {
+      pending.current = null;
+      setDraft("");
+      setFeedback({ kind: "invalid" });
+    }, []),
+  );
   const errorId = useId();
   // The parent remounts this form whenever the timeline scope changes.
   useLayoutEffect(

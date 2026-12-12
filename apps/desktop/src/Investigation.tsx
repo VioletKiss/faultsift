@@ -26,6 +26,7 @@ import {
 import { MinuteLocator } from "./MinuteLocator";
 import { ByteJump } from "./ByteJump";
 import { ResultRows } from "./ResultRows";
+import { useNavigationInput } from "./useNavigationInput";
 import { stamp } from "./minute";
 
 type Invalidate = (failure: DesktopFailure) => void;
@@ -87,7 +88,12 @@ function PageJump({
   const [draft, setDraft] = useState(current);
   const [invalid, setInvalid] = useState(false);
   const errorId = useId();
-  const input = useRef<HTMLInputElement>(null);
+  const input = useNavigationInput(
+    useCallback(() => {
+      setDraft("");
+      setInvalid(true);
+    }, []),
+  );
   function reset() {
     setDraft(current);
     setInvalid(false);

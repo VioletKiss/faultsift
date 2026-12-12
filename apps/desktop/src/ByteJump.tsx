@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useId, useState } from "react";
+import { useNavigationInput } from "./useNavigationInput";
 
 export function ByteJump({
   size,
@@ -13,24 +14,13 @@ export function ByteJump({
 }) {
   const [draft, setDraft] = useState(address ?? "");
   const [invalid, setInvalid] = useState(false);
-  const input = useRef<HTMLInputElement>(null);
-  const errorId = useId();
-  // Single-line controls can remove line breaks before onChange. Reject the
-  // original insertion and clear the draft so Enter cannot submit an old value.
-  function rejectLines(text: string | null, event: { preventDefault(): void }) {
-    if (text && /[\r\n]/.test(text)) {
-      event.preventDefault();
+  const input = useNavigationInput(
+    useCallback(() => {
       setDraft("");
       setInvalid(true);
-    }
-  }
-  useEffect(() => {
-    const field = input.current;
-    if (!field) return;
-    const check = (event: InputEvent) => rejectLines(event.data, event);
-    field.addEventListener("beforeinput", check);
-    return () => field.removeEventListener("beforeinput", check);
-  }, []);
+    }, []),
+  );
+  const errorId = useId();
   return (
     <form
       className="byte-jump"
@@ -62,9 +52,6 @@ export function ByteJump({
           placeholder="从 0 开始"
           maxLength={21}
           value={draft}
-          onPaste={(event) =>
-            rejectLines(event.clipboardData.getData("text/plain"), event)
-          }
           onChange={(event) => {
             setDraft(event.currentTarget.value);
             setInvalid(false);

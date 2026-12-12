@@ -342,6 +342,40 @@ describe("desktop investigation", () => {
   });
 
   const byteField = () => screen.getByLabelText("文件字节偏移");
+  function rejectMultiline(
+    field: HTMLElement,
+    event: "paste" | "beforeinput",
+    data: string,
+  ) {
+    field.focus();
+    const accepted =
+      event === "paste"
+        ? fireEvent.paste(field, { clipboardData: { getData: () => data } })
+        : fireEvent(
+            field,
+            new InputEvent(event, { data, bubbles: true, cancelable: true }),
+          );
+    expect(accepted).toBe(false);
+    expect(field).toHaveValue("");
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAccessibleDescription(/请输入/);
+    expect(screen.getByRole("alert")).toBeVisible();
+  }
+
+  function rejectNumber(
+    field: HTMLElement,
+    current: string,
+    event: "paste" | "beforeinput",
+  ) {
+    fireEvent.change(field, { target: { value: "2" } });
+    rejectMultiline(field, event, "2\r\n");
+    fireEvent.submit(field.closest("form")!);
+    expect(field).toHaveFocus();
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(field).toHaveValue(current);
+    expect(screen.queryByRole("alert")).toBeNull();
+  }
+
   function locateByte(value: string) {
     const field = byteField();
     field.focus();
@@ -832,13 +866,7 @@ describe("desktop investigation", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     for (const pasted of ["1234\n", "12\r\n34", "\r1234"]) {
       fireEvent.change(byteField(), { target: { value: "42" } });
-      expect(
-        fireEvent.paste(byteField(), {
-          clipboardData: { getData: () => pasted },
-        }),
-      ).toBe(false);
-      expect(byteField()).toHaveValue("");
-      expect(screen.getByRole("alert")).toBeVisible();
+      rejectMultiline(byteField(), "paste", pasted);
       fireEvent.click(screen.getByRole("button", { name: "定位字节" }));
       expect(invoke).toHaveBeenCalledTimes(before);
       fireEvent.keyDown(byteField(), { key: "Escape" });
@@ -854,6 +882,7 @@ describe("desktop investigation", () => {
     expect(source.querySelector("mark [data-byte-target]")?.textContent).toBe(
       "41",
     );
+    rejectNumber(byteField(), "0", "beforeinput");
     fireEvent.change(byteField(), { target: { value: "25" } });
     fireEvent.keyDown(byteField(), { key: "Escape" });
     expect(byteField()).toHaveValue("0");
@@ -1157,6 +1186,7 @@ describe("desktop investigation", () => {
     fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
     await screen.findByText("样本之后");
     expect(screen.getByLabelText("样本段号")).toHaveValue("");
+    rejectNumber(screen.getByLabelText("样本段号"), "", "beforeinput");
     fireEvent.click(screen.getByRole("button", { name: "回到样本" }));
     await screen.findByText("样本第 1 / 13 段");
     fireEvent.click(screen.getByRole("button", { name: /上一段/ }));
@@ -1779,8 +1809,48 @@ describe("desktop investigation", () => {
       invoke.mock.calls
         .filter(([cmd]) => cmd === command)
         .map(([, args]) => args);
-    return { field, submit, requests };
+    return { field, submit, requests, invoke };
   }
+
+  it("retires minute options and pending results on multiline edits without losing evidence", async () => {
+    const exact = deferred<unknown>(),
+      stale = deferred<void>();
+    const { field, submit, invoke } = await openLocator((start) => {
+      if (start === 0) return { exact: null, previous: earlier, next: later };
+      if (start === 60) return exact.promise;
+      return stale.promise.then(() => {
+        throw changed;
+      });
+    });
+    const row = screen.getByRole("button", { name: /^1969-12-31 23:59/ });
+    fireEvent.click(row);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    const source = await screen.findByLabelText("日志原文");
+    const before = invoke.mock.calls.length;
+    submit("1970-01-01 00:00");
+    await screen.findByText("该分钟没有时间线记录");
+    rejectMultiline(field(), "paste", "1970-01-01\n 00:01");
+    expect(screen.queryByRole("button", { name: /^(前|后)一个 / })).toBeNull();
+    fireEvent.submit(field().closest("form")!);
+    submit("1970-01-01 00:01");
+    rejectMultiline(field(), "beforeinput", "1970-01-01 00:30\r");
+    await act(async () => exact.resolve(hit(later)));
+    expect(field()).toHaveFocus();
+    expect(field()).toHaveValue("");
+    submit("1970-01-01 00:30");
+    rejectMultiline(field(), "paste", "1970-01-01 00:30\n");
+    await act(async () => stale.resolve());
+    expect(field()).toHaveAccessibleDescription(/请输入有效的分钟/);
+    fireEvent.keyDown(field(), { key: "Escape" });
+    expect(field()).toHaveValue("1969-12-31 23:59");
+    expect(row).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    expect(invoke.mock.calls.slice(before)).toEqual(
+      [0, 60, 1800].map((start) => ["locate_minute", { id: doc.id, start }]),
+    );
+  });
 
   it("keeps UTC evidence through repeated, invalid and missing minute lookups until an explicit choice", async () => {
     const { field, submit, requests } = await openLocator(
@@ -2013,6 +2083,8 @@ describe("desktop investigation", () => {
     );
     await screen.findByLabelText("日志原文");
     const reads = invoke.mock.calls.length;
+    rejectNumber(screen.getByLabelText("时间线页码"), "1", "beforeinput");
+    rejectNumber(screen.getByLabelText("模式页码"), "1", "paste");
     jump("模式", "1");
     jump("时间线", "1");
     expect(screen.getByLabelText("日志原文")).toBeVisible();
@@ -2023,6 +2095,7 @@ describe("desktop investigation", () => {
       await screen.findByRole("button", { name: "重试读取故障模式" }),
     );
     expect(await screen.findByText("41–41 / 41")).toBeVisible();
+    rejectNumber(screen.getByLabelText("模式页码"), "3", "beforeinput");
     expect(invoke).toHaveBeenLastCalledWith("pattern_page", {
       id: doc.id,
       bucket: 60,
