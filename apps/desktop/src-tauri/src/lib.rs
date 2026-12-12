@@ -1,6 +1,114 @@
+mod document;
+mod session;
+#[cfg(test)]
+mod tests;
+use document::{Bucket, Document, Evidence, Group, Page, Profile, Reply, Sample, Summary};
+use session::Sessions;
+use std::sync::atomic::Ordering;
+use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
+
+#[tauri::command]
+fn begin_open(state: State<'_, Sessions>, request: String) -> Reply<()> {
+    state.begin(&request)
+}
+
+#[tauri::command]
+async fn open_log(
+    window: WebviewWindow,
+    state: State<'_, Sessions>,
+    request: String,
+    profile: Profile,
+) -> Reply<Option<Summary>> {
+    let cancel = state.start(&request)?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        if cancel.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let Some(file) = window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("打开本地日志")
+            .blocking_pick_file()
+        else {
+            return Ok(None);
+        };
+        if cancel.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let path = file.into_path().map_err(|e| e.to_string())?;
+        Document::open(&path, profile, &|| cancel.load(Ordering::Acquire)).map(Some)
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    state.finish(result)
+}
+#[tauri::command]
+fn cancel_open(state: State<'_, Sessions>, request: String) -> Reply<()> {
+    state.cancel(&request)
+}
+#[tauri::command]
+fn close_log(state: State<'_, Sessions>, id: String) -> Reply<()> {
+    state.close(&id)
+}
+
+async fn query<T: Send + 'static>(
+    app: AppHandle,
+    id: String,
+    read: impl FnOnce(&Document) -> Reply<T> + Send + 'static,
+) -> Reply<T> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<Sessions>();
+        let doc = store.current(&id)?;
+        doc.fresh()?;
+        let result = read(&doc)?;
+        doc.fresh()?;
+        store.current(&id)?;
+        Ok(result)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn timeline_page(app: AppHandle, id: String, page: usize) -> Reply<Page<Bucket>> {
+    query(app, id, move |doc| doc.buckets(page)).await
+}
+#[tauri::command]
+async fn pattern_page(
+    app: AppHandle,
+    id: String,
+    bucket: Option<i64>,
+    page: usize,
+) -> Reply<Page<Group>> {
+    query(app, id, move |doc| doc.groups(bucket, page)).await
+}
+#[tauri::command]
+async fn source_page(
+    app: AppHandle,
+    id: String,
+    index: usize,
+    sample: Sample,
+    page: i64,
+) -> Reply<Evidence> {
+    query(app, id, move |doc| doc.evidence(index, sample, page)).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(Sessions::default())
+        .invoke_handler(tauri::generate_handler![
+            begin_open,
+            open_log,
+            cancel_open,
+            close_log,
+            timeline_page,
+            pattern_page,
+            source_page
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

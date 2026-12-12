@@ -15,6 +15,10 @@ pub struct PatternKey {
 }
 
 impl PatternKey {
+    /// Original logger and header message ranges in the representative's snapshot.
+    pub fn preview_fields(self) -> (Option<ByteRange>, Option<ByteRange>) {
+        (self.logger, self.message)
+    }
     pub fn from_event(event: &JavaLogEvent) -> Self {
         let evidence = event.exception.status;
         Self {

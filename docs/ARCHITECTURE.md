@@ -8,7 +8,7 @@ It does not define product priority, release numbers, or the scope of a particul
 
 ## Current State
 
-M0 established the Rust workspace, the Tauri 2 desktop shell under `apps/desktop/src-tauri`, the React + TypeScript frontend directly under `apps/desktop`, and the Tauri-independent `faultsift-core` crate. The shell contains no FaultSift business capability.
+M0 established the Rust workspace, the Tauri 2 desktop shell under `apps/desktop/src-tauri`, the React + TypeScript frontend directly under `apps/desktop`, and the Tauri-independent `faultsift-core` crate. FS-040 connects the desktop investigation workflow to these core capabilities.
 
 [ADR-0003](adr/0003-large-file-byte-access-strategy.md) establishes `faultsift-file-access` as the byte-only infrastructure layer below core consumers. The safe buffered baseline, snapshot lifecycle, conditional Windows mapping backend, and reproducible benchmark baseline are implemented: regular files have a fixed captured identity, length, and opaque generation; Windows identity uses the opened handle's complete volume serial number and 128-bit file ID; explicit validation can make a snapshot permanently stale; and `reopen()` creates a separate generation. On 64-bit Windows, non-empty resolved targets on fixed local NTFS or ReFS volumes may use a read-only whole-file mapping after a restrictive stability handle proves compatible sharing; all uncertainty or mapping failure retains the already-open buffered snapshot. Checked `u64` byte ranges, bounded views, and caller-buffer reads remain its only data-access concepts. `DEFAULT_MAX_VIEW_BYTES` is a configurable 1 MiB resource guard supported by the FS-005 warm-cache baseline, not a performance promise.
 
@@ -191,6 +191,10 @@ Pattern processing is expected to recognize dynamic values such as UUIDs, IP add
 
 [ADR-0007](adr/0007-snapshot-timeline-buckets.md) defines the M5 core timeline. One parser scan supplies reliable severity and exact pattern membership for sparse, windowed counts. Each result carries either a UTC or a local civil time axis and separate missing/invalid time totals. Desktop timeline presentation belongs to M6.
 
+## Desktop investigation
+
+The Tauri adapter owns one ready snapshot/timeline session and runs replacement builds on a worker. React requests bounded bucket, pattern and evidence pages by session ID. Rows link to generation-bound pattern samples. The native picker, paging contract and original-byte navigation are specified in [ADR-0008](adr/0008-desktop-investigation-session.md).
+
 ## AI Boundary
 
 AI is downstream of deterministic analysis:
@@ -234,6 +238,5 @@ AI adapter ← selected structured analysis outputs
 
 - Which additional frozen log profiles, if any, are justified by real unsupported inputs after the initial Java parser ships?
 - Does a second real parser demonstrate a stable shared contract that justifies a generic parser abstraction?
-- What are the Tauri range-query and cancellation/progress contracts?
 
 Resolve durable, high-impact choices through design review and an ADR rather than silently embedding them in implementation.

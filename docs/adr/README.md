@@ -44,3 +44,4 @@ Accepted architecture decisions:
 - [ADR-0005: Java Log Parser Boundary and Streaming Event Model](0005-java-log-parser-boundary-and-streaming-event-model.md)
 - [ADR-0006: Pattern identity and bounded aggregation](0006-pattern-identity-and-bounded-aggregation.md)
 - [ADR-0007: Sparse timeline buckets for one snapshot](0007-snapshot-timeline-buckets.md)
+- [ADR-0008: Desktop investigation sessions](0008-desktop-investigation-session.md)
