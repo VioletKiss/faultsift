@@ -87,7 +87,9 @@ function readEvidence() {
     },
     page: source.textContent,
     selected: mark.textContent,
-    position: $(".source-toolbar span").textContent,
+    sampleRange: $(".source-toolbar .sample-range").textContent,
+    position: $(".source-toolbar .page-range").textContent,
+    byteCounts: $(".source-toolbar .byte-counts").textContent,
     hex: $(".source-toolbar button").getAttribute("aria-pressed"),
     sample: $(".segmented [aria-pressed=true]").textContent,
     cue: $(".sample-minute").textContent,
@@ -144,7 +146,7 @@ async function verifyNavigation({ socket, evaluate }, pick, checks) {
       !!document.querySelector('.pattern[aria-pressed=true]') &&
       !!document.querySelector('.source-text mark') &&
       (document.querySelector('.bucket[aria-pressed=true] time')?.textContent ?? null) === ${JSON.stringify(stamp)} &&
-      document.querySelector('.source-toolbar span')?.textContent.includes('[${start}, ') &&
+      document.querySelector('.source-toolbar .page-range')?.textContent.includes('[${start}, ') &&
       document.querySelector('.source-toolbar button')?.getAttribute('aria-pressed') === '${hex}'
     `,
     );
@@ -168,8 +170,20 @@ async function verifyNavigation({ socket, evaluate }, pick, checks) {
         name,
       );
     assert.equal(state.hex, String(hex));
+    const sampleStart = start - local;
+    const sampleEnd = sampleStart + (last ? short : first).length;
     assert(
-      state.position.includes(`[${start}, ${start + bytes.length})`),
+      state.sampleRange.endsWith(`字节 [${sampleStart}, ${sampleEnd})`),
+      name,
+    );
+    assert.equal(
+      state.position,
+      `本段字节 [${start}, ${start + bytes.length})`,
+      name,
+    );
+    assert.equal(
+      state.byteCounts,
+      `样本 ${selected.length} 字节 · 上下文 ${bytes.length - selected.length} 字节`,
       name,
     );
     assert(state.page === render(bytes, hex), name + " page bytes");

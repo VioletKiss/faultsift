@@ -680,6 +680,25 @@ kbd {
   background: #e9eef4;
   flex-wrap: wrap;
 }
+.source-ranges {
+  flex: 1 1 350px;
+  min-width: 0;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.source-ranges > div {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 12px;
+}
+.source-ranges small,
+.byte-counts {
+  color: #465b73;
+}
+.source-ranges small {
+  font-size: 0.8rem;
+}
 .encoding-notice {
   display: flex;
   align-items: center;

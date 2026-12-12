@@ -357,6 +357,7 @@ fn evidence_end_page_is_relative_to_each_sample_and_excludes_following_context()
     file.extend_from_slice(row(1, "L", "same").as_bytes());
     file.resize(last_start + 8191, b'a');
     file.extend_from_slice(b"\r\n");
+    let last_end = file.len();
     let following = row(2, "M", "next");
     file.extend_from_slice(following.as_bytes());
 
@@ -369,11 +370,19 @@ fn evidence_end_page_is_relative_to_each_sample_and_excludes_following_context()
     let last = d.evidence(0, Sample::Last, 0).unwrap();
     assert_eq!(tauri::ipc::InvokeError::from(last).0["sampleEndPage"], 1);
     // Both context pages contain the other sample's header.
-    for (sample, page, minute) in [(Sample::First, 1, 0), (Sample::Last, -1, 60)] {
+    for (sample, page, minute, start, end) in [
+        (Sample::First, 1, 0, first_start, last_start),
+        (Sample::Last, -1, 60, last_start, last_end),
+    ] {
         let context = tauri::ipc::InvokeError::from(d.evidence(0, sample, page).unwrap()).0;
         assert_eq!(context["sampleMinute"]["start"], minute);
+        assert_eq!(context["sampleStart"], start.to_string());
+        assert_eq!(context["sampleEnd"], end.to_string());
+        assert_eq!(context["selectedStart"], context["selectedEnd"]);
     }
     let tail = d.evidence(0, Sample::Last, 1).unwrap();
+    assert_eq!(tail.sample_start, last_start.to_string());
+    assert_eq!(tail.sample_end, last_end.to_string());
     assert_eq!(&tail.bytes[tail.selected_start..tail.selected_end], b"\n");
     assert_eq!(&tail.bytes[tail.selected_end..], following.as_bytes());
 }
@@ -388,6 +397,8 @@ fn evidence_end_page_includes_complete_utf8_scalar_at_eof() {
     assert_eq!(tail.sample_end_page, 1);
     assert_eq!(tail.invalid_utf8, None);
     assert_eq!(tail.start, "8191");
+    assert_eq!(tail.sample_start, "0");
+    assert_eq!(tail.sample_end, file.len().to_string());
     assert_eq!(
         &tail.bytes[tail.selected_start..tail.selected_end],
         "界".as_bytes()
@@ -450,6 +461,8 @@ fn evidence_pages_are_byte_exact_across_unicode_binary_and_long_events() {
     let mut seen = Vec::new();
     for page in 0..3 {
         let part = d.evidence(0, Sample::First, page).unwrap();
+        assert_eq!(part.sample_start, prefix.len().to_string());
+        assert_eq!(part.sample_end, (prefix.len() + event.len()).to_string());
         assert_eq!(part.invalid_utf8, (page == 1).then_some("界".len()));
         assert_eq!(part.sample_end_page, 2);
         assert!(part.bytes.len() <= 8195);

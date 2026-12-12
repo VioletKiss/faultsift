@@ -54,6 +54,8 @@ const activity = {
 };
 const evidence = {
   start: "0",
+  sampleStart: "0",
+  sampleEnd: "1",
   bytes: [65],
   invalidUtf8: null,
   selectedStart: 0,
@@ -111,11 +113,18 @@ describe("desktop investigation", () => {
           ? {
               ...evidence,
               start: "123",
+              sampleStart: "123",
+              sampleEnd: "125",
               bytes: [0xf0, 0x9f],
               selectedEnd: 2,
               invalidUtf8: 0,
             }
-          : { ...evidence, bytes: [0xef, 0xbf, 0xbd], selectedEnd: 3 };
+          : {
+              ...evidence,
+              sampleEnd: "3",
+              bytes: [0xef, 0xbf, 0xbd],
+              selectedEnd: 3,
+            };
     });
     render(<App />);
     openFile();
@@ -128,6 +137,9 @@ describe("desktop investigation", () => {
     fireEvent.click(last);
     const notice = await screen.findByLabelText("原文编码提示");
     expect(notice).toHaveTextContent("本段首处无效 UTF-8 · 字节 123 · 样本内");
+    expect(screen.getByLabelText("原文字节范围")).toHaveTextContent(
+      "样本行 1–1 · 字节 [123, 125)",
+    );
     const source = screen.getByLabelText("日志原文");
     expect(source.textContent).toBe("�");
     const locate = within(notice).getByRole("button", { name: "定位原始字节" });
@@ -151,6 +163,9 @@ describe("desktop investigation", () => {
     ).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: "首个样本" }));
     await screen.findByLabelText("日志原文");
+    expect(screen.getByLabelText("原文字节范围")).toHaveTextContent(
+      "样本行 1–1 · 字节 [0, 3)",
+    );
     expect(screen.queryByLabelText("原文编码提示")).toBeNull();
   });
 
@@ -186,12 +201,17 @@ describe("desktop investigation", () => {
     expect(source.querySelector("mark")?.textContent).toBe("41");
     expect(source.querySelector("[data-invalid-byte]")?.textContent).toBe("ff");
     fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+    expect(screen.queryByLabelText("原文字节范围")).toBeNull();
     expect(screen.queryByLabelText("原文编码提示")).toBeNull();
     await act(async () => incoming.resolve());
     const retry = await screen.findByRole("button", { name: "重试读取原文" });
+    expect(screen.queryByLabelText("原文字节范围")).toBeNull();
     expect(screen.queryByLabelText("原文编码提示")).toBeNull();
     fireEvent.click(retry);
     expect(await screen.findByLabelText("日志原文")).toHaveTextContent("41");
+    expect(screen.getByText("样本之后")).toBeVisible();
+    expect(screen.getByText("本段字节 [2, 3)")).toBeVisible();
+    expect(screen.getByText("样本 0 字节 · 上下文 1 字节")).toBeVisible();
     expect(screen.queryByLabelText("原文编码提示")).toBeNull();
   });
 
@@ -595,6 +615,8 @@ describe("desktop investigation", () => {
         return {
           ...evidence,
           sampleMinute: original,
+          sampleStart: "1",
+          sampleEnd: "2",
           previous: true,
           ...(args.page === -1
             ? { bytes: [255], invalidUtf8: 0, selectedStart: 1, selectedEnd: 1 }
@@ -617,6 +639,10 @@ describe("desktop investigation", () => {
     expect(source).toHaveTextContent("ff");
     expect(source.querySelector("[data-invalid-byte]")?.textContent).toBe("ff");
     expect(source.querySelector("mark")?.textContent).toBe("");
+    expect(screen.getByText("样本之前")).toBeVisible();
+    expect(screen.getByText("样本行 1–1 · 字节 [1, 2)")).toBeVisible();
+    expect(screen.getByText("本段字节 [0, 1)")).toBeVisible();
+    expect(screen.getByText("样本 0 字节 · 上下文 1 字节")).toBeVisible();
     expect(screen.getByLabelText("原文编码提示")).toHaveTextContent(
       "字节 0 · 样本外",
     );
@@ -731,6 +757,45 @@ describe("desktop investigation", () => {
     await screen.findByLabelText("日志原文");
     return invoke;
   }
+
+  it("keeps the full sample interval across an adjusted UTF-8 split and counts only the bytes on this page", async () => {
+    const sample = {
+      ...evidence,
+      sampleStart: "9",
+      sampleEnd: "8203",
+      sampleEndPage: 1,
+      lastLine: "21",
+    };
+    await openScopedSample(({ page }) =>
+      page === 0
+        ? {
+            ...sample,
+            start: "9",
+            bytes: Array(8191).fill(65),
+            selectedEnd: 8191,
+          }
+        : {
+            ...sample,
+            start: "8200",
+            bytes: [0xe7, 0x95, 0x8c, 255, 0],
+            selectedEnd: 3,
+            invalidUtf8: 3,
+          },
+    );
+    const complete = "样本行 1–21 · 字节 [9, 8203)";
+    expect(screen.getByText(complete)).toBeVisible();
+    expect(screen.getByText("本段字节 [9, 8200)")).toBeVisible();
+    expect(screen.getByText("样本 8191 字节 · 上下文 0 字节")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+    const source = await screen.findByLabelText("日志原文");
+    expect(source.querySelector("mark")?.textContent).toBe("界");
+    expect(screen.getByText("本段字节 [8200, 8205)")).toBeVisible();
+    expect(screen.getByText(complete)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "定位原始字节" }));
+    expect(source.textContent).toBe("e7 95 8c ff 00");
+    expect(screen.getByText(complete)).toBeVisible();
+    expect(screen.getByText("样本 3 字节 · 上下文 2 字节")).toBeVisible();
+  });
 
   it("validates segment numbers locally and jumps to the largest possible last-sample segment", async () => {
     const total = 2 ** 51;
@@ -1779,6 +1844,8 @@ describe("desktop investigation", () => {
         case "source_page":
           return {
             start: "9007199254740993",
+            sampleStart: "9007199254740993",
+            sampleEnd: "9007199254740994",
             bytes: [65, 0, 255],
             invalidUtf8: 2,
             selectedStart: 0,
@@ -1816,6 +1883,14 @@ describe("desktop investigation", () => {
       await screen.findByRole("button", { name: /orders.Service/ }),
     );
     expect(await screen.findByText(/9007199254740996/)).toBeVisible();
+    expect(
+      screen.getByText(
+        "样本行 21–23 · 字节 [9007199254740993, 9007199254740994)",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getByText("本段字节 [9007199254740993, 9007199254740996)"),
+    ).toBeVisible();
     expect(screen.getByLabelText("原文编码提示")).toHaveTextContent(
       "字节 9007199254740995 · 样本外",
     );

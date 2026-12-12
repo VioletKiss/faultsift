@@ -152,6 +152,8 @@ pub(crate) struct Evidence {
     pub start: String,
     pub bytes: Vec<u8>,
     pub invalid_utf8: Option<usize>,
+    pub sample_start: String,
+    pub sample_end: String,
     pub selected_start: usize,
     pub selected_end: usize,
     class_spans: Vec<ClassSpan>,
@@ -422,11 +424,12 @@ impl Document {
             .transpose()?;
         let len = self.snapshot.len().get();
         let anchor = sample.bytes.offset().get();
+        let sample_end = sample.bytes.end().get();
         let window = source_window(anchor, page, len)?;
         let start = self.boundary(window.start)?;
         let end = self.boundary(window.end)?;
         let selected_start = anchor.clamp(start, end);
-        let selected_end = sample.bytes.end().get().clamp(start, end);
+        let selected_end = sample_end.clamp(start, end);
         let mut class_spans = Vec::new();
         if matches!(which, Sample::First) {
             // Only the representative has class coordinates, in primary-then-cause order.
@@ -450,6 +453,8 @@ impl Document {
             start: start.to_string(),
             invalid_utf8: std::str::from_utf8(&bytes).err().map(|e| e.valid_up_to()),
             bytes,
+            sample_start: anchor.to_string(),
+            sample_end: sample_end.to_string(),
             selected_start: (selected_start - start) as usize,
             selected_end: (selected_end - start) as usize,
             class_spans,

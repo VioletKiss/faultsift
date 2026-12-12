@@ -175,8 +175,12 @@ async function investigate(evaluate, pid, dir, profile) {
       const view = await wait("hex", () => {
         if (!document.querySelector(".source-toolbar [aria-pressed=true]"))
           return false;
+        const toolbar = document.querySelector(".source-toolbar");
         return {
-          title: document.querySelector(".source-toolbar span").textContent,
+          title: toolbar.querySelector("span").textContent,
+          sample: toolbar.querySelector(".sample-range")?.textContent,
+          range: toolbar.querySelector(".page-range")?.textContent,
+          counts: toolbar.querySelector(".byte-counts")?.textContent,
           hex: document.querySelector("pre mark").textContent,
         };
       });
@@ -188,10 +192,21 @@ async function investigate(evaluate, pid, dir, profile) {
         [7, 7],
         [8, 12],
       ][i];
-      assert.equal(
-        view.title,
-        `样本行 ${firstLine}–${lastLine} · 字节 [${start}, ${data.length})`,
-      );
+      const title = `样本行 ${firstLine}–${lastLine} · 字节`;
+      const range = `[${start}, ${data.length})`;
+      if (view.sample == null && view.range == null && view.counts == null) {
+        // v0.1.0 displayed the page interval beside the sample lines.
+        assert.equal(view.title, `${title} ${range}`);
+      } else {
+        const length = events[i].length;
+        assert.equal(view.title, view.sample);
+        assert.equal(view.sample, `${title} [${start}, ${start + length})`);
+        assert.equal(view.range, `本段字节 ${range}`);
+        assert.equal(
+          view.counts,
+          `样本 ${length} 字节 · 上下文 ${data.length - start - length} 字节`,
+        );
+      }
       assert.equal(view.hex, events[i].toString("hex").match(/../g).join(" "));
       const selected = Buffer.from(view.hex.replaceAll(" ", ""), "hex");
       const binaryOffset = selected.indexOf(Buffer.from([0xff, 0]));

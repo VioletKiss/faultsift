@@ -582,6 +582,29 @@ function selectionContent(data: Evidence, hex: boolean) {
   append(data.selectedEnd);
   return parts;
 }
+function SourceRanges({ data }: { data: Evidence }) {
+  const pageEnd = BigInt(data.start) + BigInt(data.bytes.length);
+  const selected = data.selectedEnd - data.selectedStart;
+  return (
+    <div className="source-ranges" role="group" aria-label="原文字节范围">
+      <div>
+        <span className="sample-range">
+          样本行 {data.firstLine}–{data.lastLine} · 字节 [{data.sampleStart},{" "}
+          {data.sampleEnd})
+        </span>
+        <small>字节偏移从 0 开始，不含右端</small>
+      </div>
+      <div>
+        <span className="page-range">
+          本段字节 [{data.start}, {pageEnd.toString()})
+        </span>
+        <span className="byte-counts">
+          样本 {selected} 字节 · 上下文 {data.bytes.length - selected} 字节
+        </span>
+      </div>
+    </div>
+  );
+}
 function Original({
   data,
   hex,
@@ -903,11 +926,8 @@ function SourcePanel({
               locate={locate}
             />
             <div className="source-toolbar">
-              <span>
-                样本行 {data.firstLine}–{data.lastLine} · 字节 [{data.start},{" "}
-                {(BigInt(data.start) + BigInt(data.bytes.length)).toString()})
-              </span>
-              {data.sampleEndPage > 0 && (
+              <SourceRanges data={data} />
+              {(data.sampleEndPage > 0 || page !== 0) && (
                 <b>
                   {page < 0
                     ? "样本之前"

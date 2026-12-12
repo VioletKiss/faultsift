@@ -232,17 +232,29 @@ async function verifyDesktop({ evaluate, until, oracle, logPath }) {
             (expectedStart) => {
               const panel = document.querySelector(".panel.evidence");
               const toolbar = panel?.querySelector(".source-toolbar");
-              const title = toolbar?.querySelector("span")?.textContent;
+              // v0.1.0 put the current page interval in the sample title.
+              const sample =
+                toolbar?.querySelector(".sample-range")?.textContent;
+              const range = toolbar?.querySelector(".page-range")?.textContent;
+              const counts =
+                toolbar?.querySelector(".byte-counts")?.textContent;
+              const split = sample != null || range != null || counts != null;
+              const title = split
+                ? sample
+                : toolbar?.querySelector("span")?.textContent;
               const match = title?.match(
                 /^样本行 (\d+)–(\d+) · 字节 \[(\d+),\s*(\d+)\)$/,
               );
+              const bounds = split
+                ? range?.match(/^本段字节 \[(\d+),\s*(\d+)\)$/)?.slice(1)
+                : match?.slice(3);
               const mark = panel?.querySelector("pre mark");
               if (
                 !mark ||
                 toolbar.querySelector("button").getAttribute("aria-pressed") !==
                   "true" ||
                 !match ||
-                Number(match[3]) !== expectedStart
+                bounds?.[0] !== String(expectedStart)
               )
                 return false;
               const pre = mark.parentElement;
@@ -253,8 +265,11 @@ async function verifyDesktop({ evaluate, until, oracle, logPath }) {
                 .join("");
               return {
                 lines: [match[1], match[2]],
-                start: match[3],
-                end: match[4],
+                start: bounds[0],
+                end: bounds[1],
+                split,
+                sample,
+                counts,
                 full: pre.textContent,
                 prefix: before,
                 selected: mark.textContent,
@@ -272,6 +287,12 @@ async function verifyDesktop({ evaluate, until, oracle, logPath }) {
           lastLine = integer(page.lines[1]);
           const size = end - start;
           assert.ok(size > 0 && size <= 8195);
+          assert.equal(
+            end,
+            start < target.start
+              ? target.start
+              : Math.min(start + 8192, summary.bytes),
+          );
           const disk = Buffer.alloc(size);
           for (let n = 0; n < size; ) {
             const count = fs.readSync(fd, disk, n, size - n, start + n);
@@ -287,6 +308,16 @@ async function verifyDesktop({ evaluate, until, oracle, logPath }) {
           const prefix = decodeHex(page.prefix).length;
           const a = Math.min(size, Math.max(0, target.start - start));
           const b = Math.min(size, Math.max(0, target.end - start));
+          if (page.split) {
+            assert.equal(
+              page.sample,
+              `样本行 ${target.firstLine}–${target.lastLine} · 字节 [${target.start}, ${target.end})`,
+            );
+            assert.equal(
+              page.counts,
+              `样本 ${b - a} 字节 · 上下文 ${size - (b - a)} 字节`,
+            );
+          }
           assert.equal(prefix, a);
           assert.ok(
             selected.equals(disk.subarray(a, b)),

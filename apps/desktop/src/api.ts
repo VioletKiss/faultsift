@@ -75,6 +75,8 @@ export type PatternActivity = {
 };
 export type Evidence = {
   start: string;
+  sampleStart: string;
+  sampleEnd: string;
   bytes: number[];
   selectedStart: number;
   selectedEnd: number;
