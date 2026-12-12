@@ -1,4 +1,7 @@
-use super::document::{Document, Reply, Summary};
+use super::{
+    document::{Document, Summary},
+    error::{CommandError, Reply},
+};
 use std::sync::{
     Arc, Mutex, MutexGuard, OnceLock, TryLockError,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -121,12 +124,12 @@ impl Sessions {
             .as_ref()
             .filter(|(stored, _)| stored == id)
             .map(|(_, doc)| doc.clone())
-            .ok_or_else(|| "文件会话已关闭或已替换。".into())
+            .ok_or(CommandError::EXPIRED)
     }
     pub fn close(&self, id: &str) -> Reply<()> {
         let mut slot = self.lock()?;
         if !slot.ready.as_ref().is_some_and(|(stored, _)| stored == id) {
-            return Err("文件会话已关闭或已替换。".into());
+            return Err(CommandError::EXPIRED);
         }
         slot.ready = None;
         Ok(())

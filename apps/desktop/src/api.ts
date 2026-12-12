@@ -1,6 +1,29 @@
 export type Profile = "springModern" | "springClassic" | "logback" | "log4j2";
 export type Sample = "first" | "last";
 export type Progress = { scanned: string; total: string };
+export type DesktopFailure = {
+  kind: "fileChanged" | "sessionExpired" | "retryable" | "other";
+  message: string;
+};
+
+// Command rejections have a stable shape. A transport failure can instead be
+// an arbitrary string or exception, which may contain system diagnostics.
+export function desktopFailure(reason: unknown): DesktopFailure {
+  if (
+    reason &&
+    typeof reason === "object" &&
+    "kind" in reason &&
+    "message" in reason &&
+    (reason.kind === "fileChanged" ||
+      reason.kind === "sessionExpired" ||
+      reason.kind === "retryable" ||
+      reason.kind === "other") &&
+    typeof reason.message === "string" &&
+    reason.message.trim()
+  )
+    return { kind: reason.kind, message: reason.message };
+  return { kind: "retryable", message: "未能与桌面应用通信，请重试。" };
+}
 export type Summary = {
   id: string;
   name: string;
@@ -61,6 +84,9 @@ export function call<K extends keyof Commands>(
 ): Promise<Commands[K][1]> {
   const host = (window as Window & { __TAURI__?: Bridge }).__TAURI__;
   if (!host)
-    return Promise.reject(new Error("请从 FaultSift 桌面应用打开本地日志。"));
+    return Promise.reject({
+      kind: "other",
+      message: "请从 FaultSift 桌面应用打开本地日志。",
+    });
   return host.core.invoke<Commands[K][1]>(name, args);
 }

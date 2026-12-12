@@ -19,7 +19,8 @@ This document tracks engineering milestones, product releases, current status, a
 | M3 / FS-010–FS-013 Java Parsing | Completed |
 | M4 / FS-020–FS-022 Patterns | Completed and merged into main |
 | M5 / FS-030 Timeline | Completed and merged into main |
-| M6 / FS-040 Desktop MVP | Completed on feature branch |
+| M6 / FS-040–FS-043 Desktop MVP and follow-ups | Merged into main |
+| M6 / FS-044 Desktop error recovery | Implemented on feature branch |
 | Later AI work | Not started |
 
 ## Two Independent Numbering Systems
@@ -40,7 +41,7 @@ Engineering milestones use `M0`, `M1`, `M2`, and so on. A milestone groups depen
 | M5 — Timeline | WARN, ERROR, and pattern time buckets | FS-030 |
 | M6 — Desktop MVP | File open, timeline, pattern list, and original context in the desktop workflow | FS-040 and focused follow-ups |
 
-M1 completed on 2026-08-27 after FS-002 through FS-005 passed local verification, independent review, and required Windows/Ubuntu CI. M2 completed on 2026-09-01 after FS-006 through FS-009 passed local verification, independent review, and required Windows/Ubuntu CI; its Line Access / Index architecture remains the accepted ADR-0004 design. The M3 architecture is accepted in ADR-0005 and mapped to FS-010 through FS-013. FS-010 completed on 2026-12-11 after local verification, independent review, and exact-commit Windows/Ubuntu CI; it implements the Java parser foundation and physical-header profiles. FS-011 completed on 2026-12-11 after local verification, independent review, and exact-commit Windows/Ubuntu CI; it implements bounded logical-event streaming and terminal parser lifecycle. FS-012 completed on 2026-12-12 after local verification, independent review, and Windows/Ubuntu CI for the pushed implementation. It provides bounded exception summaries. FS-013 completed on 2026-12-12 after local measurement, independent review and Windows/Ubuntu CI for the pushed implementation. Its [parser benchmark baseline](benchmarks/java-parser.md) closes M3. UI and AI work remain not started.
+M1 completed on 2026-08-27 after FS-002 through FS-005 passed local verification, independent review, and required Windows/Ubuntu CI. M2 completed on 2026-09-01 after FS-006 through FS-009 passed local verification, independent review, and required Windows/Ubuntu CI; its Line Access / Index architecture remains the accepted ADR-0004 design. The M3 architecture is accepted in ADR-0005 and mapped to FS-010 through FS-013. FS-010 completed on 2026-12-11 after local verification, independent review, and exact-commit Windows/Ubuntu CI; it implements the Java parser foundation and physical-header profiles. FS-011 completed on 2026-12-11 after local verification, independent review, and exact-commit Windows/Ubuntu CI; it implements bounded logical-event streaming and terminal parser lifecycle. FS-012 completed on 2026-12-12 after local verification, independent review, and Windows/Ubuntu CI for the pushed implementation. It provides bounded exception summaries. FS-013 completed on 2026-12-12 after local measurement, independent review and Windows/Ubuntu CI for the pushed implementation. Its [parser benchmark baseline](benchmarks/java-parser.md) closes M3.
 
 M4 completed its engineering checks on 2026-12-12. The FS-022 branch contains all three implementations. Each task record identifies the independently reviewed commit and its Windows/Ubuntu CI run. [FS-020 normalization](tasks/FS-020-pattern-normalization.md), [FS-021 fingerprints](tasks/FS-021-pattern-fingerprint.md), [FS-022 aggregation](tasks/FS-022-bounded-pattern-aggregation.md).
 
@@ -49,6 +50,12 @@ M5 delivers the core WARN, ERROR and pattern timeline. FS-030 passed local works
 M6 connects the native file picker, minute timeline, pattern filter and paged source reader. FS-040 passed independent review, a Windows desktop workflow check and the Windows, Ubuntu and frontend CI jobs. [FS-040 verification](tasks/FS-040-desktop-investigation.md#completion-evidence).
 
 Later search, anomaly, AI, correlation, and format-expansion work remains in the documented product direction but receives milestone numbers only when its design and dependencies are approved.
+
+### Desktop priorities toward v0.1.0
+
+[FS-041](tasks/FS-041-windows-desktop-reads.md) reduced the Windows working set and cancellation latency. [FS-042](tasks/FS-042-open-progress.md) added scan progress and cancellation feedback. Keep the 200 ms progress sampling interval. Prioritize [FS-044](tasks/FS-044-desktop-error-recovery.md) so a failed read or changed file gives the user a clear recovery path.
+
+Defer investigation of the [FS-043 paired measurements](acceptance/v0.1.0/open-performance.md) to a separate optimization task. On 36 GiB the median paired increase was 0.62% in elapsed time and 1.1325 seconds in sampled host CPU time. Isolate scan reporting and webview sampling costs before considering changes. The 4 GiB differences reversed with run order.
 
 ### Product Releases
 
