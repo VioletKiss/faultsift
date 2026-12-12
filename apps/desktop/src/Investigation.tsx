@@ -24,6 +24,7 @@ import {
   type Summary,
 } from "./api";
 import { MinuteLocator } from "./MinuteLocator";
+import { ResultRows } from "./ResultRows";
 import { stamp } from "./minute";
 
 type Invalidate = (failure: DesktopFailure) => void;
@@ -414,12 +415,17 @@ function TimelinePanel({
           {data.rows.length === 0 && (
             <p className="notice">没有可定位到时间桶的事件。</p>
           )}
-          <div className="rows">
-            {data.rows.map((b) => {
+          <ResultRows
+            label="时间线分钟"
+            rows={data.rows}
+            selected={(b) => b.start === selected}
+          >
+            {(b, focus) => {
               const time = stamp(b.start).slice(0, -3);
               const groups = b.groups.toLocaleString("zh-CN");
               return (
                 <button
+                  {...focus}
                   className="bucket-grid bucket"
                   aria-label={`${time}，WARN ${number(b.warn)} 次，ERROR ${number(b.error)} 次，模式匹配 ${number(b.patterns)} 次，共 ${groups} 种`}
                   ref={b.start === selected ? selectedRow : undefined}
@@ -434,8 +440,8 @@ function TimelinePanel({
                   <span className="distinct-groups">{groups}</span>
                 </button>
               );
-            })}
-          </div>
+            }}
+          </ResultRows>
           <Pager
             key={selected ?? "all"}
             label="时间线"
@@ -583,9 +589,14 @@ function PatternPanel({
           {data.rows.length === 0 && (
             <p className="notice">此范围没有符合条件的模式。</p>
           )}
-          <div className="rows">
-            {data.rows.map((g) => (
+          <ResultRows
+            label="故障模式列表"
+            rows={data.rows}
+            selected={(g) => g.index === group?.index}
+          >
+            {(g, focus) => (
               <button
+                {...focus}
                 key={g.index}
                 ref={group?.index === g.index ? selectedRow : undefined}
                 aria-pressed={group?.index === g.index}
@@ -602,8 +613,8 @@ function PatternPanel({
                   {bucket !== null && <small> / {number(g.global)}</small>}
                 </b>
               </button>
-            ))}
-          </div>
+            )}
+          </ResultRows>
           <Pager
             label="模式"
             size={20}

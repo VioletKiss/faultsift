@@ -1802,6 +1802,86 @@ describe("desktop investigation", () => {
     return invoke;
   }
 
+  function resultRows(name: string) {
+    const toolbar = screen.getByRole("toolbar", { name });
+    expect(toolbar).toHaveAttribute("aria-orientation", "vertical");
+    return within(toolbar).getAllByRole("button");
+  }
+  const tabStops = (rows: HTMLElement[]) => rows.map((row) => row.tabIndex);
+
+  it("moves a single tab stop without selecting rows, paging or rereading evidence", async () => {
+    const invoke = await openFrequencyFixture();
+    const minutes = resultRows("时间线分钟");
+    expect(tabStops(minutes)).toEqual([0, -1]);
+    act(() => minutes[0].focus());
+    for (const modifier of [
+      "shiftKey",
+      "ctrlKey",
+      "altKey",
+      "metaKey",
+      "isComposing",
+    ]) {
+      expect(
+        fireEvent.keyDown(minutes[0], { key: "ArrowDown", [modifier]: true }),
+      ).toBe(true);
+      expect(minutes[0]).toHaveFocus();
+    }
+    fireEvent.click(minutes[0]);
+    await screen.findByRole("button", { name: /payments.Worker/ });
+    const rows = resultRows("故障模式列表");
+    expect(tabStops(rows)).toEqual([0, -1, -1]);
+    act(() => rows[0].focus());
+    fireEvent.keyDown(rows[0], { key: "ArrowDown" });
+    expect(rows[1]).toHaveFocus();
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+    fireEvent.click(rows[1]);
+    const source = await screen.findByLabelText("日志原文");
+    const calls = invoke.mock.calls.length;
+    fireEvent.keyDown(rows[1], { key: "End" });
+    fireEvent.keyDown(rows[2], { key: "ArrowDown" });
+    expect(rows[2]).toHaveFocus();
+    expect(tabStops(rows)).toEqual([-1, -1, 0]);
+    fireEvent.keyDown(rows[2], { key: "ArrowUp" });
+    expect(rows[1]).toHaveFocus();
+    fireEvent.keyDown(rows[1], { key: "Home" });
+    fireEvent.keyDown(rows[0], { key: "ArrowUp" });
+    expect(rows[0]).toHaveFocus();
+    expect(rows[1]).toHaveAttribute("aria-pressed", "true");
+    act(() => minutes[0].focus());
+    expect(tabStops(rows)).toEqual([-1, 0, -1]);
+    fireEvent.keyDown(minutes[0], { key: "ArrowDown" });
+    expect(minutes[1]).toHaveFocus();
+    expect(tabStops(minutes)).toEqual([-1, 0]);
+    expect(minutes[0]).toHaveAttribute("aria-pressed", "true");
+    act(() => source.focus());
+    expect(tabStops(minutes)).toEqual([0, -1]);
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    expect(invoke).toHaveBeenCalledTimes(calls);
+    fireEvent.click(minutes[1]);
+    await screen.findByRole("button", { name: /定位最高频/ });
+    const [first] = resultRows("故障模式列表");
+    expect(first.tabIndex).toBe(0);
+    expect(screen.getByRole("button", { name: "模式下一页" })).toBeEnabled();
+    act(() => first.focus());
+    fireEvent.keyDown(first, { key: "End" });
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    expect(first).toHaveFocus();
+    expect(screen.getByLabelText("模式页码")).toHaveValue("1");
+  });
+
+  it("omits result toolbars when neither list has rows", async () => {
+    bridge((cmd) => {
+      if (cmd === "open_log") return { ...doc, groups: 0 };
+      if (cmd === "timeline_page" || cmd === "pattern_page")
+        return { total: 0, rows: [] };
+    });
+    render(<App />);
+    openFile();
+    await screen.findByText("没有可定位到时间桶的事件。");
+    await screen.findByText("此范围没有符合条件的模式。");
+    expect(screen.queryByRole("toolbar")).toBeNull();
+  });
+
   it("focuses the first tied minute leader and preserves its last sample on a repeated jump", async () => {
     const invoke = await openFrequencyFixture();
     fireEvent.click(screen.getByRole("button", { name: /^1970-01-01 00:01/ }));
@@ -1823,7 +1903,8 @@ describe("desktop investigation", () => {
     const source = screen.getByLabelText("日志原文");
     expect(source.textContent).toBe("4c");
     const calls = invoke.mock.calls.length;
-    jump.focus();
+    act(() => jump.focus());
+    expect(tabStops(resultRows("故障模式列表"))).toEqual([-1, 0, -1]);
     fireEvent.click(jump);
     expect(row).toHaveFocus();
     expect(screen.getByLabelText("日志原文")).toBe(source);
@@ -1855,6 +1936,7 @@ describe("desktop investigation", () => {
     await screen.findByLabelText("日志原文");
     expect(minute).toHaveFocus();
     expect(minute).toHaveAttribute("aria-pressed", "true");
+    expect(tabStops(resultRows("故障模式列表"))).toEqual([-1, 0]);
     expect(
       screen.getByRole("button", { name: /payments.Worker/, pressed: true }),
     ).toBeVisible();
@@ -1994,6 +2076,9 @@ describe("desktop investigation", () => {
     ).closest("button")!;
     expect(row).toHaveAttribute("aria-pressed", "true");
     expect(jump).toHaveFocus();
+    expect(resultRows("时间线分钟").filter((b) => b.tabIndex === 0)).toEqual([
+      row,
+    ]);
     expect(invoke).toHaveBeenCalledWith("pattern_page", {
       id: doc.id,
       bucket: 5700,
