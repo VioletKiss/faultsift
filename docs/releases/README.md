@@ -40,9 +40,26 @@ Get-FileHash -Algorithm SHA256 -Path target/release/bundle/nsis/*.exe,target/rel
 
 峰值只使用完整采样，可能遗漏瞬时峰值。系统缓存和负载未控制，单次结果不能用来判断两种包的性能差异或版本趋势。归档测试覆盖此前的集成构建，本表记录本次候选包实测。
 
+## 隔离安装验收
+
+推送 `release/v0.1.0` 时，[安装验收工作流](../../.github/workflows/windows-install.yml)在两台独立的 GitHub 托管 `windows-2022` x64 机器上分别构建 NSIS 和 MSI。按完整提交号查看[工作流运行记录](https://github.com/VioletKiss/faultsift/actions/workflows/windows-install.yml)。只有两项都成功才算本次提交通过安装验收。重建包与上表的本地候选包分别计算 SHA-256。工作流不上传安装包、日志或 WebView2 配置。
+
+1. 确认没有既有 FaultSift 安装、快捷方式或安装设置。记录安装前的 WebView2 版本。
+2. 静默安装到默认位置。NSIS 使用当前用户的 `%LOCALAPPDATA%\FaultSift`，MSI 使用整机的 `%ProgramFiles%\FaultSift`。检查卸载项的作用域和版本，以及桌面和开始菜单快捷方式指向的程序哈希。
+3. 从安装目录启动桌面程序，用[现有驱动](../acceptance/v0.1.0/run_recovery.cjs)通过原生文件选择器打开合成日志，核对四种格式及八个恢复检查点。核对报告与安装后的程序哈希。
+4. 安装成功后，即使桌面验证失败也尝试静默卸载。检查安装目录、上述快捷方式及卸载项均消失，确认共享 WebView2 仍在。摘要单独记录当前用户的 `Software\violetkiss\FaultSift` 设置键是否保留。
+
+若安装前已有 WebView2，本次只验证运行时复用。使用独立的临时 WebView2 目录，未覆盖默认用户数据的清理、交互式安装向导、升级和跨格式切换。安装脚本限制在托管工作流运行。可用 PowerShell 7 在本地只读核对已有报告。
+
+```powershell
+./docs/releases/test_installer.ps1 -Executable $exe -Report $report
+```
+
+`$exe` 为已测主程序的路径，`$report` 为对应驱动生成的 `run.json`。
+
 ## 发布前待确认
 
 - 选定交付格式和签名方式，核对随包许可与第三方声明。准备好对外说明中的下载地址和校验值。
-- 在隔离的 Windows x64 环境实际安装、启动、打开日志并卸载选定的安装包，验证 WebView2 依赖处理。核对安装目录和卸载后的文件。
+- 核对最终分发包的安装、启动、打开日志、卸载和 WebView2 依赖处理。按验收记录补测未覆盖的安装路径。
 - 获得合并授权后核对最终提交、三个 CI 任务和版本号。使用最终源码构建并复核分发文件，在签名等处理结束后生成校验清单。
 - 打标签和发布 GitHub Release 分别需要明确授权。
