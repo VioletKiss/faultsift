@@ -1,0 +1,87 @@
+import { useEffect, useRef, useState } from "react";
+import { call, type Progress } from "./api";
+
+const pollMs = 200;
+
+// A keyed instance lives exactly as long as its registered open request.
+export function OpenProgress({ request }: { request: string }) {
+  const [sample, setSample] = useState<Progress | null>(null);
+  const [stopping, setStopping] = useState(false);
+  const [error, setError] = useState("");
+  const cancelPending = useRef(false);
+
+  useEffect(() => {
+    let disposed = false;
+    let timer: number;
+    async function poll() {
+      if (!cancelPending.current) {
+        try {
+          const next = await call("open_progress", { request });
+          if (next && !disposed && !cancelPending.current) setSample(next);
+        } catch {
+          // Sampling is best effort. Only open_log can settle the request.
+        }
+      }
+      if (!disposed) timer = window.setTimeout(poll, pollMs);
+    }
+    timer = window.setTimeout(poll, pollMs);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+    };
+  }, [request]);
+
+  async function cancel() {
+    if (cancelPending.current) return;
+    cancelPending.current = true;
+    setStopping(true);
+    setError("");
+    try {
+      await call("cancel_open", { request });
+    } catch (e) {
+      cancelPending.current = false;
+      setStopping(false);
+      setError(String(e));
+    }
+  }
+
+  const scanned = BigInt(sample?.scanned ?? 0);
+  const total = BigInt(sample?.total ?? 0);
+  const percent = total ? Number((scanned * 1000n) / total) / 10 : null;
+  const phase = stopping
+    ? "正在取消，等待分析停止…"
+    : !sample
+      ? "正在准备打开日志…"
+      : scanned === total
+        ? "正在整理分析结果…"
+        : "正在扫描日志";
+  return (
+    <>
+      <div className="banner open-progress" role="status">
+        <div className="scan">
+          <div className="scan-label">
+            <strong>{phase}</strong>
+            {sample && (
+              <span aria-live="off">
+                已扫描 {scanned.toLocaleString("zh-CN")} /{" "}
+                {total.toLocaleString("zh-CN")} 字节
+                {percent !== null && <b>{percent.toFixed(1)}%</b>}
+              </span>
+            )}
+          </div>
+          {percent !== null && (
+            <progress aria-label="日志扫描进度" value={percent} max={100} />
+          )}
+        </div>
+        <button disabled={stopping} onClick={cancel}>
+          {stopping ? "取消中…" : "取消"}
+        </button>
+      </div>
+      {error && (
+        <p role="alert" className="banner error">
+          取消失败，可重试。{error}
+        </p>
+      )}
+    </>
+  );
+}

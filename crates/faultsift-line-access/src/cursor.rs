@@ -69,7 +69,18 @@ impl PhysicalLineCursor {
     /// transitions this cursor to a failed state.
     pub fn visit_next_line<E>(
         &mut self,
+        visitor: impl FnMut(LineContentChunk<'_>) -> Result<(), E>,
+    ) -> Result<Option<LineDescriptor>, VisitLineError<E>> {
+        self.visit_next_line_with_progress(visitor, |_| {})
+    }
+
+    /// Reports the absolute byte position after each consumed scan buffer,
+    /// including terminators and the final short buffer. A buffer can end
+    /// inside a line or between CR and LF. Empty input has no boundaries.
+    pub fn visit_next_line_with_progress<E>(
+        &mut self,
         mut visitor: impl FnMut(LineContentChunk<'_>) -> Result<(), E>,
+        mut progress: impl FnMut(u64),
     ) -> Result<Option<LineDescriptor>, VisitLineError<E>> {
         match self.state {
             CursorState::Exhausted => return Ok(None),
@@ -86,7 +97,21 @@ impl PhysicalLineCursor {
             )));
         }
 
-        match self.scanner.scan_next_line(&mut visitor) {
+        let mut boundary = |offset| {
+            progress(offset);
+            Ok(())
+        };
+        let result = self
+            .scanner
+            .scan_next_line_with_chunk_boundaries(&mut visitor, &mut boundary)
+            .and_then(|line| {
+                // A line ending at the buffer edge needs no refill, including at EOF.
+                self.scanner
+                    .report_consumed_chunk_boundary(&mut boundary)
+                    .map_err(ScanError::Scanner)?;
+                Ok(line)
+            });
+        match result {
             Ok(Some(scanned)) => {
                 let line_number = self.next_line_number;
                 self.next_line_number = line_number.checked_next().map_err(|error| {

@@ -299,9 +299,15 @@ pub fn aggregate(
     options: AggregateOptions,
     cancel: &dyn Fn() -> bool,
 ) -> Result<PatternSet> {
-    let result = scan_groups(&snapshot, profile, options, cancel, fingerprint, |_, _| {
-        Ok::<_, PatternError>(())
-    })?;
+    let result = scan_groups(
+        &snapshot,
+        profile,
+        options,
+        cancel,
+        |_| {},
+        fingerprint,
+        |_, _| Ok::<_, PatternError>(()),
+    )?;
     validate_build(&snapshot, cancel)?;
     Ok(result)
 }
@@ -313,6 +319,7 @@ pub(crate) fn scan_groups<E: From<PatternError>>(
     profile: JavaLogProfile,
     options: AggregateOptions,
     cancel: &dyn Fn() -> bool,
+    mut progress: impl FnMut(u64),
     digest: impl Fn(PatternKey, &mut PatternSource<'_>) -> Result<Fingerprint>,
     mut observe: impl FnMut(&JavaLogEvent, Option<usize>) -> std::result::Result<(), E>,
 ) -> std::result::Result<PatternSet, E> {
@@ -332,7 +339,7 @@ pub(crate) fn scan_groups<E: From<PatternError>>(
         }
     };
     while let Some(event) = parser
-        .next_event_with_control(control)
+        .next_event_with_progress(control, &mut progress)
         .map_err(|e| match e {
             JavaParserError::Cancelled => PatternError::Cancelled,
             e => PatternError::Parser(e),
@@ -399,6 +406,7 @@ mod tests {
             profile,
             opts,
             &|| false,
+            |_| {},
             |_, _| Ok([1; 32]),
             |_, index| {
                 indices.push(index);
@@ -421,6 +429,7 @@ mod tests {
             profile,
             opts,
             &|| hashed.get() == 3,
+            |_| {},
             |_, _| {
                 hashed.set(hashed.get() + 1);
                 Ok([1; 32])

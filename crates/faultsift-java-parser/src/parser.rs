@@ -124,7 +124,17 @@ impl JavaLogParser {
     /// Terminal calls never invoke control or read the source.
     pub fn next_event_with_control(
         &mut self,
+        control: impl FnMut() -> ParserControl,
+    ) -> Result<Option<JavaLogEvent>, JavaParserError> {
+        self.next_event_with_progress(control, |_| {})
+    }
+
+    /// Like `next_event_with_control`, reporting consumed physical scan
+    /// buffer ends. These include lookahead and can precede event delivery.
+    pub fn next_event_with_progress(
+        &mut self,
         mut control: impl FnMut() -> ParserControl,
+        mut progress: impl FnMut(u64),
     ) -> Result<Option<JavaLogEvent>, JavaParserError> {
         match self.state {
             ParserState::Exhausted => return Ok(None),
@@ -132,7 +142,7 @@ impl JavaLogParser {
             ParserState::Failed => return Err(JavaParserError::Failed),
             ParserState::Active => {}
         }
-        let result = self.pull(&mut control);
+        let result = self.pull(&mut control, &mut progress);
         if let Err(error) = &result {
             self.lookahead = None;
             self.state = if matches!(error, JavaParserError::Cancelled) {
@@ -147,6 +157,7 @@ impl JavaLogParser {
     fn pull(
         &mut self,
         control: &mut impl FnMut() -> ParserControl,
+        progress: &mut impl FnMut(u64),
     ) -> Result<Option<JavaLogEvent>, JavaParserError> {
         self.ensure_fresh()?;
         let mut current = self
@@ -161,12 +172,15 @@ impl JavaLogParser {
             let mut delivered_content = false;
             let line = self
                 .cursor
-                .visit_next_line(|chunk| {
-                    delivered_content = true;
-                    check_control(control)?;
-                    classifier.push(chunk).map_err(JavaParserError::Header)?;
-                    exception_line.push(chunk.range(), chunk.bytes())
-                })
+                .visit_next_line_with_progress(
+                    |chunk| {
+                        delivered_content = true;
+                        check_control(control)?;
+                        classifier.push(chunk).map_err(JavaParserError::Header)?;
+                        exception_line.push(chunk.range(), chunk.bytes())
+                    },
+                    &mut *progress,
+                )
                 .map_err(|error| match error {
                     VisitLineError::Visitor(error) => error,
                     VisitLineError::LineAccess(error) => JavaParserError::LineAccess(error),

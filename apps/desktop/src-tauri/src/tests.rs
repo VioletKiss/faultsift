@@ -1,6 +1,6 @@
 use crate::{
     document::{Document, Profile, Sample},
-    session::Sessions,
+    session::{OpenJob, Progress, Sessions},
 };
 use std::{
     fs::{File, OpenOptions},
@@ -22,7 +22,7 @@ impl Fixture {
         Self(path)
     }
     fn document(&self) -> Document {
-        Document::open(&self.0, Profile::SpringClassic, &|| false).unwrap()
+        Document::open(&self.0, Profile::SpringClassic, &OpenJob::default()).unwrap()
     }
 }
 impl Drop for Fixture {
@@ -32,6 +32,41 @@ impl Drop for Fixture {
 }
 fn row(minute: usize, logger: &str, message: &str) -> String {
     format!("1970-01-01 00:{minute:02}:00.000 ERROR 1 --- [main] {logger:40} : {message}\n")
+}
+
+#[test]
+fn progress_belongs_only_to_the_pending_open_and_cancellation_wins_before_finish() {
+    let sessions = Sessions::default();
+    let file = Fixture::new(b"data\r\n");
+    sessions.begin("a").unwrap();
+    let job = sessions.start("a").unwrap();
+    assert_eq!(sessions.progress("a").unwrap(), None);
+    let candidate = Document::open(&file.0, Profile::SpringClassic, &job).unwrap();
+    assert_eq!(
+        sessions.progress("a").unwrap(),
+        Some(Progress {
+            scanned: "6".into(),
+            total: "6".into()
+        })
+    );
+    assert_eq!(sessions.progress("b").unwrap(), None);
+    sessions.cancel("a").unwrap();
+    assert_eq!(sessions.progress("a").unwrap(), None);
+    assert!(sessions.finish(Ok(Some(candidate))).unwrap().is_none());
+    sessions.begin("b").unwrap();
+    let second = sessions.start("b").unwrap();
+    second.record(9007199254740993, u64::MAX);
+    sessions.cancel("a").unwrap();
+    assert_eq!(sessions.progress("a").unwrap(), None);
+    assert_eq!(
+        sessions.progress("b").unwrap(),
+        Some(Progress {
+            scanned: "9007199254740993".into(),
+            total: "18446744073709551615".into()
+        })
+    );
+    assert!(sessions.finish(Err("failed".into())).is_err());
+    assert_eq!(sessions.progress("b").unwrap(), None);
 }
 
 #[test]
@@ -126,7 +161,7 @@ fn cancel_failure_replacement_and_stale_handles_do_not_mix_sessions() {
     let stop = sessions.start("b").unwrap();
     assert!(sessions.begin("c").is_err());
     sessions.cancel("a").unwrap();
-    assert!(!stop.load(Ordering::Acquire));
+    assert!(!stop.cancelled());
     sessions.cancel("b").unwrap();
     assert!(sessions.finish(Err("cancelled".into())).unwrap().is_none());
     sessions.begin("d").unwrap();
@@ -154,7 +189,7 @@ fn cancellation_before_worker_start_and_stale_publication_preserve_ready_file() 
         .id;
     sessions.begin("early").unwrap();
     sessions.cancel("early").unwrap();
-    assert!(sessions.start("early").unwrap().load(Ordering::Acquire));
+    assert!(sessions.start("early").unwrap().cancelled());
     assert!(sessions.start("early").is_err());
     assert!(sessions.finish(Ok(None)).unwrap().is_none());
     let changed = Fixture::new(row(0, "M", "changed").as_bytes());

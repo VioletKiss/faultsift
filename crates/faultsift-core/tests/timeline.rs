@@ -47,6 +47,62 @@ fn series(warn: u64, error: u64, pattern_events: u64) -> SeriesCounts {
 }
 
 #[test]
+fn progress_counts_each_consumed_scan_buffer_once_even_with_replay() {
+    let row = classic("1970-01-01 00:00:00.000", "ERROR", "A", "orderId=17");
+    let mut raw = b"\xff\r\n\n".to_vec();
+    raw.extend_from_slice(row.repeat(3).as_bytes());
+    raw.extend_from_slice(&[b'x'; 8193]);
+    for chunk in [1, 2, 7, 1024, 16384] {
+        let file = Fixture::bytes(&raw);
+        let mut offsets = Vec::new();
+        let timeline = build_timeline_with_progress(
+            file.snapshot(),
+            CLASSIC,
+            options(chunk, 1, 2),
+            &|| false,
+            |offset| offsets.push(offset),
+        )
+        .unwrap();
+        assert_eq!(timeline.patterns().counts().eligible, 3);
+        assert_eq!(timeline.patterns().len(), 2);
+        let expected: Vec<_> = (0..raw.len() as u64)
+            .step_by(chunk)
+            .chain([raw.len() as u64])
+            .collect();
+        assert_eq!(offsets, expected);
+    }
+    let empty = Fixture::bytes(b"");
+    let mut offsets = Vec::new();
+    build_timeline_with_progress(
+        empty.snapshot(),
+        CLASSIC,
+        options(8, 1, 1),
+        &|| false,
+        |offset| offsets.push(offset),
+    )
+    .unwrap();
+    assert_eq!(offsets, [0]);
+}
+
+#[test]
+fn cancellation_during_one_long_line_does_not_report_eof() {
+    let file = Fixture::bytes(&[b'x'; 8193]);
+    let latest = Cell::new(0);
+    let result = build_timeline_with_progress(
+        file.snapshot(),
+        CLASSIC,
+        options(64, 1, 1),
+        &|| latest.get() >= 128,
+        |offset| latest.set(offset),
+    );
+    assert!(matches!(
+        result,
+        Err(TimelineError::Patterns(PatternError::Cancelled))
+    ));
+    assert_eq!(latest.get(), 128);
+}
+
+#[test]
 fn overlap_and_exact_group_activity_follow_each_logical_event() {
     let a = "1970-01-01 00:00:00.000";
     let b = "1970-01-01 00:01:00.000";

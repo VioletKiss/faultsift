@@ -281,6 +281,19 @@ pub fn build_timeline(
     options: TimelineOptions,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Timeline, TimelineError> {
+    build_timeline_with_progress(snapshot, profile, options, cancel, |_| {})
+}
+
+/// Reports zero followed by absolute consumed scan-buffer ends, excluding
+/// pattern replay. Reaching the captured length does not imply success.
+pub fn build_timeline_with_progress(
+    snapshot: Arc<FileSnapshot>,
+    profile: JavaLogProfile,
+    options: TimelineOptions,
+    cancel: &dyn Fn() -> bool,
+    mut progress: impl FnMut(u64),
+) -> Result<Timeline, TimelineError> {
+    progress(0);
     let mut build = Builder {
         axis: TimeAxis::for_profile(profile),
         width: options.width_seconds,
@@ -297,6 +310,7 @@ pub fn build_timeline(
         profile,
         options.patterns,
         cancel,
+        progress,
         fingerprint,
         |event, group| build.observe(event, group),
     )?;
