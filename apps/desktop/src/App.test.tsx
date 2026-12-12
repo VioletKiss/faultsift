@@ -11,6 +11,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import type { Group, Progress, Summary } from "./api";
 
+const zeroGrouping = {
+  eligible: "0",
+  fallback: "0",
+  missingLogger: "0",
+  emptyLogger: "0",
+  invalidLogger: "0",
+  noFailureEvidence: "0",
+};
 const doc: Summary = {
   id: "12",
   name: "service.log",
@@ -19,6 +27,7 @@ const doc: Summary = {
   bytes: "9007199254740993",
   events: "41",
   groups: 1,
+  grouping: { ...zeroGrouping, eligible: "3", noFailureEvidence: "38" },
   utc: false,
   missing: "0",
   invalid: "1",
@@ -2420,15 +2429,96 @@ describe("desktop investigation", () => {
 
   it("omits result toolbars when neither list has rows", async () => {
     bridge((cmd) => {
-      if (cmd === "open_log") return { ...doc, groups: 0 };
+      if (cmd === "open_log")
+        return {
+          ...doc,
+          groups: 0,
+          invalid: "0",
+          grouping: { ...zeroGrouping, noFailureEvidence: doc.events },
+        };
       if (cmd === "timeline_page" || cmd === "pattern_page")
         return { total: 0, rows: [] };
     });
     render(<App />);
     openFile();
-    await screen.findByText("没有可定位到时间桶的事件。");
+    await screen.findByText("没有带有效时间的 WARN、ERROR 或故障模式事件。");
     await screen.findByText("此范围没有符合条件的模式。");
     expect(screen.queryByRole("toolbar")).toBeNull();
+    const details = screen.getByText(/^全文件分组明细/).closest("details")!;
+    expect(details).toHaveAttribute("open");
+    expect(details.querySelector("summary")).toHaveTextContent(
+      "已归组 0 / 41 个事件",
+    );
+    expect(details.querySelectorAll("dt")).toHaveLength(1);
+    expect(details.querySelector("dt")).toHaveTextContent("未识别到故障信号");
+    expect(details.querySelector("dd")).toHaveTextContent("41");
+  });
+
+  it("keeps exact file-wide counts and each exclusion reason across a minute filter", async () => {
+    const grouping = {
+      eligible: "9007199254740993",
+      fallback: "1",
+      missingLogger: "2",
+      emptyLogger: "3",
+      invalidLogger: "4",
+      noFailureEvidence: "9007199254740995",
+    };
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log")
+        return {
+          ...doc,
+          grouping,
+          events: "18014398509481998",
+          missing: "1",
+          bytes: "18446744073709551615",
+        };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") {
+        const count = args.bucket === null ? grouping.eligible : "1";
+        return {
+          total: 1,
+          rows: [{ ...group, count, global: grouping.eligible }],
+        };
+      }
+    });
+    render(<App />);
+    openFile();
+    const row = await screen.findByRole("button", { name: /1970-01-01 00:01/ });
+    const summary = screen.getByText(/^全文件分组明细/);
+    const details = summary.closest("details")!;
+    expect(details).not.toHaveAttribute("open");
+    const before = invoke.mock.calls.length;
+    fireEvent.click(summary);
+    expect(invoke).toHaveBeenCalledTimes(before);
+    fireEvent.click(row);
+    await screen.findByRole("button", { name: /orders.Service/ });
+    expect(row).toHaveAttribute("aria-pressed", "true");
+    expect(details).toBeVisible();
+    expect(details).toHaveAttribute("open");
+    expect(details).toHaveTextContent(
+      /有效的 Logger.*WARN、ERROR、FATAL.*主异常/,
+    );
+    expect(details).toHaveTextContent("每个事件只计一次");
+    expect(details.querySelector("summary")).toHaveTextContent(
+      "全文件分组明细 · 已归组 9,007,199,254,740,993 / 18,014,398,509,481,998 个事件",
+    );
+    expect(
+      Array.from(
+        details.querySelectorAll("dl dt, dl dd"),
+        (node) => node.textContent,
+      ),
+    ).toEqual([
+      "未识别日志头",
+      "1",
+      "缺少 Logger 字段",
+      "2",
+      "Logger 为空",
+      "3",
+      "Logger 无效",
+      "4",
+      "未识别到故障信号",
+      "9,007,199,254,740,995",
+    ]);
   });
 
   it("focuses the first tied minute leader and preserves its last sample on a repeated jump", async () => {
@@ -3031,7 +3121,14 @@ describe("desktop investigation", () => {
         if (++opens === 1) return doc;
         if (opens === 2) throw changed;
         if (opens === 3) return null;
-        return { ...doc, id: "13", name: "next.log", profile: "logback" };
+        return {
+          ...doc,
+          id: "13",
+          name: "next.log",
+          profile: "logback",
+          events: "3",
+          grouping: { ...zeroGrouping, eligible: "3" },
+        };
       }
       if (cmd === "timeline_page") return timeline;
       if (cmd === "pattern_page") return patterns;
@@ -3053,8 +3150,12 @@ describe("desktop investigation", () => {
       expect(screen.getByText("下次打开 Logback")).toBeVisible();
       expect(screen.getByLabelText("日志原文")).toBe(source);
       expect(source).toHaveTextContent("41");
+      expect(
+        screen.getByText(/^全文件分组明细/).closest("details"),
+      ).toHaveAttribute("open");
     }
     const before = invoke.mock.calls.length;
+    fireEvent.click(screen.getByText(/^全文件分组明细/));
     fireEvent.change(selector, { target: { value: "logback" } });
     expect(invoke).toHaveBeenCalledTimes(before);
     expectOriginal();
@@ -3076,6 +3177,11 @@ describe("desktop investigation", () => {
     ).toHaveLength(1);
     openFile();
     await screen.findByText("next.log");
+    const summary = screen.getByText(/^全文件分组明细/);
+    expect(summary.closest("details")).not.toHaveAttribute("open");
+    fireEvent.click(summary);
+    expect(summary.closest("details")).toHaveTextContent("已归组 3 / 3 个事件");
+    expect(summary.closest("details")?.querySelector("dl")).toBeNull();
     expect(screen.getByText("当前格式 Logback")).toBeVisible();
     expect(screen.queryByText(/^下次打开 /)).toBeNull();
     expect(screen.queryByLabelText("日志原文")).toBeNull();
@@ -3103,6 +3209,11 @@ describe("desktop investigation", () => {
             missing,
             invalid,
             noHeaders,
+            grouping: {
+              ...zeroGrouping,
+              fallback: missing,
+              noFailureEvidence: noHeaders ? "0" : "1",
+            },
           };
         if (cmd === "pattern_page" || cmd === "timeline_page")
           return { total: 0, rows: [] };
@@ -3277,6 +3388,7 @@ describe("desktop investigation", () => {
           invalid: "0",
           groups: 0,
           noHeaders: true,
+          grouping: { ...zeroGrouping, fallback: "1" },
         };
       if (cmd === "timeline_page") throw expired;
       if (cmd === "pattern_page") return { total: 0, rows: [] };
@@ -3291,6 +3403,7 @@ describe("desktop investigation", () => {
       "文件会话已失效",
     );
     expect(screen.queryByText(/未识别到日志头/)).toBeNull();
+    expect(screen.queryByText(/^全文件分组明细/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "关闭文件" }));
     expect(screen.getByRole("button", { name: "正在关闭…" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "重新选择文件" })).toBeDisabled();
@@ -3309,7 +3422,16 @@ describe("desktop investigation", () => {
       if (cmd === "open_log")
         return ++opens === 1
           ? doc
-          : { ...doc, id: "13", bytes: "0", name: "empty.log" };
+          : {
+              ...doc,
+              id: "13",
+              bytes: "0",
+              name: "empty.log",
+              events: "0",
+              groups: 0,
+              invalid: "0",
+              grouping: zeroGrouping,
+            };
       if (cmd === "timeline_page") return timeline;
       if (cmd === "pattern_page")
         return late.promise.then(() => {
@@ -3329,6 +3451,7 @@ describe("desktop investigation", () => {
     expect(screen.getByRole("status")).toHaveTextContent("0 字节");
     expect(screen.getByText("当前格式 Spring Boot Modern")).toBeVisible();
     expect(screen.queryByText(/未识别到日志头/)).toBeNull();
+    expect(screen.queryByText(/^全文件分组明细/)).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(invoke.mock.calls.some(([, args]) => args.id === "13")).toBe(false);
   });

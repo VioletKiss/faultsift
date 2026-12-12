@@ -432,7 +432,9 @@ function TimelinePanel({
             <span title="这一分钟内出现的不同故障模式数">模式种数</span>
           </div>
           {data.rows.length === 0 && (
-            <p className="notice">没有可定位到时间桶的事件。</p>
+            <p className="notice">
+              没有带有效时间的 WARN、ERROR 或故障模式事件。
+            </p>
           )}
           <ResultRows
             label="时间线分钟"
@@ -500,6 +502,43 @@ function focusAndReveal(
 ) {
   element?.focus({ preventScroll: true });
   element?.scrollIntoView?.({ block, inline: "nearest" });
+}
+function GroupingDetails({ doc }: { doc: Summary }) {
+  const { grouping } = doc;
+  const reasons = [
+    ["未识别日志头", grouping.fallback],
+    ["缺少 Logger 字段", grouping.missingLogger],
+    ["Logger 为空", grouping.emptyLogger],
+    ["Logger 无效", grouping.invalidLogger],
+    ["未识别到故障信号", grouping.noFailureEvidence],
+  ].filter(([, count]) => count !== "0");
+  return (
+    <details className="grouping" open={doc.groups === 0}>
+      <summary>
+        全文件分组明细 · 已归组 {number(grouping.eligible)} /{" "}
+        {number(doc.events)} 个事件
+      </summary>
+      <p>
+        归组需要有效的 Logger 和故障信号。故障信号包括 WARN、ERROR、FATAL
+        级别或已识别的 Java 主异常。
+      </p>
+      {reasons.length > 0 ? (
+        <>
+          <p>未归组原因（每个事件只计一次）</p>
+          <dl>
+            {reasons.map(([label, count]) => (
+              <Fragment key={label}>
+                <dt>{label}</dt>
+                <dd>{number(count)}</dd>
+              </Fragment>
+            ))}
+          </dl>
+        </>
+      ) : (
+        <p>全部逻辑事件均已归组。</p>
+      )}
+    </details>
+  );
 }
 function PatternPanel({
   doc,
@@ -689,6 +728,7 @@ function PatternPanel({
           }}
         />
       )}
+      <GroupingDetails doc={doc} />
     </section>
   );
 }

@@ -1,6 +1,6 @@
 use crate::error::Reply;
 use faultsift_core::{
-    patterns::{AggregateOptions, PatternBudget, PatternGroup, PatternSample},
+    patterns::{AggregateCounts, AggregateOptions, PatternBudget, PatternGroup, PatternSample},
     timeline::{
         FrequentPattern, SeverityPeak, SeverityPeaks, TimeAxis, Timeline, TimelineOptions,
         build_timeline_with_progress,
@@ -58,11 +58,34 @@ pub(crate) struct Summary {
     bytes: String,
     events: String,
     groups: usize,
+    grouping: Grouping,
     utc: bool,
     missing: String,
     invalid: String,
     error_peak: Option<Peak>,
     warn_peak: Option<Peak>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Grouping {
+    eligible: String,
+    fallback: String,
+    missing_logger: String,
+    empty_logger: String,
+    invalid_logger: String,
+    no_failure_evidence: String,
+}
+impl From<AggregateCounts> for Grouping {
+    fn from(counts: AggregateCounts) -> Self {
+        Self {
+            eligible: counts.eligible.to_string(),
+            fallback: counts.fallback.to_string(),
+            missing_logger: counts.missing_logger.to_string(),
+            empty_logger: counts.empty_logger.to_string(),
+            invalid_logger: counts.invalid_logger.to_string(),
+            no_failure_evidence: counts.no_failure_evidence.to_string(),
+        }
+    }
 }
 #[derive(Serialize)]
 struct Peak {
@@ -310,6 +333,7 @@ impl Document {
             bytes: self.snapshot.len().get().to_string(),
             events: counts.events.to_string(),
             groups: set.len(),
+            grouping: counts.into(),
             utc: self.timeline.axis() == TimeAxis::Utc,
             missing: self.timeline.missing_time().events.to_string(),
             invalid: self.timeline.invalid_time().events.to_string(),

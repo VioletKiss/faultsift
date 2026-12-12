@@ -39,6 +39,14 @@ export type Summary = {
   bytes: string;
   events: string;
   groups: number;
+  grouping: {
+    eligible: string;
+    fallback: string;
+    missingLogger: string;
+    emptyLogger: string;
+    invalidLogger: string;
+    noFailureEvidence: string;
+  };
   utc: boolean;
   missing: string;
   invalid: string;

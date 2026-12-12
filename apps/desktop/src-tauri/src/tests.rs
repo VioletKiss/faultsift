@@ -429,6 +429,7 @@ fn summary_identifies_the_profile_used_to_parse_the_document() {
         assert_eq!(summary["noHeaders"], false, "{name}");
         assert_eq!(summary["invalid"], "0", "{name}");
         assert_eq!(summary["groups"], 1, "{name}");
+        assert_eq!(summary["grouping"]["eligible"], "1", "{name}");
     }
 }
 
@@ -448,11 +449,62 @@ fn summary_flags_only_nonempty_all_fallback_results() {
         let summary = tauri::ipc::InvokeError::from(file.document().summary("1".into())).0;
         assert_eq!(summary["profile"], "springClassic");
         assert_eq!(summary["groups"], 0);
+        assert_eq!(summary["grouping"]["eligible"], "0", "{log}");
+        assert_eq!(summary["grouping"]["fallback"], missing, "{log}");
         assert_eq!(summary["events"], events, "{log}");
         assert_eq!(summary["missing"], missing, "{log}");
         assert_eq!(summary["invalid"], invalid, "{log}");
         assert_eq!(summary["noHeaders"], no_headers, "{log}");
     }
+}
+
+#[test]
+fn summary_grouping_accounts_for_each_event_once_including_untimed_repeats() {
+    let info = |logger, message| row(1, logger, message).replace("ERROR", " INFO");
+    let log = [
+        "unheaded\r\nmore\r\n".to_owned(),
+        row(0, "L", "failure").repeat(2),
+        row(1, "L", "failure").replace("1970-01-01", "1970-02-30"),
+        info("L", "exception\njava.lang.IllegalStateException: failed"),
+        info("L", "normal").repeat(2),
+        info("", "empty without failure evidence"),
+        info("A\tB", "invalid without failure evidence"),
+        row(2, "A\tB", "invalid with severity").replace("ERROR", " WARN"),
+    ]
+    .concat();
+    let file = Fixture::new(log.as_bytes());
+    let doc = file.document();
+    let summary = tauri::ipc::InvokeError::from(doc.summary("1".into())).0;
+    assert_eq!(summary["events"], "10");
+    assert_eq!(summary["groups"], 2);
+    assert_eq!(summary["invalid"], "1");
+    let counts = &summary["grouping"];
+    assert_eq!(counts["eligible"], "4");
+    assert_eq!(counts["fallback"], "1");
+    assert_eq!(counts["missingLogger"], "0");
+    assert_eq!(counts["emptyLogger"], "1");
+    assert_eq!(counts["invalidLogger"], "2");
+    assert_eq!(counts["noFailureEvidence"], "2");
+}
+
+#[test]
+fn grouping_preserves_exact_decimal_counts_including_missing_logger() {
+    let grouping = crate::document::Grouping::from(faultsift_core::patterns::AggregateCounts {
+        events: u64::MAX,
+        eligible: u64::MAX - 15,
+        fallback: 1,
+        missing_logger: 2,
+        empty_logger: 3,
+        invalid_logger: 4,
+        no_failure_evidence: 5,
+    });
+    let counts = tauri::ipc::InvokeError::from(grouping).0;
+    assert_eq!(counts["eligible"], "18446744073709551600");
+    assert_eq!(counts["fallback"], "1");
+    assert_eq!(counts["missingLogger"], "2");
+    assert_eq!(counts["emptyLogger"], "3");
+    assert_eq!(counts["invalidLogger"], "4");
+    assert_eq!(counts["noFailureEvidence"], "5");
 }
 
 #[test]
