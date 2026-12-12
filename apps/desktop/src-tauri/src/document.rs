@@ -9,13 +9,14 @@ use faultsift_core::{
 use faultsift_file_access::{
     ByteLength, ByteOffset, ByteRange, FileAccessOptions, FileSnapshot, SnapshotValidation,
 };
-use faultsift_java_parser::JavaLogProfile;
+use faultsift_java_parser::{ExceptionStatus, JavaLogProfile};
 use faultsift_line_access::ScanOptions;
 use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Arc};
 
 const TIME_ROWS: usize = 16;
 const GROUP_ROWS: usize = 20;
+const PREVIEW_BYTES: usize = 192;
 const CHUNK: u64 = 8192;
 const WIDTH: i64 = 60;
 
@@ -83,8 +84,15 @@ pub(crate) struct Group {
     pub index: usize,
     logger: String,
     pub message: String,
+    exception: Option<ExceptionPreview>,
     count: String,
     global: String,
+}
+#[derive(Serialize)]
+struct ExceptionPreview {
+    primary: Option<String>,
+    cause: Option<String>,
+    partial: bool,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -232,9 +240,9 @@ impl Document {
             .and_then(|mut g| g.next())
             .ok_or_else(|| "模式编号超出范围".into())
     }
-    fn preview(&self, range: Option<ByteRange>, limit: usize) -> Reply<String> {
+    fn preview(&self, range: Option<ByteRange>, limit: usize) -> Reply<Option<String>> {
         let Some(r) = range else {
-            return Ok(String::new());
+            return Ok(None);
         };
         let truncated = r.length().get() > limit as u64;
         let n = if truncated {
@@ -248,7 +256,7 @@ impl Document {
         if truncated {
             text.push('…');
         }
-        Ok(text)
+        Ok(Some(text))
     }
     pub fn groups(&self, bucket: Option<i64>, page: usize) -> Reply<Page<Group>> {
         let activity = if let Some(t) = bucket {
@@ -266,10 +274,21 @@ impl Document {
             let index = activity.map_or(pos, |a| a[pos].group_index);
             let group = self.group(index)?;
             let (logger, message) = group.representative.preview_fields();
+            let (status, primary, cause) = group.representative.exception_fields();
             rows.push(Group {
                 index,
-                logger: self.preview(logger, 96)?,
-                message: self.preview(message, 192)?,
+                logger: self.preview(logger, 96)?.unwrap_or_default(),
+                message: self.preview(message, PREVIEW_BYTES)?.unwrap_or_default(),
+                exception: match status {
+                    ExceptionStatus::None => None,
+                    ExceptionStatus::Recognized | ExceptionStatus::Partial => {
+                        Some(ExceptionPreview {
+                            primary: self.preview(primary, PREVIEW_BYTES)?,
+                            cause: self.preview(cause, PREVIEW_BYTES)?,
+                            partial: status == ExceptionStatus::Partial,
+                        })
+                    }
+                },
                 count: activity
                     .map_or(group.count, |a| a[pos].occurrences)
                     .to_string(),

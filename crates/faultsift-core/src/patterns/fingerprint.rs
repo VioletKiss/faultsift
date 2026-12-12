@@ -19,6 +19,11 @@ impl PatternKey {
     pub fn preview_fields(self) -> (Option<ByteRange>, Option<ByteRange>) {
         (self.logger, self.message)
     }
+    /// Recognition status and original class ranges for the primary exception and its
+    /// deepest primary cause. Partial evidence retains all known class ranges.
+    pub fn exception_fields(self) -> (ExceptionStatus, Option<ByteRange>, Option<ByteRange>) {
+        (self.evidence, self.primary, self.cause)
+    }
     pub fn from_event(event: &JavaLogEvent) -> Self {
         let evidence = event.exception.status;
         Self {

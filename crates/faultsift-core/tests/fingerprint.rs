@@ -86,6 +86,17 @@ fn evidence_class_and_presence_boundaries() {
     assert_eq!(e.len(), 6);
     assert_eq!(e[0].exception.status, ExceptionStatus::Recognized);
     assert_eq!(e[3].exception.status, ExceptionStatus::Partial);
+    for event in &e {
+        let summary = event.exception;
+        assert_eq!(
+            PatternKey::from_event(event).exception_fields(),
+            (
+                summary.status,
+                summary.primary_class,
+                summary.deepest_primary_cause_class
+            )
+        );
+    }
     let mut src = PatternSource::new(&snap, 3.try_into().unwrap(), &|| false).unwrap();
     let mut rep = PatternSource::new(&snap, 5.try_into().unwrap(), &|| false).unwrap();
     let mut eq = |a: &JavaLogEvent, b: &JavaLogEvent, src: &mut PatternSource<'_>| {

@@ -25,6 +25,7 @@ const doc: Summary = {
 };
 const group = {
   index: 0,
+  exception: null,
   logger: "orders.Service",
   message: "orderId=17 failed",
   count: "1",
@@ -97,6 +98,102 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe("desktop investigation", () => {
+  it("distinguishes equal messages by exception and keeps both class previews across minute and sample changes", async () => {
+    const primary = "java.lang.IllegalStateException";
+    const cause = "java.net.SocketTimeoutException";
+    const rows = [cause, "java.sql.SQLException"].map((name, index) => ({
+      ...group,
+      index,
+      exception: { primary, cause: name, partial: false },
+    }));
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return { ...doc, groups: 2 };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return { total: 2, rows };
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "pattern_neighbors") return neighbors;
+      if (cmd === "source_page")
+        return { ...evidence, sampleMinute: minute(60) };
+    });
+    render(<App />);
+    openFile();
+    const timeout = await screen.findByRole("button", {
+      name: /SocketTimeoutException/,
+    });
+    expect(timeout).toHaveTextContent(group.message);
+    expect(within(timeout).getByText("SocketTimeoutException")).toHaveAttribute(
+      "title",
+      cause,
+    );
+    expect(
+      screen.getByRole("button", { name: /SQLException/ }),
+    ).toHaveTextContent(group.message);
+    fireEvent.click(timeout);
+    const detail = screen.getByLabelText("模式异常信息");
+    expect(detail).toHaveTextContent("主异常 " + primary);
+    expect(detail).toHaveTextContent("主链最深原因 " + cause);
+    expect(detail).not.toHaveTextContent("部分识别");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "定位样本分钟" }),
+    );
+    await screen.findByRole("button", {
+      name: /SocketTimeoutException/,
+      pressed: true,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "末个样本" }));
+    await screen.findByLabelText("日志原文");
+    expect(screen.getByLabelText("模式异常信息")).toBe(detail);
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "pattern_page"),
+    ).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: /SQLException/ }));
+    const replacement = screen.getByLabelText("模式异常信息");
+    expect(replacement).toHaveTextContent("java.sql.SQLException");
+    expect(replacement).not.toHaveTextContent(cause);
+    fireEvent.click(screen.getByRole("button", { name: "全部时间" }));
+    expect(screen.queryByLabelText("模式异常信息")).toBeNull();
+  });
+
+  it("labels partial evidence without inventing classes or treating a truncated package as a short name", async () => {
+    const truncated = "org." + "a".repeat(188) + "…";
+    const rows = [
+      {
+        ...group,
+        exception: { primary: truncated, cause: null, partial: true },
+      },
+      {
+        ...group,
+        index: 1,
+        exception: { primary: null, cause: null, partial: true },
+      },
+      { ...group, index: 2 },
+    ];
+    bridge((cmd) => {
+      if (cmd === "open_log") return { ...doc, groups: 3 };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return { total: 3, rows };
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page") return evidence;
+    });
+    render(<App />);
+    openFile();
+    const [known, unknown, plain] = await screen.findAllByRole("button", {
+      name: /orders.Service/,
+    });
+    expect(known).toHaveTextContent("部分识别 · " + truncated);
+    expect(unknown).toHaveTextContent("部分识别");
+    expect(plain).not.toHaveTextContent("部分识别");
+    fireEvent.click(known);
+    const details = () => screen.getByLabelText("模式异常信息");
+    expect(details()).toHaveTextContent("主异常 " + truncated);
+    expect(details()).not.toHaveTextContent("主链最深原因");
+    fireEvent.click(unknown);
+    expect(details()).toHaveTextContent(/^异常链部分识别$/);
+    fireEvent.click(plain);
+    await screen.findByLabelText("日志原文");
+    expect(screen.queryByLabelText("模式异常信息")).toBeNull();
+  });
+
   it("locates a sample's own minute, preserving context bytes across changes of scope", async () => {
     const original = minute(0, 1, 1);
     const row = { ...group, index: 20 };

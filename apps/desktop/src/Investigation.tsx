@@ -402,6 +402,20 @@ function TimelinePanel({
     </section>
   );
 }
+function ExceptionHint({ exception }: { exception: Group["exception"] }) {
+  if (!exception) return null;
+  const name = exception.cause ?? exception.primary;
+  // A truncated package prefix is not a reliable simple class name.
+  const hint = name?.endsWith("…")
+    ? name
+    : name?.slice(name.lastIndexOf(".") + 1);
+  return (
+    <small className="exception-hint" title={name ?? undefined}>
+      {exception.partial && (hint ? "部分识别 · " : "部分识别")}
+      {hint}
+    </small>
+  );
+}
 function PatternPanel({
   doc,
   invalidate,
@@ -465,6 +479,7 @@ function PatternPanel({
                 <span>
                   <strong>{g.logger}</strong>
                   <small>{g.message || "（空消息）"}</small>
+                  <ExceptionHint exception={g.exception} />
                 </span>
                 <b>
                   {number(g.count)}
@@ -637,6 +652,24 @@ function SampleMinute({
     </div>
   );
 }
+function ExceptionDetail({ exception }: { exception: Group["exception"] }) {
+  if (!exception) return null;
+  return (
+    <aside className="exception-detail" aria-label="模式异常信息">
+      {exception.partial && <strong>异常链部分识别</strong>}
+      {exception.primary && (
+        <span>
+          主异常 <code>{exception.primary}</code>
+        </span>
+      )}
+      {exception.cause && (
+        <span>
+          主链最深原因 <code>{exception.cause}</code>
+        </span>
+      )}
+    </aside>
+  );
+}
 function SourcePanel({
   doc,
   group,
@@ -696,6 +729,7 @@ function SourcePanel({
           ))}
         </div>
       </header>
+      <ExceptionDetail exception={group.exception} />
       <Activity
         doc={doc}
         index={group.index}

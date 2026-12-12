@@ -48,6 +48,11 @@ export type Group = {
   index: number;
   logger: string;
   message: string;
+  exception: {
+    primary: string | null;
+    cause: string | null;
+    partial: boolean;
+  } | null;
   count: string;
   global: string;
 };

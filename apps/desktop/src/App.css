@@ -522,6 +522,26 @@ kbd {
 .pattern b small {
   display: inline;
 }
+.pattern .exception-hint {
+  color: #74422c;
+  font: 0.8rem var(--mono);
+}
+.exception-detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 20px;
+  padding: 0 16px 12px;
+  font-size: 0.85rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.exception-detail strong {
+  color: #8a430c;
+}
+.exception-detail code {
+  color: #542f22;
+  font-family: var(--mono);
+}
 .notice,
 .no-source {
   padding: 15px;

@@ -502,6 +502,67 @@ fn cancellation_before_worker_start_and_stale_publication_preserve_ready_file() 
 }
 
 #[test]
+fn group_previews_preserve_the_primary_chain_and_partial_recognition() {
+    let chain = concat!(
+        "failed\nPrimary\nCaused by: Middle\nCaused by: Deep: detail\n",
+        "\tSuppressed: Hidden\n\tCaused by: Nested\n\nOther\nCaused by: Ignored",
+    );
+    let log = [
+        row(0, "L", "failed"),
+        row(0, "L", "failed\nPrimary: detail"),
+        row(0, "L", chain),
+        row(0, "L", "failed\nPrimary\nCaused by: Different"),
+        row(
+            0,
+            "L",
+            "failed\nPrimary\nCaused by: Deep\nCaused by: Bad class",
+        ),
+        row(0, "L", "failed\n\tat isolated"),
+        row(1, "L", "failed\nPrimary\nCaused by: Deep"),
+    ]
+    .concat();
+    let f = Fixture::new(log.as_bytes());
+    let d = f.document();
+    let global = tauri::ipc::InvokeError::from(d.groups(None, 0).unwrap()).0;
+    let rows = &global["rows"];
+    assert_eq!(global["total"], 6);
+    assert!(rows[0].get("exception").unwrap().is_null());
+    for (index, primary, cause, partial) in [
+        (1, Some("Primary"), None, false),
+        (2, Some("Primary"), Some("Deep"), false),
+        (3, Some("Primary"), Some("Different"), false),
+        (4, Some("Primary"), Some("Deep"), true),
+        (5, None, None, true),
+    ] {
+        let exception = &rows[index]["exception"];
+        assert_eq!(exception.get("primary").unwrap().as_str(), primary);
+        assert_eq!(exception.get("cause").unwrap().as_str(), cause);
+        assert_eq!(exception["partial"], partial);
+    }
+    let scoped = tauri::ipc::InvokeError::from(d.groups(Some(60), 0).unwrap()).0;
+    let row = &scoped["rows"][0];
+    assert_eq!(row["index"], 2);
+    assert_eq!(row["exception"], rows[2]["exception"]);
+    assert_eq!(row["count"], "1");
+    assert_eq!(row["global"], "2");
+}
+
+#[test]
+fn class_previews_mark_truncation_only_beyond_192_bytes() {
+    let class = "A".repeat(192);
+    let log = row(
+        0,
+        "L",
+        &format!("failed\n{class}\nCaused by: {class}Longer"),
+    );
+    let f = Fixture::new(log.as_bytes());
+    let page = tauri::ipc::InvokeError::from(f.document().groups(None, 0).unwrap()).0;
+    let exception = &page["rows"][0]["exception"];
+    assert_eq!(exception["primary"], class);
+    assert_eq!(exception["cause"], format!("{class}…"));
+}
+
+#[test]
 fn preview_truncation_preserves_valid_utf8() {
     let message = format!("A{}", "界".repeat(64));
     let fixture = Fixture::new(row(0, "L", &message).as_bytes());
