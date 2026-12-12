@@ -1,6 +1,6 @@
 # FS-022: bounded pattern aggregation
 
-- Status: Implemented
+- Status: Completed on feature branch
 - Owner: Codex
 - Roadmap stage: M4
 
@@ -52,6 +52,12 @@ git diff --check
 ```
 
 Independent review and Windows/Ubuntu CI for the pushed SHA.
+
+## Completion evidence
+
+Implementation commit `59388d88078ae00bd17d4e176589ac737f9196b6` passed the local checks above and independent review (PASS). Windows Rust, Ubuntu Rust and frontend quality succeeded for that commit. [GitHub Actions run](https://github.com/VioletKiss/faultsift/actions/runs/48917699409)
+
+Acceptance tests exercise forced digest collisions, repeated hits in a full table, both budget errors, count conservation, physical sample order, 1,500 distinct groups and a file changed during the final caller callback.
 
 ## Expected Files
 

@@ -1,6 +1,6 @@
 # FS-020: pattern normalization
 
-- Status: Implemented
+- Status: Completed on feature branch
 - Owner: Codex
 - Roadmap stage: M4
 
@@ -46,6 +46,12 @@ git diff --check
 ```
 
 Independent review and Windows/Ubuntu CI for the pushed SHA.
+
+## Completion evidence
+
+Implementation commit `f18be44a21c89f9aac1497ba76374cd64065140b` passed the local checks above and independent review (PASS). Windows Rust, Ubuntu Rust and frontend quality succeeded for that commit. [GitHub Actions run](https://github.com/VioletKiss/faultsift/actions/runs/48916164184)
+
+Golden cases cover every small window size, opaque quotes and URL queries, retained port spelling, one-MiB candidate tails and a snapshot that becomes stale with a pending match.
 
 ## Expected Files
 

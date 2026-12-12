@@ -1,6 +1,6 @@
 # FS-021: pattern fingerprint
 
-- Status: Implemented
+- Status: Completed on feature branch
 - Owner: Codex
 - Roadmap stage: M4
 
@@ -46,6 +46,12 @@ git diff --check
 ```
 
 Independent review and Windows/Ubuntu CI for the pushed SHA.
+
+## Completion evidence
+
+Implementation commit `8706fe0e36ff2ee4bc651b4eb08c453ce63e617c` passed the local checks above and independent review (PASS). Windows Rust, Ubuntu Rust and frontend quality succeeded for that commit. [GitHub Actions run](https://github.com/VioletKiss/faultsift/actions/runs/48916923733)
+
+The independent v1 SHA-256 golden matches across parser and source splits. Separate replay windows each read exactly 128 KiB for two distant 128 KiB literal fields.
 
 ## Expected Files
 
