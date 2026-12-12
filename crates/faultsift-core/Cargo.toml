@@ -7,3 +7,6 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+faultsift-file-access = { path = "../faultsift-file-access" }
