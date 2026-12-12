@@ -1,6 +1,6 @@
 # FS-030: WARN, ERROR and pattern time buckets
 
-- Status: Implemented
+- Status: Completed on feature branch
 - Owner: Codex
 - Related ADRs: ADR-0003 through ADR-0007
 - Roadmap stage: M5
@@ -52,6 +52,12 @@ git diff --check
 ```
 
 Independent review and exact-commit Windows/Ubuntu CI.
+
+## Completion evidence
+
+Implementation commit `d1c02acd3362d3da3798b17afb99daefbd5e8301` on `feature/fs-030-timeline-buckets` passed the verification commands above. The seven public-entry integration tests include 1,200 occurrences across 120 populated buckets, time windows spanning Gregorian years 0000 through 9999, and mutation during the final callback. Independent review returned PASS and checked ten builds across five bucket widths against a separate calendar calculation.
+
+Windows Rust, Ubuntu Rust and frontend quality all succeeded for the implementation SHA. [GitHub Actions run](https://github.com/VioletKiss/faultsift/actions/runs/48920908721).
 
 ## Expected Files
 
