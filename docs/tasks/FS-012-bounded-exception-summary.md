@@ -1,7 +1,7 @@
 # FS-012: Bounded Exception Summary
 
-- Status: Proposed
-- Owner: Unassigned
+- Status: In progress — implemented and locally verified; independent review, push, and CI pending
+- Owner: Codex
 - Related ADRs: ADR-0003, ADR-0004, ADR-0005
 - Roadmap stage: M3 — Java Parsing
 
@@ -105,6 +105,21 @@ git diff --check
 ```
 
 Inspect the state machine and finalized event tests to confirm exception syntax is downstream of event assembly, summary storage is fixed-size, and no frame/cause/suppressed collection or hidden text ownership exists. Required Windows and Ubuntu CI must pass for the exact pushed commit.
+
+## Implementation and Local Evidence (2026-12-11 to 2026-12-12)
+
+- Branch: `feature/fs-012-bounded-exception-summary`, based on completed FS-011 commit `6765fe2`; `origin/main` does not yet include the prerequisite FS-010/FS-011 work.
+- `src/exception_line.rs` incrementally classifies borrowed bytes with fixed token state. It retains no thread, class, message, or frame text beyond nine bytes used to disambiguate reserved prefixes.
+- `src/exception.rs` holds the five approved ownership states plus one additional-block activity bit. Only the first primary block owns coordinates and counters. Malformed throwable syntax makes subsequent frame ownership uncertain until a strict primary cause establishes a new owner. Malformed frames and omissions preserve the current owner.
+- Parser header classification remains the sole event-boundary authority. Candidates from parsed and malformed header lines are discarded; fallback lines and continuation lines update the summary after assembly.
+- Block byte ranges include physical terminators; class/message ranges exclude framing and terminators; representative frame ranges cover complete content including indentation.
+- `tests/exceptions.rs` covers strict classes, optional/empty/arbitrary-byte messages, thread headers, ownership and cause resets, suppressed/nested isolation, omission validation, isolated/malformed evidence, ordinary/blank closure, 100 later blocks, and header-message exclusion for all four profiles. A complete mixed stack is compared across every scan chunk size from one byte through the fixture length.
+- Streamed stress evidence covers one-MiB thread, message, and frame fields plus 100,000 cause/suppressed/nested groups (300,001 recognized frames). Opaque messages and frames preserve every non-newline byte. Unit tests cover counters at `u64::MAX` and exception coordinates crossing 4 GiB and reaching `u64::MAX`.
+- Regression tests reproduce both initial review findings: ordinary words sharing a marker prefix close the active block, and malformed omissions and frames preserve the representative frame for the primary throwable or deepest primary cause.
+- Existing event-boundary, cancellation, source mutation, stale, EOF, and huge-event tests pass with the new summaries. Only assertions requiring previously empty summaries were updated.
+- Local verification passed: `cargo fmt --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings`; `cargo test -p faultsift-java-parser` (43 tests); `cargo test --workspace`; `cargo tree -p faultsift-java-parser --edges normal`; and `git diff --check`. The required unsafe search returned no matches. Cargo was invoked through its installed absolute executable path because this tool process omitted the Cargo directory from PATH.
+- Dependencies added/removed: none. All production code remains safe Rust, with fixed metadata and no collections. Allocator/RSS and throughput benchmarks remain FS-013.
+- Independent review, commit, push, and exact-commit Windows/Ubuntu CI are pending. Task acceptance checkboxes remain open until independent verification. No release or integration into `main` is authorized by this task.
 
 ## Expected Files
 

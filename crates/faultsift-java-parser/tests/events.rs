@@ -174,7 +174,17 @@ fn boundaries_fallback_and_all_coordinates_are_chunk_independent() {
             assert_eq!(event.line_range.end().get(), end_line);
             assert_eq!(event.physical_range.offset().get(), start_byte);
             assert_eq!(event.physical_range.end().get(), end_byte);
-            assert_eq!(event.exception, ExceptionSummary::default());
+            if i < 2 {
+                assert_eq!(event.exception.status, ExceptionStatus::Recognized);
+            } else if i == 2 {
+                assert_eq!(event.exception.status, ExceptionStatus::Recognized);
+                assert_eq!(
+                    event.exception.primary_block_lines.unwrap().start().get(),
+                    12
+                );
+            } else {
+                assert_eq!(event.exception, ExceptionSummary::default());
+            }
             if let Some(header) = event.header {
                 let message = header.message;
                 assert_eq!(header.header_line.line_number().get(), start_line);
@@ -417,7 +427,9 @@ fn huge_events_and_whole_file_fallback_stream_without_retaining_lines() {
         );
         assert_eq!(event.physical_range.length(), length);
         assert_eq!(event.header.is_some(), recognized);
-        assert_eq!(event.exception, ExceptionSummary::default());
+        assert_eq!(event.exception.status, ExceptionStatus::Recognized);
+        assert_eq!(event.exception.additional_exception_block_count, 1);
+        assert_eq!(event.exception.recognized_frame_count, 0);
         assert!(parser.next_event().unwrap().is_none());
         // Repeat with early cancellation inside the huge physical line.
         let mut parser = self::parser(fixture.snapshot(), profile, 4096);

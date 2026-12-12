@@ -148,7 +148,7 @@ pub enum ExceptionStatus {
     Partial,
 }
 
-/// Fixed flags reserved for the approved exception-summary recognition task.
+/// Fixed evidence flags; malformed or isolated syntax makes status Partial.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ExceptionFlags {
     pub isolated_syntax: bool,
@@ -156,7 +156,9 @@ pub struct ExceptionFlags {
     pub additional_blocks: bool,
 }
 
-/// Schema only in FS-010: no exception syntax is interpreted yet.
+/// Coordinate-only summary of the first strict primary block. Block ranges
+/// include physical terminators; class/message/frame ranges contain content
+/// only (frame ranges include indentation). Later blocks retain only a count.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ExceptionSummary {
     pub status: ExceptionStatus,

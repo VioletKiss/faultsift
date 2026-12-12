@@ -5,6 +5,8 @@
 //! Or construct [`JavaLogParser`] with an explicit profile and a fresh physical
 //! line cursor to pull finalized logical events. No input text is retained.
 
+mod exception;
+mod exception_line;
 mod header;
 mod model;
 mod parser;

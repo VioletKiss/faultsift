@@ -11,6 +11,7 @@ use crate::{
     ExceptionSummary, HeaderClassification, HeaderError, HeaderMetadata, JavaHeaderClassifier,
     JavaLogEvent, JavaLogEventClassification, JavaLogProfile,
 };
+use crate::{exception::ExceptionState, exception_line::ExceptionLine};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ParserState {
@@ -47,7 +48,7 @@ impl fmt::Display for JavaParserError {
             Self::LineAccess(error) => write!(f, "Java parser source failed: {error}"),
             Self::Header(error) => write!(f, "Java parser header failed: {error}"),
             Self::CoordinateOverflow => f.write_str("Java parser byte coordinates overflowed"),
-            Self::CounterOverflow => f.write_str("Java parser physical line counter overflowed"),
+            Self::CounterOverflow => f.write_str("Java parser counter overflowed"),
             Self::InvariantViolation => {
                 f.write_str("Java parser source coordinates are inconsistent")
             }
@@ -153,15 +154,18 @@ impl JavaLogParser {
             .take()
             .map(|pending| event_from_line(self.profile, pending.header.header_line, Some(pending)))
             .transpose()?;
+        let mut exception = ExceptionState::default();
         loop {
             let mut classifier = JavaHeaderClassifier::new(self.profile, self.generation());
+            let mut exception_line = ExceptionLine::default();
             let mut delivered_content = false;
             let line = self
                 .cursor
                 .visit_next_line(|chunk| {
                     delivered_content = true;
                     check_control(control)?;
-                    classifier.push(chunk).map_err(JavaParserError::Header)
+                    classifier.push(chunk).map_err(JavaParserError::Header)?;
+                    exception_line.push(chunk.range(), chunk.bytes())
                 })
                 .map_err(|error| match error {
                     VisitLineError::Visitor(error) => error,
@@ -197,6 +201,7 @@ impl JavaLogParser {
                 self.lookahead = pending;
                 return Ok(current);
             }
+            let is_content = pending.is_none();
             if let Some(event) = &mut current {
                 extend_event(
                     event,
@@ -206,6 +211,14 @@ impl JavaLogParser {
                 )?;
             } else {
                 current = Some(event_from_line(self.profile, line, pending)?);
+            }
+            // Header classification alone owns assembly. Exception candidates
+            // from parsed/malformed header lines are deliberately discarded.
+            if is_content {
+                let event = current
+                    .as_mut()
+                    .ok_or(JavaParserError::InvariantViolation)?;
+                exception.record(&mut event.exception, exception_line.finish()?, line)?;
             }
         }
     }
@@ -239,7 +252,7 @@ fn check_control(control: &mut impl FnMut() -> ParserControl) -> Result<(), Java
     }
 }
 
-fn next_line(line: LineNumber) -> Result<LineNumber, JavaParserError> {
+pub(crate) fn next_line(line: LineNumber) -> Result<LineNumber, JavaParserError> {
     line.get()
         .checked_add(1)
         .map(LineNumber::new)
@@ -250,7 +263,7 @@ fn line_range(start: LineNumber, end: LineNumber) -> Result<LineRange, JavaParse
     LineRange::new(start, end).map_err(|_| JavaParserError::InvariantViolation)
 }
 
-fn byte_range(start: u64, end: u64) -> Result<ByteRange, JavaParserError> {
+pub(crate) fn byte_range(start: u64, end: u64) -> Result<ByteRange, JavaParserError> {
     let length = end
         .checked_sub(start)
         .ok_or(JavaParserError::CoordinateOverflow)?;
