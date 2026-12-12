@@ -20,6 +20,7 @@ This document tracks engineering milestones, product releases, current status, a
 | M4 / FS-020–FS-022 Patterns | Completed and merged into main |
 | M5 / FS-030 Timeline | Completed and merged into main |
 | M6 / FS-040–FS-044 Desktop MVP and follow-ups | Merged into main |
+| [v0.1.0](releases/v0.1.0.md) | Windows desktop and installer regression passed. See [verification records](releases/README.md) and [GitHub Releases](https://github.com/VioletKiss/faultsift/releases) for available downloads. |
 | Later AI work | Not started |
 
 ## Two Independent Numbering Systems

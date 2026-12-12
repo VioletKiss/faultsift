@@ -3,18 +3,23 @@
 > **Sift through logs. Find the fault.**
 > **Find the incident, not the keyword.**
 
-FaultSift is an open-source, local-first log incident forensics tool for huge log files. It is intended to reduce millions of noisy log lines to a small set of suspicious patterns, time ranges, and incident clues without uploading raw logs to the cloud.
+FaultSift is an open-source desktop app for investigating incidents in large Java logs. Follow a spike on the timeline to a failure pattern, then inspect the original bytes. Analysis runs locally without an account, a log server or an AI service.
 
 中文简介：FaultSift 是一个面向开发者的本地优先日志故障取证工具，聚焦 GB 级日志的异常聚类、时间线定位和原始上下文还原。
 
-## Project Status
+## Investigate a log
 
-**M0 — Repository Foundation is complete.** The repository now contains the Rust workspace, a Tauri 2 desktop shell, a React + TypeScript frontend, local quality commands, and Windows/Ubuntu CI configuration established by the FS-001 repository bootstrap.
+The [v0.1.0 release notes](docs/releases/v0.1.0.md) describe the first desktop MVP. Windows x64 is the primary target. Ubuntu has build and test coverage. The desktop interface is in Simplified Chinese.
 
-- Bootstrap manifests use `0.0.0`; M0 is not a product release.
-- No FaultSift file access, parsing, pattern, timeline, search, anomaly, or AI capability has been implemented.
-- Windows is primary, Ubuntu is the secondary build/test target, and macOS remains deferred.
-- The project is licensed under Apache-2.0.
+See [GitHub Releases](https://github.com/VioletKiss/faultsift/releases) for available downloads. The v0.1.0 Windows installers and app are **unsigned**. Compare the installer’s SHA-256 hash with the matching entry in `SHA256SUMS.txt` before installation.
+
+1. Choose the matching log format under **日志格式**. Press **Ctrl+O** or click **打开日志** to select a local file. Use a completed log or a stable copy of an active log.
+2. Select a minute on the WARN/ERROR timeline. **故障模式** shows the count in that minute alongside the count in the whole file. Use **全部时间** to clear the filter.
+3. Select a pattern. **首个样本** and **末个样本** show its first and last occurrences across the file. Navigate adjacent pages or use **十六进制** to inspect arbitrary bytes.
+
+Opening another file can be cancelled. If it fails or is cancelled, the previous investigation stays available. If the underlying file changes, choose the file again to analyze a new snapshot.
+
+See the [Windows regression evidence](docs/acceptance/v0.1.0/regression.md) for the 4 GiB and 36 GiB fixtures, error recovery checks and measurement limitations. The project is licensed under [Apache-2.0](LICENSE).
 
 ## Development Baseline
 
@@ -30,7 +35,7 @@ Repository verification commands:
 
 ```text
 cargo fmt --check
-cargo clippy --workspace --all-targets --all-features
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 pnpm format:check
 pnpm lint
@@ -40,7 +45,7 @@ pnpm build
 cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
 ```
 
-Launch the empty Windows desktop shell for a bounded manual smoke check with:
+Launch the desktop app from the repository root.
 
 ```text
 pnpm tauri dev
@@ -48,17 +53,11 @@ pnpm tauri dev
 
 The root commands route frontend work to `apps/desktop`. Rust domain code belongs under `crates/` and must remain independent of Tauri and React.
 
-## Product Direction
+## What the analysis covers
 
-The first product MVP is centered on five capabilities:
+FaultSift reads a file in bounded windows, groups Java stack traces into logical events and aggregates repeated failures. Select Spring Boot Modern, Spring Boot Classic, Logback or Log4j2 to match the [supported header layouts](docs/tasks/FS-010-java-parser-foundation-and-header-profiles.md). Custom layouts can produce missing timestamps or few recognized patterns.
 
-1. open huge local log files without loading the whole file;
-2. recognize Java multiline exceptions as logical events;
-3. aggregate similar errors into patterns;
-4. show WARN and ERROR timelines;
-5. navigate from a pattern to its original log context.
-
-AI is optional and comes after deterministic parsing, pattern, and timeline capabilities. It receives structured incident context rather than an entire log file.
+Time buckets use UTC for explicit offsets and the time as written for logs without a timezone. A pattern can include an exception logged at INFO, so its count can differ from the ERROR count. Existing groups and time buckets can keep accumulating counts at capacity. If adding a new entry would exceed a limit, analysis stops. Select a smaller log segment to continue.
 
 ## Repository Knowledge
 
@@ -86,11 +85,13 @@ create a focused FS-XXX task contract
         ↓
 implement only that task
         ↓
-run local and CI verification
+run local verification
         ↓
 perform an independent review
+        ↓
+push the reviewed branch and verify CI
 ```
 
 Repository documents are long-term memory. Task specs are contracts. Automated checks provide evidence. Product and architectural trade-offs remain user decisions.
 
-Engineering work is tracked as `M0`, `M1`, `M2`, and so on. User-visible releases use SemVer tags such as `v0.1.0`. The first `v0.1.0` will be the first actually usable FaultSift MVP, not the repository bootstrap.
+Engineering milestones and product versions are tracked separately in the [roadmap](docs/ROADMAP.md).
