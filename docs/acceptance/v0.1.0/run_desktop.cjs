@@ -170,16 +170,22 @@ async function main() {
   const accessMode = process.argv[5] ?? "closed-writer";
   const acceptanceMode = process.argv[6] ?? "standard";
   const lowMemory = acceptanceMode === "low-memory";
+  // One independently calibrated open/cancel pair per process for interleaving.
+  const comparison = process.argv[7];
+  const calibrated = lowMemory || !!comparison;
   if (
     !exePath ||
     !inputDir ||
     !outputDir ||
     !["closed-writer", "idle-writer"].includes(accessMode) ||
     !["standard", "low-memory"].includes(acceptanceMode) ||
-    process.argv.length > 7
+    (comparison !== undefined &&
+      (!["25", "50", "70"].includes(comparison) ||
+        accessMode !== "closed-writer")) ||
+    process.argv.length > 8
   )
     throw Error(
-      "Usage: node run_desktop.cjs EXE FIXTURES NEW_RUN_DIR [closed-writer|idle-writer] [low-memory]",
+      "Usage: node run_desktop.cjs EXE FIXTURES NEW_RUN_DIR [closed-writer|idle-writer] [standard|low-memory] [25|50|70]",
     );
   const oracle = JSON.parse(
     fs.readFileSync(path.join(inputDir, "oracle.json"), "utf8"),
@@ -234,7 +240,7 @@ async function main() {
     );
   const app = spawn(exePath, [], {
     windowsHide: true,
-    stdio: "ignore",
+    stdio: comparison ? ["ignore", "ignore", "pipe"] : "ignore",
     env: {
       ...process.env,
       WEBVIEW2_USER_DATA_FOLDER: profile,
@@ -242,6 +248,17 @@ async function main() {
         "--remote-debugging-port=0 --remote-debugging-address=127.0.0.1",
     },
   });
+  if (comparison) {
+    const lines = require("node:readline").createInterface({
+      input: app.stderr,
+    });
+    report.backends = [];
+    lines.on("line", (line) => {
+      const match = /^FS041 (\d+) (Mapped|Buffered) (.+)$/.exec(line);
+      if (match && Number(match[1]) === fixtureBytes)
+        report.backends.push({ backend: match[2], fallback: match[3] });
+    });
+  }
   let socket,
     sampler,
     sampleError,
@@ -309,8 +326,8 @@ async function main() {
       })()`);
       const stamp = path.join(outputDir, "confirm-" + ++pickNumber + ".txt");
       const memory = () => ({ atMs: Date.now(), availableBytes: os.freemem() });
-      const observations = lowMemory ? [memory()] : [];
-      const timer = lowMemory
+      const observations = calibrated ? [memory()] : [];
+      const timer = calibrated
         ? setInterval(() => observations.push(memory()), 50)
         : null;
       try {
@@ -326,11 +343,11 @@ async function main() {
         clearInterval(timer);
       }
       // The chooser helper returns only after it observes the dialog dismissed.
-      const afterConfirmation = lowMemory ? memory() : null;
+      const afterConfirmation = calibrated ? memory() : null;
       const start = Number(fs.readFileSync(stamp, "utf8"));
       assert(Number.isSafeInteger(start) && start > 0);
       const selection = { name, startMs: start };
-      if (lowMemory) {
+      if (calibrated) {
         const beforeConfirmation = observations.findLast((s) => s.atMs < start);
         assert(beforeConfirmation && afterConfirmation.atMs >= start);
         selection.pickerMemory = { beforeConfirmation, afterConfirmation };
@@ -427,7 +444,7 @@ async function main() {
           !s.busy &&
           s.alert === null &&
           s.error === null;
-        if (lowMemory && replacementVisible(state)) {
+        if (calibrated && replacementVisible(state)) {
           // Publishing the heading can precede the two page queries. Wait for
           // those panels before classifying the attempt as a completed open.
           if (!state.readyMs || !state.bucket || !state.pattern) {
@@ -478,7 +495,7 @@ async function main() {
         );
       }
       // Capture pre-click CPU samples while they are still in the CSV tail.
-      const scanActivity = lowMemory
+      const scanActivity = calibrated
         ? recentScanActivity(csv, startMs, clickedMs)
         : undefined;
       const result = await until(
@@ -532,7 +549,7 @@ async function main() {
         kind: "cancel",
         startMs,
         clickedMs,
-        delayMs: lowMemory ? clickedMs - startMs : targetDelayMs,
+        delayMs: calibrated ? clickedMs - startMs : targetDelayMs,
         targetDelayMs,
         calibrationMs,
         calibrationFraction,
@@ -588,16 +605,19 @@ async function main() {
     }
 
     await sentinel();
-    if (lowMemory) {
+    if (calibrated) {
       const openTimes = [await openTrial(1)];
-      for (let index = 2; index <= 3; index++) {
+      for (let index = 2; index <= (comparison ? 1 : 3); index++) {
         await sentinel();
         openTimes.push(await openTrial(index));
       }
       const calibrationMs = Math.min(...openTimes);
-      console.log("Fastest of three verified opens:", calibrationMs, "ms");
+      console.log("Calibrated open:", calibrationMs, "ms");
       await sentinel();
-      for (const fraction of [0.1, 0.5, 0.7]) {
+      const fractions = comparison
+        ? [Number(comparison) / 100]
+        : [0.1, 0.5, 0.7];
+      for (const fraction of fractions) {
         let delay = Math.round(calibrationMs * fraction);
         for (let attempt = 1; attempt <= 3; attempt++) {
           const missedOpenMs = await cancelTrial(
@@ -628,6 +648,20 @@ async function main() {
         if (i > 1) await sentinel();
         await openTrial(i);
       }
+    }
+    if (comparison) {
+      assert.equal(
+        report.backends.length,
+        2 + report.missedCancelAttempts.length,
+      );
+      const first = report.backends[0].backend;
+      assert(
+        report.backends.every(
+          (d) => d.backend === first && d.fallback === "None",
+        ),
+        "Expected one consistent backend without fallback",
+      );
+      console.log("Observed backend:", first);
     }
     report.status = "passed";
   } catch (e) {

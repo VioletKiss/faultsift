@@ -35,6 +35,22 @@ fn row(minute: usize, logger: &str, message: &str) -> String {
 }
 
 #[test]
+fn closed_log_uses_positioned_reads_through_evidence_navigation() {
+    let log = row(0, "L", "closed");
+    let file = Fixture::new(log.as_bytes());
+    let doc = file.document();
+    let diagnostics = doc.access_diagnostics();
+    assert_eq!(
+        diagnostics.backend(),
+        faultsift_file_access::BackendKind::Buffered
+    );
+    assert_eq!(diagnostics.mapping_fallback_reason(), None);
+    let evidence = doc.evidence(0, Sample::First, 0).unwrap();
+    assert_eq!(evidence.bytes, log.as_bytes());
+    assert_eq!(doc.access_diagnostics(), diagnostics);
+}
+
+#[test]
 fn pages_filter_exact_bucket_and_link_to_global_first_last_samples() {
     let mut log = String::new();
     for n in 0..21 {

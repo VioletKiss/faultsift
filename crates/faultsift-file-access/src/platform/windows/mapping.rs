@@ -27,20 +27,21 @@ use crate::identity::{CapturedMetadata, FileIdentity};
 
 const FILESYSTEM_NAME_CAPACITY: usize = 261;
 
-pub(crate) struct MappingCandidate {
-    pub(crate) identity: FileIdentity,
-    pub(crate) mapping: Arc<MappedFile>,
+pub(crate) enum StableAccess {
+    Buffered(FileIdentity),
+    Mapped(FileIdentity, Arc<MappedFile>),
 }
 
-/// Tries to replace an already-open buffered handle with a stable mapped one.
+/// Tries to replace the initial handle with a stable one, optionally mapped.
 ///
 /// Every failure is diagnostic-only. The caller retains the original buffered
 /// identity and can therefore complete the open without exposing mapping errors.
-pub(crate) fn try_create(
+pub(crate) fn try_stable_access(
     path: &Path,
     expected_identity: &FileIdentity,
     expected_metadata: CapturedMetadata,
-) -> Result<MappingCandidate, MappingFallbackReason> {
+    sequential_scan: bool,
+) -> Result<StableAccess, MappingFallbackReason> {
     let stability_file = open_stability_file(path)?;
     let metadata = stability_file
         .metadata()
@@ -60,13 +61,16 @@ pub(crate) fn try_create(
     }
 
     ensure_supported_location(&stability_file)?;
+    if sequential_scan {
+        // FileIdentity owns the restrictive handle. Keep that protection
+        // without faulting a scan's pages into a whole-file mapped view.
+        return Ok(StableAccess::Buffered(identity));
+    }
+
     let mapping = MappedFile::create(stability_file, length)
         .map_err(|_| MappingFallbackReason::MappingCreationFailed)?;
 
-    Ok(MappingCandidate {
-        identity,
-        mapping: Arc::new(mapping),
-    })
+    Ok(StableAccess::Mapped(identity, Arc::new(mapping)))
 }
 
 fn open_stability_file(path: &Path) -> Result<File, MappingFallbackReason> {

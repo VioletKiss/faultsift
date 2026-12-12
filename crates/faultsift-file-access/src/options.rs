@@ -8,10 +8,11 @@ use crate::{ByteLength, FileAccessError, FileAccessResult};
 /// non-zero bound with [`FileAccessOptions::new`].
 pub const DEFAULT_MAX_VIEW_BYTES: ByteLength = ByteLength::new(1024 * 1024);
 
-/// Resource limits applied when a file snapshot is opened.
+/// Resource limits and intended access pattern for a file snapshot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FileAccessOptions {
     max_view_bytes: ByteLength,
+    pub(crate) sequential_scan: bool,
 }
 
 impl FileAccessOptions {
@@ -23,7 +24,19 @@ impl FileAccessOptions {
             });
         }
 
-        Ok(Self { max_view_bytes })
+        Ok(Self {
+            max_view_bytes,
+            ..Self::default()
+        })
+    }
+
+    /// Use bounded positioned reads for scan-heavy workloads, including on
+    /// reopen. Random reads remain available on the same snapshot. Windows
+    /// still attempts to hold eligible files stable for the snapshot lifetime.
+    #[must_use]
+    pub const fn for_sequential_scan(mut self) -> Self {
+        self.sequential_scan = true;
+        self
     }
 
     /// Returns the maximum number of bytes one `RangeView` may own.
@@ -37,6 +50,7 @@ impl Default for FileAccessOptions {
     fn default() -> Self {
         Self {
             max_view_bytes: DEFAULT_MAX_VIEW_BYTES,
+            sequential_scan: false,
         }
     }
 }

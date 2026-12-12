@@ -195,6 +195,8 @@ Pattern processing is expected to recognize dynamic values such as UUIDs, IP add
 
 The Tauri adapter owns one ready snapshot/timeline session and runs replacement builds on a worker. React requests bounded bucket, pattern and evidence pages by session ID. Rows link to generation-bound pattern samples. The native picker, paging contract and original-byte navigation are specified in [ADR-0008](adr/0008-desktop-investigation-session.md).
 
+The desktop requests sequential-scan access for the entire snapshot, including pattern comparisons and evidence pages. On Windows, eligible closed files keep the restrictive read handle and use positioned buffered reads without creating a mapped view. Ineligible files retain the ordinary buffered fallback. This limits the desktop working set during scans and avoids unmapping a large view on cancellation. The default for other callers remains conditional mapping under ADR-0003.
+
 ## AI Boundary
 
 AI is downstream of deterministic analysis:
