@@ -1,6 +1,6 @@
 # FS-012: Bounded Exception Summary
 
-- Status: In progress — implemented and locally verified; independent review, push, and CI pending
+- Status: Completed (2026-12-12)
 - Owner: Codex
 - Related ADRs: ADR-0003, ADR-0004, ADR-0005
 - Roadmap stage: M3 — Java Parsing
@@ -60,18 +60,18 @@ FS-011 emits finalized Java events with exact source coordinates and an empty fi
 
 ## Acceptance Criteria
 
-- [ ] Strict primary headers with and without `Exception`/`Error` suffixes produce recognized fixed summaries with exact primary class and optional message ranges.
-- [ ] `Exception in thread` headers locate thread, class, and optional message syntax without owning their text.
-- [ ] The first frame for the primary throwable and deepest primary cause is retained correctly while all recognized frames contribute to the checked primary-block count according to the approved ownership rules.
-- [ ] Unindented primary causes update deepest primary cause metadata; indented causes and suppressed sections never replace it.
-- [ ] Common-frame omission lines increment marker count once per valid marker regardless of embedded N, and malformed numeric/suffix syntax produces partial evidence and a fixed flag without dynamic diagnostics.
-- [ ] Only the first primary exception block retains detailed coordinates; later independent blocks affect only their checked count and presence flag.
-- [ ] Isolated frames, causes, suppressed sections, or omission markers can produce `Partial` without fabricating a primary class or primary block.
-- [ ] Ordinary or blank lines close exception recognition without ending the Java event, and later lines obey the approved additional-block behavior.
-- [ ] Parsed and malformed events ignore header-line message bytes for exception recognition, while fallback events may recognize a primary block beginning on their first line.
-- [ ] Exception recognition remains fixed-memory for very large stacks and cause/suppressed sequences and stores no frame, cause, nesting, string, or dynamic-error collection.
-- [ ] Invalid UTF-8 and NUL in opaque exception evidence preserve exact ranges and do not fail the containing event.
-- [ ] No profile grammar, event-boundary, parser lifecycle, persistence, later analysis, UI, or AI behavior changes.
+- [x] Strict primary headers with and without `Exception`/`Error` suffixes produce recognized fixed summaries with exact primary class and optional message ranges.
+- [x] `Exception in thread` headers locate thread, class, and optional message syntax without owning their text.
+- [x] The first frame for the primary throwable and deepest primary cause is retained correctly while all recognized frames contribute to the checked primary-block count according to the approved ownership rules.
+- [x] Unindented primary causes update deepest primary cause metadata; indented causes and suppressed sections never replace it.
+- [x] Common-frame omission lines increment marker count once per valid marker regardless of embedded N, and malformed numeric/suffix syntax produces partial evidence and a fixed flag without dynamic diagnostics.
+- [x] Only the first primary exception block retains detailed coordinates; later independent blocks affect only their checked count and presence flag.
+- [x] Isolated frames, causes, suppressed sections, or omission markers can produce `Partial` without fabricating a primary class or primary block.
+- [x] Ordinary or blank lines close exception recognition without ending the Java event, and later lines obey the approved additional-block behavior.
+- [x] Parsed and malformed events ignore header-line message bytes for exception recognition, while fallback events may recognize a primary block beginning on their first line.
+- [x] Exception recognition remains fixed-memory for very large stacks and cause/suppressed sequences and stores no frame, cause, nesting, string, or dynamic-error collection.
+- [x] Invalid UTF-8 and NUL in opaque exception evidence preserve exact ranges and do not fail the containing event.
+- [x] No profile grammar, event-boundary, parser lifecycle, persistence, later analysis, UI, or AI behavior changes.
 
 ## Test Cases
 
@@ -119,7 +119,8 @@ Inspect the state machine and finalized event tests to confirm exception syntax 
 - Existing event-boundary, cancellation, source mutation, stale, EOF, and huge-event tests pass with the new summaries. Only assertions requiring previously empty summaries were updated.
 - Local verification passed: `cargo fmt --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings`; `cargo test -p faultsift-java-parser` (43 tests); `cargo test --workspace`; `cargo tree -p faultsift-java-parser --edges normal`; and `git diff --check`. The required unsafe search returned no matches. Cargo was invoked through its installed absolute executable path because this tool process omitted the Cargo directory from PATH.
 - Dependencies added/removed: none. All production code remains safe Rust, with fixed metadata and no collections. Allocator/RSS and throughput benchmarks remain FS-013.
-- Independent review, commit, push, and exact-commit Windows/Ubuntu CI are pending. Task acceptance checkboxes remain open until independent verification. No release or integration into `main` is authorized by this task.
+- Independent review initially found two blocking issues with ordinary prefix words and frame ownership. The reviewer verified the fixes and returned `PASS` with no remaining warnings.
+- Implementation commit `d7d0becba9f6fc11909b879a32a1f63cc96d80cd` passed all three jobs in [GitHub Actions](https://github.com/VioletKiss/faultsift/actions/runs/48910471915): [Windows Rust](https://github.com/VioletKiss/faultsift/actions/runs/48910471915/job/150424221428), [Ubuntu Rust](https://github.com/VioletKiss/faultsift/actions/runs/48910471915/job/150424221170), and [Frontend quality](https://github.com/VioletKiss/faultsift/actions/runs/48910471915/job/150424220807).
 
 ## Expected Files
 
