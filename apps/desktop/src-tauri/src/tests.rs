@@ -386,6 +386,7 @@ fn evidence_end_page_includes_complete_utf8_scalar_at_eof() {
     let f = Fixture::new(&file);
     let tail = f.document().evidence(0, Sample::First, 1).unwrap();
     assert_eq!(tail.sample_end_page, 1);
+    assert_eq!(tail.invalid_utf8, None);
     assert_eq!(tail.start, "8191");
     assert_eq!(
         &tail.bytes[tail.selected_start..tail.selected_end],
@@ -395,13 +396,48 @@ fn evidence_end_page_includes_complete_utf8_scalar_at_eof() {
 }
 
 #[test]
+fn evidence_accepts_encoded_replacement_characters_and_nuls() {
+    let log = row(0, "L", "valid \u{fffd}\0界");
+    let f = Fixture::new(log.as_bytes());
+    let page = f.document().evidence(0, Sample::First, 0).unwrap();
+    assert_eq!(page.bytes, log.as_bytes());
+    assert!(
+        tauri::ipc::InvokeError::from(page)
+            .0
+            .get("invalidUtf8")
+            .unwrap()
+            .is_null()
+    );
+}
+
+#[test]
+fn evidence_reports_invalid_utf8_in_context_before_and_after_the_sample() {
+    let mut file = b"\x80prefix\n".to_vec();
+    let selected = row(0, "L", "valid");
+    let following = row(1, "M", "next");
+    file.extend_from_slice(selected.as_bytes());
+    file.extend_from_slice(following.as_bytes());
+    file.extend_from_slice(b"\xf0\x9f\x99");
+    let f = Fixture::new(&file);
+    let d = f.document();
+    let before = d.evidence(0, Sample::First, -1).unwrap();
+    assert_eq!(before.selected_start, before.bytes.len());
+    assert_eq!(tauri::ipc::InvokeError::from(before).0["invalidUtf8"], 0);
+    let page = d.evidence(0, Sample::First, 0).unwrap();
+    assert_eq!(page.selected_end, selected.len());
+    let offset = selected.len() + following.len();
+    assert_eq!(page.invalid_utf8, Some(offset));
+    assert_eq!(&page.bytes[offset..], b"\xf0\x9f\x99");
+}
+
+#[test]
 fn evidence_pages_are_byte_exact_across_unicode_binary_and_long_events() {
     let prefix = b"unheaded\n";
     let mut file = prefix.to_vec();
     let mut event = row(0, "L", "failed").into_bytes();
     event.resize(8191, b'a');
     event.extend_from_slice("界".as_bytes());
-    event.extend_from_slice(b"\xff\0\r\n");
+    event.extend_from_slice(b"\xe2(\xa1\xff\0\r\n");
     event.resize(18000, b'q');
     event.push(b'\n');
     file.extend_from_slice(&event);
@@ -414,6 +450,7 @@ fn evidence_pages_are_byte_exact_across_unicode_binary_and_long_events() {
     let mut seen = Vec::new();
     for page in 0..3 {
         let part = d.evidence(0, Sample::First, page).unwrap();
+        assert_eq!(part.invalid_utf8, (page == 1).then_some("界".len()));
         assert_eq!(part.sample_end_page, 2);
         assert!(part.bytes.len() <= 8195);
         if page == 0 {

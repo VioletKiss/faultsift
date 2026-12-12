@@ -151,6 +151,7 @@ pub(crate) enum Sample {
 pub(crate) struct Evidence {
     pub start: String,
     pub bytes: Vec<u8>,
+    pub invalid_utf8: Option<usize>,
     pub selected_start: usize,
     pub selected_end: usize,
     class_spans: Vec<ClassSpan>,
@@ -447,6 +448,7 @@ impl Document {
         self.snapshot.read_at(ByteOffset::new(start), &mut bytes)?;
         Ok(Evidence {
             start: start.to_string(),
+            invalid_utf8: std::str::from_utf8(&bytes).err().map(|e| e.valid_up_to()),
             bytes,
             selected_start: (selected_start - start) as usize,
             selected_end: (selected_end - start) as usize,

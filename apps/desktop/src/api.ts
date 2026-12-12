@@ -78,6 +78,7 @@ export type Evidence = {
   bytes: number[];
   selectedStart: number;
   selectedEnd: number;
+  invalidUtf8: number | null;
   sampleEndPage: number;
   sampleMinute: ActivityMinute | null;
   classSpans: { kind: ClassKind; start: number; end: number }[];

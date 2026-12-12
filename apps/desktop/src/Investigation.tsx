@@ -1,4 +1,5 @@
 import {
+  Fragment,
   type ReactNode,
   type Ref,
   useCallback,
@@ -513,13 +514,27 @@ function bytesText(bytes: number[], hex: boolean) {
         Uint8Array.from(bytes),
       );
 }
+function pageSlice(data: Evidence, start: number, end: number, hex: boolean) {
+  const text = bytesText(data.bytes.slice(start, end), hex);
+  const index = data.invalidUtf8;
+  // Splitting a malformed sequence in text mode could change how it decodes.
+  if (!hex || index == null || index < start || index >= end) return text;
+  const at = (index - start) * 3;
+  return (
+    <Fragment key={start}>
+      {text.slice(0, at)}
+      <span data-invalid-byte="">{text.slice(at, at + 2)}</span>
+      {text.slice(at + 2)}
+    </Fragment>
+  );
+}
 function selectionContent(data: Evidence, hex: boolean) {
   const parts: ReactNode[] = [];
   let cursor = data.selectedStart;
   function append(end: number, kind?: ClassKind) {
     if (end <= cursor) return;
     if (hex && cursor > data.selectedStart) parts.push(" ");
-    const text = bytesText(data.bytes.slice(cursor, end), hex);
+    const text = pageSlice(data, cursor, end, hex);
     parts.push(
       kind ? (
         <span key={kind} data-class={kind}>
@@ -557,11 +572,11 @@ function Original({
       tabIndex={0}
       aria-label="日志原文"
     >
-      {bytesText(bytes.slice(0, a), hex)}
+      {pageSlice(data, 0, a, hex)}
       {hex && a > 0 && a < bytes.length ? " " : ""}
       <mark>{selectionContent(data, hex)}</mark>
       {hex && b > a && b < bytes.length ? " " : ""}
-      {bytesText(bytes.slice(b), hex)}
+      {pageSlice(data, b, bytes.length, hex)}
     </pre>
   );
 }
@@ -633,14 +648,18 @@ function Activity({
     </aside>
   );
 }
-type SourceTarget = ClassKind | "tail";
+type SourceTarget = ClassKind | "tail" | "invalid";
 function revealSource(
   source: HTMLPreElement | null,
   target: SourceTarget,
   focus: boolean,
 ) {
   const mark = source?.querySelector(
-    target === "tail" ? "mark" : `mark [data-class="${target}"]`,
+    target === "tail"
+      ? "mark"
+      : target === "invalid"
+        ? "[data-invalid-byte]"
+        : `mark [data-class="${target}"]`,
   );
   if (!source || !mark) return;
   const token = mark.getBoundingClientRect();
@@ -759,8 +778,17 @@ function SourcePanel({
       target,
       document.activeElement === heading.current,
     );
-  }, [data]);
-  function jump(target: SourceTarget, destination: number) {
+  }, [data, hex]);
+  function locateInvalid() {
+    if (hex) {
+      revealSource(source.current, "invalid", true);
+      return;
+    }
+    heading.current?.focus({ preventScroll: true });
+    pending.current = "invalid";
+    setHex(true);
+  }
+  function jump(target: ClassKind | "tail", destination: number) {
     // Only the first sample owns the representative's class coordinates.
     const nextSample = target === "tail" ? sample : "first";
     const samePage = sample === nextSample && page === destination;
@@ -859,6 +887,23 @@ function SourcePanel({
                 十六进制
               </button>
             </div>
+            {data.invalidUtf8 != null && (
+              <div
+                className="encoding-notice"
+                role="note"
+                aria-label="原文编码提示"
+              >
+                <span>
+                  本段首处无效 UTF-8 · 字节{" "}
+                  {(BigInt(data.start) + BigInt(data.invalidUtf8)).toString()} ·{" "}
+                  {data.invalidUtf8 >= data.selectedStart &&
+                  data.invalidUtf8 < data.selectedEnd
+                    ? "样本内"
+                    : "样本外"}
+                </span>
+                <button onClick={locateInvalid}>定位原始字节</button>
+              </div>
+            )}
             <Original data={data} hex={hex} source={source} />
           </>
         ) : (

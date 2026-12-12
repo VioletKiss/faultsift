@@ -679,6 +679,22 @@ kbd {
   background: #e9eef4;
   flex-wrap: wrap;
 }
+.encoding-notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 12px;
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+  color: #82233d;
+  background: #fff0f2;
+}
+.encoding-notice button {
+  margin-left: auto;
+  padding: 4px 8px;
+  color: inherit;
+}
 .source-text {
   background: #16283a;
   color: #dde7f4;
@@ -699,6 +715,12 @@ kbd {
 .source-text [data-class] {
   color: #172d47;
   background: #f8d694;
+}
+.source-text [data-invalid-byte] {
+  color: #400d1d;
+  background: #ffb3c5;
+  outline: 2px solid #ffb3c5;
+  white-space: nowrap;
 }
 .source-nav {
   justify-content: space-between;

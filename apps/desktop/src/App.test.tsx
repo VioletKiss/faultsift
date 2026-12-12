@@ -55,6 +55,7 @@ const activity = {
 const evidence = {
   start: "0",
   bytes: [65],
+  invalidUtf8: null,
   selectedStart: 0,
   selectedEnd: 1,
   sampleEndPage: 0,
@@ -99,6 +100,101 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe("desktop investigation", () => {
+  it("locates byte zero on the last sample without a read or a change to text decoding", async () => {
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page")
+        return args.sample === "last"
+          ? {
+              ...evidence,
+              start: "123",
+              bytes: [0xf0, 0x9f],
+              selectedEnd: 2,
+              invalidUtf8: 0,
+            }
+          : { ...evidence, bytes: [0xef, 0xbf, 0xbd], selectedEnd: 3 };
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    expect((await screen.findByLabelText("日志原文")).textContent).toBe("�");
+    expect(screen.queryByLabelText("原文编码提示")).toBeNull();
+    const last = screen.getByRole("button", { name: "末个样本" });
+    fireEvent.click(last);
+    const notice = await screen.findByLabelText("原文编码提示");
+    expect(notice).toHaveTextContent("本段首处无效 UTF-8 · 字节 123 · 样本内");
+    const source = screen.getByLabelText("日志原文");
+    expect(source.textContent).toBe("�");
+    const locate = within(notice).getByRole("button", { name: "定位原始字节" });
+    for (let i = 0; i < 2; i++) {
+      locate.focus();
+      fireEvent.click(locate);
+      expect(source).toHaveFocus();
+      expect(last).toHaveAttribute("aria-pressed", "true");
+      expect(source.textContent).toBe("f0 9f");
+      expect(
+        source.querySelector("mark [data-invalid-byte]")?.textContent,
+      ).toBe("f0");
+    }
+    fireEvent.click(
+      screen.getByRole("button", { name: "十六进制", pressed: true }),
+    );
+    expect(source.textContent).toBe("�");
+    expect(source.querySelector("[data-invalid-byte]")).toBeNull();
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
+    ).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "首个样本" }));
+    await screen.findByLabelText("日志原文");
+    expect(screen.queryByLabelText("原文编码提示")).toBeNull();
+  });
+
+  it("clears a context warning during loading, failure and successful retry", async () => {
+    const incoming = deferred<void>();
+    let attempts = 0;
+    bridge((cmd, args) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page") {
+        if (!args.page)
+          return { ...evidence, bytes: [65, 255], invalidUtf8: 1 };
+        if (++attempts === 1)
+          return incoming.promise.then(() => {
+            throw temporary;
+          });
+        return { ...evidence, selectedEnd: 0, start: "2" };
+      }
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    expect(await screen.findByLabelText("原文编码提示")).toHaveTextContent(
+      "字节 1 · 样本外",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "定位原始字节" }));
+    const source = screen.getByLabelText("日志原文");
+    expect(source.textContent).toBe("41 ff");
+    expect(source.querySelector("mark")?.textContent).toBe("41");
+    expect(source.querySelector("[data-invalid-byte]")?.textContent).toBe("ff");
+    fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+    expect(screen.queryByLabelText("原文编码提示")).toBeNull();
+    await act(async () => incoming.resolve());
+    const retry = await screen.findByRole("button", { name: "重试读取原文" });
+    expect(screen.queryByLabelText("原文编码提示")).toBeNull();
+    fireEvent.click(retry);
+    expect(await screen.findByLabelText("日志原文")).toHaveTextContent("41");
+    expect(screen.queryByLabelText("原文编码提示")).toBeNull();
+  });
+
   it("keeps the same source controls through a read, ignores repeats and stops at the file boundaries", async () => {
     const incoming = deferred<unknown>();
     const invoke = bridge((cmd, args) => {
@@ -240,6 +336,7 @@ describe("desktop investigation", () => {
         return {
           ...evidence,
           bytes: [0xe7, 0x95, 0x8c, 65, 66, 32, 67, 255, 67],
+          invalidUtf8: 7,
           selectedEnd: 8,
           classSpans: [
             { kind: "primary", start: 3, end: 5 },
@@ -268,6 +365,9 @@ describe("desktop investigation", () => {
     );
     expect(source).toHaveFocus();
     expect(source.textContent).toBe("e7 95 8c 41 42 20 43 ff 43");
+    expect(source.querySelector("mark [data-invalid-byte]")?.textContent).toBe(
+      "ff",
+    );
     expect(source.querySelector("mark")?.textContent).toBe(
       "e7 95 8c 41 42 20 43 ff",
     );
@@ -497,7 +597,7 @@ describe("desktop investigation", () => {
           sampleMinute: original,
           previous: true,
           ...(args.page === -1
-            ? { bytes: [255], selectedStart: 1, selectedEnd: 1 }
+            ? { bytes: [255], invalidUtf8: 0, selectedStart: 1, selectedEnd: 1 }
             : { start: "1" }),
         };
     });
@@ -515,6 +615,11 @@ describe("desktop investigation", () => {
     fireEvent.click(await screen.findByRole("button", { name: "十六进制" }));
     const source = screen.getByLabelText("日志原文");
     expect(source).toHaveTextContent("ff");
+    expect(source.querySelector("[data-invalid-byte]")?.textContent).toBe("ff");
+    expect(source.querySelector("mark")?.textContent).toBe("");
+    expect(screen.getByLabelText("原文编码提示")).toHaveTextContent(
+      "字节 0 · 样本外",
+    );
     expect(cue()).toHaveTextContent("样本分钟 1970-01-01 00:00 · UTC");
     expect(cue()).toHaveTextContent("不在当前分钟");
     fireEvent.click(screen.getByRole("button", { name: "定位样本分钟" }));
@@ -1554,6 +1659,7 @@ describe("desktop investigation", () => {
           return {
             start: "9007199254740993",
             bytes: [65, 0, 255],
+            invalidUtf8: 2,
             selectedStart: 0,
             selectedEnd: 1,
             sampleEndPage: 0,
@@ -1589,6 +1695,9 @@ describe("desktop investigation", () => {
       await screen.findByRole("button", { name: /orders.Service/ }),
     );
     expect(await screen.findByText(/9007199254740996/)).toBeVisible();
+    expect(screen.getByLabelText("原文编码提示")).toHaveTextContent(
+      "字节 9007199254740995 · 样本外",
+    );
     const summary = await screen.findByLabelText("模式活动");
     expect(summary).toHaveTextContent("此模式 · 全文件 · 日志本地时间");
     expect(summary).toHaveTextContent("活跃 2 分钟");
