@@ -1,0 +1,308 @@
+use faultsift_core::{
+    patterns::{AggregateOptions, PatternBudget, PatternError, PatternGroup},
+    timeline::{TimeAxis, Timeline, TimelineError, TimelineOptions, build_timeline},
+};
+use faultsift_file_access::{
+    ByteLength, ByteOffset, ByteRange, FileAccessOptions, FileSnapshot, SnapshotValidation,
+};
+use faultsift_java_parser::JavaLogProfile;
+use faultsift_line_access::ScanOptions;
+use serde::{Deserialize, Serialize};
+use std::{path::Path, sync::Arc};
+
+pub(crate) type Reply<T> = Result<T, String>;
+const TIME_ROWS: usize = 16;
+const GROUP_ROWS: usize = 20;
+const CHUNK: u64 = 8192;
+const WIDTH: i64 = 60;
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Profile {
+    SpringModern,
+    SpringClassic,
+    Logback,
+    Log4j2,
+}
+impl From<Profile> for JavaLogProfile {
+    fn from(p: Profile) -> Self {
+        match p {
+            Profile::SpringModern => Self::SpringBootModern,
+            Profile::SpringClassic => Self::SpringBootClassic,
+            Profile::Logback => Self::LogbackDateThreadLevelLogger,
+            Profile::Log4j2 => Self::Log4j2DateThreadLevelLogger,
+        }
+    }
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Summary {
+    pub id: String,
+    name: String,
+    bytes: String,
+    events: String,
+    groups: usize,
+    utc: bool,
+    missing: String,
+    invalid: String,
+}
+#[derive(Serialize)]
+pub(crate) struct Page<T> {
+    pub rows: Vec<T>,
+    pub total: usize,
+}
+#[derive(Serialize)]
+pub(crate) struct Bucket {
+    start: i64,
+    warn: String,
+    error: String,
+    patterns: String,
+}
+#[derive(Serialize)]
+pub(crate) struct Group {
+    pub index: usize,
+    logger: String,
+    pub message: String,
+    count: String,
+    global: String,
+}
+#[derive(Copy, Clone, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Sample {
+    First,
+    Last,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Evidence {
+    pub start: String,
+    pub bytes: Vec<u8>,
+    pub selected_start: usize,
+    pub selected_end: usize,
+    pub first_line: String,
+    pub last_line: String,
+    pub previous: bool,
+    pub next: bool,
+}
+pub(crate) struct Document {
+    snapshot: Arc<FileSnapshot>,
+    timeline: Timeline,
+    name: String,
+}
+fn fail(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+fn bounds(total: usize, page: usize, size: usize) -> Reply<std::ops::Range<usize>> {
+    let start = page.checked_mul(size).ok_or("页码超出范围")?;
+    if start > total || (start == total && page != 0) {
+        return Err("页码超出范围".into());
+    }
+    Ok(start..start.saturating_add(size).min(total))
+}
+impl Document {
+    pub fn open(path: &Path, profile: Profile, cancel: &dyn Fn() -> bool) -> Reply<Self> {
+        let snapshot =
+            Arc::new(FileSnapshot::open(path, FileAccessOptions::default()).map_err(fail)?);
+        let options = TimelineOptions {
+            patterns: AggregateOptions {
+                budget: PatternBudget {
+                    max_patterns: 16_384,
+                    max_table_bytes: 32 * 1024 * 1024,
+                },
+                scan: ScanOptions::new(ByteLength::new(64 * 1024)).map_err(fail)?,
+                read_window: 65536.try_into().expect("positive window"),
+            },
+            width_seconds: 60.try_into().expect("positive width"),
+            max_buckets: 100_000,
+            max_pattern_buckets: 500_000,
+        };
+        let timeline = build_timeline(snapshot.clone(), profile.into(), options, cancel).map_err(
+            |e| match e {
+                TimelineError::Capacity { .. }
+                | TimelineError::Patterns(PatternError::BudgetExceeded(_)) => {
+                    format!("已达到桌面分析容量上限，请选择较小的日志分片。{e}")
+                }
+                _ => fail(e),
+            },
+        )?;
+        Ok(Self {
+            snapshot,
+            timeline,
+            name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        })
+    }
+    pub fn fresh(&self) -> Reply<()> {
+        match self.snapshot.validate().map_err(fail)? {
+            SnapshotValidation::Unchanged => Ok(()),
+            SnapshotValidation::Stale(_) => Err("日志文件已变化，请重新打开。".into()),
+        }
+    }
+    pub fn summary(&self, id: String) -> Summary {
+        let set = self.timeline.patterns();
+        Summary {
+            id,
+            name: self.name.clone(),
+            bytes: self.snapshot.len().get().to_string(),
+            events: set.counts().events.to_string(),
+            groups: set.len(),
+            utc: self.timeline.axis() == TimeAxis::Utc,
+            missing: self.timeline.missing_time().events.to_string(),
+            invalid: self.timeline.invalid_time().events.to_string(),
+        }
+    }
+    pub fn buckets(&self, page: usize) -> Reply<Page<Bucket>> {
+        let all = self.timeline.buckets(i64::MIN..i64::MAX);
+        let range = bounds(all.len(), page, TIME_ROWS)?;
+        Ok(Page {
+            total: all.len(),
+            rows: all[range]
+                .iter()
+                .map(|b| Bucket {
+                    start: b.start_second,
+                    warn: b.counts.warn.to_string(),
+                    error: b.counts.error.to_string(),
+                    patterns: b.counts.pattern_events.to_string(),
+                })
+                .collect(),
+        })
+    }
+    fn group(&self, index: usize) -> Reply<&PatternGroup> {
+        self.timeline
+            .patterns()
+            .groups(index..index.checked_add(1).ok_or("模式编号超出范围")?)
+            .and_then(|mut g| g.next())
+            .ok_or_else(|| "模式编号超出范围".into())
+    }
+    fn preview(&self, range: Option<ByteRange>, limit: usize) -> Reply<String> {
+        let Some(r) = range else {
+            return Ok(String::new());
+        };
+        let truncated = r.length().get() > limit as u64;
+        let n = if truncated {
+            (self.boundary(r.offset().get() + limit as u64)? - r.offset().get()) as usize
+        } else {
+            r.length().get() as usize
+        };
+        let mut buf = vec![0; n];
+        self.snapshot.read_at(r.offset(), &mut buf).map_err(fail)?;
+        let mut text = String::from_utf8_lossy(&buf).into_owned();
+        if truncated {
+            text.push('…');
+        }
+        Ok(text)
+    }
+    pub fn groups(&self, bucket: Option<i64>, page: usize) -> Reply<Page<Group>> {
+        let activity = if let Some(t) = bucket {
+            let end = t.checked_add(WIDTH).ok_or("时间桶超出范围")?;
+            if t.rem_euclid(WIDTH) != 0 || self.timeline.buckets(t..end).is_empty() {
+                return Err("时间桶不存在".into());
+            }
+            Some(self.timeline.pattern_buckets(t..end))
+        } else {
+            None
+        };
+        let total = activity.map_or_else(|| self.timeline.patterns().len(), |a| a.len());
+        let mut rows = Vec::new();
+        for pos in bounds(total, page, GROUP_ROWS)? {
+            let index = activity.map_or(pos, |a| a[pos].group_index);
+            let group = self.group(index)?;
+            let (logger, message) = group.representative.preview_fields();
+            rows.push(Group {
+                index,
+                logger: self.preview(logger, 96)?,
+                message: self.preview(message, 192)?,
+                count: activity
+                    .map_or(group.count, |a| a[pos].occurrences)
+                    .to_string(),
+                global: group.count.to_string(),
+            });
+        }
+        Ok(Page { rows, total })
+    }
+    // Shift only a boundary lying strictly inside a valid UTF-8 scalar.
+    fn boundary(&self, at: u64) -> Reply<u64> {
+        let len = self.snapshot.len().get();
+        if at == 0 || at == len {
+            return Ok(at);
+        }
+        let start = at.saturating_sub(3);
+        let mut buf = [0u8; 7];
+        let n = self
+            .snapshot
+            .read_at(ByteOffset::new(start), &mut buf)
+            .map_err(fail)?;
+        let split = (at - start) as usize;
+        for i in 0..split {
+            let width = match buf[i] {
+                0xc2..=0xdf => 2,
+                0xe0..=0xef => 3,
+                0xf0..=0xf4 => 4,
+                _ => continue,
+            };
+            if i + width > split
+                && i + width <= n
+                && std::str::from_utf8(&buf[i..i + width]).is_ok()
+            {
+                return Ok(start + i as u64);
+            }
+        }
+        Ok(at)
+    }
+    pub fn evidence(&self, index: usize, which: Sample, page: i64) -> Reply<Evidence> {
+        let group = self.group(index)?;
+        let sample = match which {
+            Sample::First => &group.first,
+            Sample::Last => group.last(),
+        };
+        let len = self.snapshot.len().get();
+        let anchor = sample.bytes.offset().get();
+        let window = source_window(anchor, page, len)?;
+        let start = self.boundary(window.start)?;
+        let end = self.boundary(window.end)?;
+        let mut bytes = vec![0; (end - start) as usize];
+        self.snapshot
+            .read_at(ByteOffset::new(start), &mut bytes)
+            .map_err(fail)?;
+        Ok(Evidence {
+            start: start.to_string(),
+            bytes,
+            selected_start: (anchor.clamp(start, end) - start) as usize,
+            selected_end: (sample.bytes.end().get().clamp(start, end) - start) as usize,
+            first_line: (sample.lines.start().get() + 1).to_string(),
+            last_line: sample.lines.end().get().to_string(),
+            previous: start > 0,
+            next: end < len,
+        })
+    }
+}
+
+fn source_window(anchor: u64, page: i64, len: u64) -> Reply<std::ops::Range<u64>> {
+    let nominal = i128::from(anchor) + i128::from(page) * i128::from(CHUNK);
+    let upper = nominal + i128::from(CHUNK);
+    if upper <= 0 || nominal >= i128::from(len) {
+        return Err("已到原文边界".into());
+    }
+    Ok(nominal.max(0) as u64..upper.min(i128::from(len)) as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn evidence_windows_preserve_offsets_beyond_javascript_integer_precision() {
+        let anchor = (1_u64 << 53) + 1;
+        assert_eq!(
+            source_window(anchor, -1, u64::MAX).unwrap(),
+            anchor - CHUNK..anchor
+        );
+        assert_eq!(
+            source_window(anchor, 1, anchor + CHUNK + 3).unwrap(),
+            anchor + CHUNK..anchor + CHUNK + 3
+        );
+        assert!(source_window(anchor, i64::MIN, u64::MAX).is_err());
+    }
+}

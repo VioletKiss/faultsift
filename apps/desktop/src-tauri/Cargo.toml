@@ -16,6 +16,12 @@ tauri-build = { version = "2.4.1", features = [] }
 
 [dependencies]
 tauri = { version = "2.8.5", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+faultsift-core = { path = "../../../crates/faultsift-core" }
+faultsift-file-access = { path = "../../../crates/faultsift-file-access" }
+faultsift-java-parser = { path = "../../../crates/faultsift-java-parser" }
+faultsift-line-access = { path = "../../../crates/faultsift-line-access" }
 
 [lints]
 workspace = true
