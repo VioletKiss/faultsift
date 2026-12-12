@@ -469,6 +469,7 @@ kbd {
 .metric,
 .pattern b,
 .pager,
+.page-jump,
 .source-toolbar {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
@@ -568,14 +569,13 @@ kbd {
 .pager {
   flex-wrap: wrap;
 }
-.pager form {
+.page-jump {
   display: flex;
   align-items: center;
   gap: 5px;
   white-space: nowrap;
 }
-.pager input {
-  width: 6.5ch;
+.page-jump input {
   font: inherit;
   text-align: center;
   padding: 6px 2px;
@@ -583,10 +583,11 @@ kbd {
   border-radius: 4px;
   color: inherit;
 }
-.pager input[aria-invalid="true"] {
+.page-jump input[aria-invalid="true"] {
   border-color: #a7352b;
 }
-.pager [role="alert"] {
+.page-jump + [role="alert"] {
+  order: 1;
   flex-basis: 100%;
   text-align: right;
   color: #9b352d;

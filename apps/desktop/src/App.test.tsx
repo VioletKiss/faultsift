@@ -709,6 +709,125 @@ describe("desktop investigation", () => {
     expect(within(cue).queryByRole("button")).toBeNull();
   });
 
+  async function openScopedSample(
+    read: (args: Record<string, unknown>) => unknown,
+  ) {
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return { ...doc, bytes: "18446744073709551615" };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "pattern_neighbors") return neighbors;
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page") return read(args);
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /1970-01-01 00:01/ }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    await screen.findByLabelText("日志原文");
+    return invoke;
+  }
+
+  it("validates segment numbers locally and jumps to the largest possible last-sample segment", async () => {
+    const total = 2 ** 51;
+    const invoke = await openScopedSample(({ sample }) =>
+      sample === "first" ? evidence : { ...evidence, sampleEndPage: total - 1 },
+    );
+    expect(screen.queryByLabelText("样本段号")).toBeNull();
+    expect(screen.queryByLabelText("跳转样本段号")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "末个样本" }));
+    const field = await screen.findByLabelText("样本段号");
+    const jump = screen.getByLabelText("跳转样本段号");
+    const source = screen.getByLabelText("日志原文");
+    const calls = invoke.mock.calls.length;
+    const invalid = ["", "0", "01", "-2", "2.5", "1e2", String(total + 1)];
+    for (const value of invalid) {
+      fireEvent.change(field, { target: { value } });
+      fireEvent.click(jump);
+      expect(field).toHaveFocus();
+      expect(field).toHaveAccessibleDescription(
+        "请输入 1 到 2251799813685248 之间的整数段号",
+      );
+    }
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(field).toHaveValue("1");
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(jump);
+    fireEvent.change(field, { target: { value: String(total) } });
+    expect(invoke).toHaveBeenCalledTimes(calls);
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    fireEvent.click(jump);
+    expect(await screen.findByLabelText("日志原文")).toHaveFocus();
+    expect(screen.getByLabelText("样本段号")).toHaveValue(String(total));
+    expect(invoke).toHaveBeenCalledTimes(calls + 1);
+    expect(invoke).toHaveBeenLastCalledWith("source_page", {
+      id: doc.id,
+      index: group.index,
+      sample: "last",
+      page: total - 1,
+    });
+  });
+
+  it("retries only the requested segment, respects moved focus and discards superseded bytes", async () => {
+    const incoming = deferred<unknown>(),
+      retired = deferred<unknown>();
+    const long = { ...evidence, sampleEndPage: 12, sampleMinute: minute(60) };
+    let attempts = 0;
+    const invoke = await openScopedSample(({ sample, page }) => {
+      if (sample === "last") return evidence;
+      if (page === 5) {
+        if (++attempts === 1) throw temporary;
+        return { ...long, start: "40960", bytes: [255], invalidUtf8: 0 };
+      }
+      if (page === 7) return incoming.promise;
+      if (page === 9) return retired.promise;
+      return long;
+    });
+    fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+    function jump(value: string) {
+      const field = screen.getByLabelText("样本段号");
+      field.focus();
+      fireEvent.change(field, { target: { value } });
+      fireEvent.submit(field.closest("form")!);
+    }
+    jump("6");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "重试读取原文" }),
+    );
+    const source = await screen.findByLabelText("日志原文");
+    expect(source).toHaveFocus();
+    expect(source.querySelector("[data-invalid-byte]")).toHaveTextContent("ff");
+    expect(screen.getByLabelText("全文件样本时间")).toHaveTextContent(
+      "属于当前分钟",
+    );
+    jump("8");
+    expect(screen.queryByLabelText("原文编码提示")).toBeNull();
+    const last = screen.getByRole("button", { name: "末个样本" });
+    last.focus();
+    await act(async () => incoming.resolve({ ...long, bytes: [66] }));
+    expect(last).toHaveFocus();
+    expect(screen.getByLabelText("日志原文")).toHaveTextContent("42");
+    jump("10");
+    last.focus();
+    fireEvent.click(last);
+    await screen.findByLabelText("日志原文");
+    await act(async () =>
+      retired.resolve({ ...long, bytes: [255], invalidUtf8: 0 }),
+    );
+    expect(last).toHaveFocus();
+    expect(screen.getByLabelText("日志原文")).toHaveTextContent("41");
+    expect(screen.queryByLabelText("原文编码提示")).toBeNull();
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === "source_page")
+        .map(([, args]) => args.page),
+    ).toEqual([0, 5, 5, 7, 9, 0]);
+  });
+
   it("jumps straight to the last sample page, retries it and distinguishes following bytes", async () => {
     let fail = true;
     const invoke = bridge((cmd, args) => {
@@ -756,10 +875,12 @@ describe("desktop investigation", () => {
     expect(screen.getByLabelText("日志原文")).toBe(source);
     fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
     await screen.findByText("样本之后");
+    expect(screen.getByLabelText("样本段号")).toHaveValue("");
     fireEvent.click(screen.getByRole("button", { name: "回到样本" }));
     await screen.findByText("样本第 1 / 13 段");
     fireEvent.click(screen.getByRole("button", { name: /上一段/ }));
     await screen.findByText("样本之前");
+    expect(screen.getByLabelText("样本段号")).toHaveValue("");
     tail();
     await screen.findByText("样本第 13 / 13 段");
     expect(

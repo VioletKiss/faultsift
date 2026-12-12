@@ -63,6 +63,92 @@ function useRead<T>(read: () => Promise<T>, invalidate: Invalidate) {
     retry: () => setAttempt(attempt + 1),
   };
 }
+function PageJump({
+  page,
+  pages,
+  label,
+  change,
+  segment = false,
+}: {
+  page: number;
+  pages: number;
+  label: string;
+  change: (page: number) => void;
+  segment?: boolean;
+}) {
+  // A context page lies outside the sample and has no segment number.
+  const current = page >= 0 && page < pages ? String(page + 1) : "";
+  const unit = segment ? "段号" : "页码";
+  const [draft, setDraft] = useState(current);
+  const [invalid, setInvalid] = useState(false);
+  const errorId = useId();
+  const input = useRef<HTMLInputElement>(null);
+  function reset() {
+    setDraft(current);
+    setInvalid(false);
+  }
+  return (
+    <>
+      <form
+        className="page-jump"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const target = Number(draft);
+          if (!/^[1-9][0-9]*$/.test(draft) || target > pages) {
+            setInvalid(true);
+            input.current?.focus();
+            input.current?.select();
+            return;
+          }
+          reset();
+          if (target === page + 1) return;
+          // The pager unmounts during a read. Keep keyboard focus in this
+          // panel without taking it back when the response eventually arrives.
+          if (!segment) {
+            event.currentTarget
+              .closest("section")
+              ?.querySelector("h2")
+              ?.focus();
+          }
+          change(target - 1);
+        }}
+      >
+        {segment && label}
+        <input
+          ref={input}
+          style={{ width: Math.max(6.5, String(pages).length + 2) + "ch" }}
+          aria-label={label + unit}
+          aria-invalid={invalid}
+          aria-describedby={invalid ? errorId : undefined}
+          inputMode="numeric"
+          autoComplete="off"
+          maxLength={String(pages).length + 1}
+          value={draft}
+          onChange={(event) => {
+            setDraft(event.currentTarget.value);
+            setInvalid(false);
+          }}
+          onFocus={(event) => event.currentTarget.select()}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              reset();
+            }
+          }}
+        />
+        / {pages} {segment ? "段" : "页"}
+        <button type="submit" aria-label={"跳转" + label + unit}>
+          跳转
+        </button>
+      </form>
+      {invalid && (
+        <p id={errorId} role="alert">
+          请输入 1 到 {pages} 之间的整数{unit}
+        </p>
+      )}
+    </>
+  );
+}
 function Pager({
   page,
   total,
@@ -77,14 +163,6 @@ function Pager({
   label: string;
 }) {
   const pages = Math.ceil(total / size);
-  const [draft, setDraft] = useState(String(page + 1));
-  const [invalid, setInvalid] = useState(false);
-  const errorId = useId();
-  const input = useRef<HTMLInputElement>(null);
-  function reset() {
-    setDraft(String(page + 1));
-    setInvalid(false);
-  }
   return (
     <nav className="pager" aria-label={label + "分页"}>
       <span>
@@ -94,53 +172,7 @@ function Pager({
         / {total}
       </span>
       {pages > 1 && (
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            const target = Number(draft);
-            if (!/^[1-9][0-9]*$/.test(draft) || target > pages) {
-              setInvalid(true);
-              input.current?.focus();
-              input.current?.select();
-              return;
-            }
-            reset();
-            if (target === page + 1) return;
-            // The pager unmounts during a read. Keep keyboard focus in this
-            // panel without taking it back when the response eventually arrives.
-            event.currentTarget
-              .closest("section")
-              ?.querySelector("h2")
-              ?.focus();
-            change(target - 1);
-          }}
-        >
-          <input
-            ref={input}
-            aria-label={label + "页码"}
-            aria-invalid={invalid}
-            aria-describedby={invalid ? errorId : undefined}
-            inputMode="numeric"
-            autoComplete="off"
-            maxLength={String(pages).length + 1}
-            value={draft}
-            onChange={(event) => {
-              setDraft(event.currentTarget.value);
-              setInvalid(false);
-            }}
-            onFocus={(event) => event.currentTarget.select()}
-            onKeyDown={(event) => {
-              if (event.key === "Escape" && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                reset();
-              }
-            }}
-          />
-          / {pages} 页
-          <button type="submit" aria-label={"跳转" + label + "页码"}>
-            跳转
-          </button>
-        </form>
+        <PageJump page={page} pages={pages} label={label} change={change} />
       )}
       <button
         aria-label={label + "上一页"}
@@ -156,11 +188,6 @@ function Pager({
       >
         ›
       </button>
-      {invalid && (
-        <p id={errorId} role="alert">
-          请输入 1 到 {pages} 之间的整数页码
-        </p>
-      )}
     </nav>
   );
 }
@@ -648,26 +675,31 @@ function Activity({
     </aside>
   );
 }
-type SourceTarget = ClassKind | "tail" | "invalid";
+type SourceTarget = ClassKind | "tail" | "segment" | "invalid";
 function revealSource(
   source: HTMLPreElement | null,
   target: SourceTarget,
   focus: boolean,
 ) {
-  const mark = source?.querySelector(
-    target === "tail"
-      ? "mark"
-      : target === "invalid"
-        ? "[data-invalid-byte]"
-        : `mark [data-class="${target}"]`,
-  );
-  if (!source || !mark) return;
-  const token = mark.getBoundingClientRect();
-  const viewport = source.getBoundingClientRect();
-  source.scrollTop +=
-    target === "tail"
-      ? token.bottom - viewport.bottom + 8
-      : token.top - viewport.top - 32;
+  if (!source) return;
+  if (target === "segment") {
+    source.scrollTop = 0;
+  } else {
+    const mark = source.querySelector(
+      target === "tail"
+        ? "mark"
+        : target === "invalid"
+          ? "[data-invalid-byte]"
+          : `mark [data-class="${target}"]`,
+    );
+    if (!mark) return;
+    const token = mark.getBoundingClientRect();
+    const viewport = source.getBoundingClientRect();
+    source.scrollTop +=
+      target === "tail"
+        ? token.bottom - viewport.bottom + 8
+        : token.top - viewport.top - 32;
+  }
   if (focus) {
     source.focus({ preventScroll: true });
     source.scrollIntoView?.({ block: "nearest", inline: "nearest" });
@@ -788,9 +820,10 @@ function SourcePanel({
     pending.current = "invalid";
     setHex(true);
   }
-  function jump(target: ClassKind | "tail", destination: number) {
+  function jump(target: ClassKind | "tail" | "segment", destination: number) {
     // Only the first sample owns the representative's class coordinates.
-    const nextSample = target === "tail" ? sample : "first";
+    const nextSample =
+      target === "tail" || target === "segment" ? sample : "first";
     const samePage = sample === nextSample && page === destination;
     if (samePage && data) {
       revealSource(source.current, target, true);
@@ -920,6 +953,15 @@ function SourcePanel({
       </div>
       <nav className="source-nav" aria-label="原文分页" ref={navigation}>
         {pageButton("← 上一段", page - 1, !!data?.previous, "已到文件开头")}
+        {data && data.sampleEndPage > 0 && (
+          <PageJump
+            segment
+            label="样本"
+            page={page}
+            pages={data.sampleEndPage + 1}
+            change={(destination) => jump("segment", destination)}
+          />
+        )}
         <div>
           {pageButton("回到样本", 0, !!data && page !== 0, "已在样本开头")}
           {data && data.sampleEndPage > 0 && (
