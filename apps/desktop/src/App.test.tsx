@@ -1219,6 +1219,83 @@ describe("desktop investigation", () => {
     expect(screen.queryByLabelText("日志原文")).toBeNull();
   });
 
+  it("jumps to the reader only on explicit pattern actions and never waits for source bytes to move focus", async () => {
+    const pending = deferred<unknown>();
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return { ...doc, groups: 2 };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page")
+        return {
+          total: 2,
+          rows: [group, { ...group, index: 1, logger: "other.Service" }],
+        };
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "pattern_neighbors") return neighbors;
+      if (cmd === "source_page") {
+        if (args.index === 0) return pending.promise;
+        throw temporary;
+      }
+    });
+    render(<App />);
+    openFile();
+    const view = await screen.findByRole("button", { name: "查看所选原文" });
+    expect(view).toBeDisabled();
+    const [first, second] = resultRows("故障模式列表");
+    const shortcut = { key: "Enter", ctrlKey: true };
+    expect(first).toHaveAttribute("aria-keyshortcuts", "Control+Enter");
+    expect(fireEvent.keyDown(resultRows("时间线分钟")[0], shortcut)).toBe(true);
+    act(() => first.focus());
+    fireEvent.keyDown(first, { ...shortcut, isComposing: true });
+    expect(fireEvent.keyDown(first, { ...shortcut, repeat: true })).toBe(false);
+    expect(first).toHaveFocus();
+    expect(first).toHaveAttribute("aria-pressed", "false");
+    fireEvent.keyDown(first, shortcut);
+    const reader = () => screen.getByRole("heading", { name: "原文上下文" });
+    expect(reader()).toHaveFocus();
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+    expect(view).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "返回所选模式" }));
+    expect(first).toHaveFocus();
+    await act(async () => pending.resolve(evidence));
+    expect(first).toHaveFocus();
+    expect(screen.getByLabelText("日志原文")).toHaveTextContent("A");
+
+    act(() => second.focus());
+    fireEvent.click(second);
+    expect(second).toHaveFocus();
+    fireEvent.click(second);
+    fireEvent.doubleClick(second);
+    expect(reader()).toHaveFocus();
+    await screen.findByRole("button", { name: "重试读取原文" });
+    expect(reader()).toHaveFocus();
+    expect(second).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "返回所选模式" }));
+    expect(second).toHaveFocus();
+    fireEvent.click(resultRows("时间线分钟")[0]);
+    expect(
+      await screen.findByRole("button", { name: "查看所选原文" }),
+    ).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "返回所选模式" })).toBeNull();
+    // The scoped list needs space for the controls before the first click.
+    const slot = screen.getByText(/选择下方的故障模式/).parentElement;
+    expect(invoke.mock.calls.some(([cmd]) => cmd === "pattern_neighbors")).toBe(
+      false,
+    );
+    fireEvent.click(resultRows("故障模式列表")[0]);
+    await screen.findByLabelText("日志原文");
+    expect(slot).toContainElement(screen.getByLabelText("所选模式的活跃分钟"));
+    expect(screen.queryByText(/选择下方的故障模式/)).toBeNull();
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === "source_page")
+        .map(([, args]) => [args.index, args.sample, args.page]),
+    ).toEqual([
+      [0, "first", 0],
+      [1, "first", 0],
+      [0, "first", 0],
+    ]);
+  });
+
   it("locates the peak on both pages and retries just the scoped patterns, preserving the evidence page", async () => {
     let fail = true;
     const row = { ...group, index: 40, global: "4" };
@@ -1277,9 +1354,13 @@ describe("desktop investigation", () => {
     });
     fireEvent.click(peak);
     expect(screen.getByRole("heading", { name: "事件时间线" })).toHaveFocus();
-    fireEvent.click(
-      await screen.findByRole("button", { name: "重试读取故障模式" }),
-    );
+    const retry = await screen.findByRole("button", {
+      name: "重试读取故障模式",
+    });
+    const back = screen.getByRole("button", { name: "返回所选模式" });
+    fireEvent.click(back);
+    expect(screen.getByRole("heading", { name: "故障模式" })).toHaveFocus();
+    fireEvent.click(retry);
     const selected = await screen.findByRole("button", {
       name: /orders.Service/,
       pressed: true,
@@ -1293,6 +1374,12 @@ describe("desktop investigation", () => {
       screen.getByRole("button", { name: /^1970-01-01 00:00/, pressed: true }),
     ).toBeVisible();
     const calls = invoke.mock.calls.length;
+    source.scrollTop = 57;
+    fireEvent.click(screen.getByRole("button", { name: "查看所选原文" }));
+    expect(screen.getByRole("heading", { name: "原文上下文" })).toHaveFocus();
+    fireEvent.click(back);
+    expect(selected).toHaveFocus();
+    expect(source.scrollTop).toBe(57);
     fireEvent.click(peak);
     expect(invoke).toHaveBeenCalledTimes(calls);
     expect(screen.getByLabelText("日志原文")).toBe(source);

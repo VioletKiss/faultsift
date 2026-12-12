@@ -284,6 +284,9 @@ kbd {
   margin: auto;
   padding: 20px 24px 28px;
 }
+html:has(.patterns) {
+  scrollbar-gutter: stable;
+}
 .file-heading {
   display: flex;
   justify-content: space-between;
@@ -443,7 +446,11 @@ kbd {
   font: 0.8rem var(--mono);
   color: var(--muted);
 }
-.neighbors {
+.minute-hint {
+  display: none;
+}
+.neighbors,
+.minute-hint {
   padding: 8px 12px 10px;
   background: #f2f6fd;
   border-top: 1px solid #d9e3f1;
@@ -662,7 +669,8 @@ kbd {
 .pager button {
   min-width: 31px;
 }
-.timeline footer {
+.timeline footer,
+.patterns footer {
   padding: 6px 12px;
   font-size: 0.8rem;
   color: var(--muted);
@@ -671,6 +679,25 @@ kbd {
 }
 .timeline footer span {
   padding: 0 5px;
+}
+.patterns footer,
+.reader-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+}
+.patterns footer {
+  justify-content: space-between;
+}
+.patterns footer button,
+.reader-title button {
+  padding: 4px 8px;
+  font-size: 0.85rem;
+  color: #174587;
+}
+.reader-title h2 {
+  scroll-margin-top: 16px;
 }
 .no-source,
 .evidence {
@@ -853,6 +880,16 @@ kbd {
 @media (max-width: 690px) {
   .columns {
     grid-template-columns: 1fr;
+  }
+  /* Keep the pattern under the pointer between the two clicks. */
+  .minute-navigation {
+    display: grid;
+    min-height: 5.5rem;
+  }
+  .minute-hint {
+    display: block;
+    align-content: center;
+    line-height: 1.7;
   }
   .rows {
     max-height: 190px;

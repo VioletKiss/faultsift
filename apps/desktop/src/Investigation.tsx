@@ -400,7 +400,19 @@ function TimelinePanel({
           {peakButton("WARN", doc.warnPeak)}
         </div>
       )}
-      {navigation}
+      {selected !== null &&
+        (navigation ||
+          data?.rows.some((b) => b.start === selected && b.groups > 0)) && (
+          <div className="minute-navigation">
+            {navigation || (
+              <p className="minute-hint">
+                已选 {stamp(selected).slice(0, -3)}
+                <br />
+                选择下方的故障模式，即可跳转到它上一次或下一次出现的分钟。
+              </p>
+            )}
+          </div>
+        )}
       {data ? (
         <>
           <div className="bucket-grid column-labels">
@@ -475,9 +487,12 @@ function ExceptionHint({ exception }: { exception: Group["exception"] }) {
     </small>
   );
 }
-function focusPattern(row: HTMLButtonElement | null) {
-  row?.focus({ preventScroll: true });
-  row?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+function focusAndReveal(
+  element: HTMLElement | null,
+  block: ScrollLogicalPosition = "nearest",
+) {
+  element?.focus({ preventScroll: true });
+  element?.scrollIntoView?.({ block, inline: "nearest" });
 }
 function PatternPanel({
   doc,
@@ -488,6 +503,8 @@ function PatternPanel({
   setPage,
   group,
   choose,
+  selectedRow,
+  viewSource,
 }: {
   doc: Summary;
   invalidate: Invalidate;
@@ -497,6 +514,8 @@ function PatternPanel({
   setPage: (page: number) => void;
   group: Group | null;
   choose: (g: Group | null) => void;
+  selectedRow: RefObject<HTMLButtonElement | null>;
+  viewSource: (g: Group) => void;
 }) {
   const { bucket } = position;
   const res = useRead(
@@ -507,7 +526,6 @@ function PatternPanel({
     invalidate,
   );
   const data = res.data;
-  const selectedRow = useRef<HTMLButtonElement>(null);
   const frequent = data?.mostFrequent;
   const pending = useRef<{
     position: TimelinePosition;
@@ -516,7 +534,7 @@ function PatternPanel({
   } | null>(null);
   useLayoutEffect(() => {
     revealRow(selectedRow.current);
-  }, [position, data]);
+  }, [position, data, selectedRow]);
   useLayoutEffect(() => {
     const target = pending.current;
     if (!target) return;
@@ -538,13 +556,13 @@ function PatternPanel({
       group?.index === target.index &&
       document.activeElement === heading.current
     )
-      focusPattern(selectedRow.current);
-  }, [position, page, data, group, choose, heading]);
+      focusAndReveal(selectedRow.current);
+  }, [position, page, data, group, choose, heading, selectedRow]);
   function locateFrequent() {
     if (!frequent || !data) return;
     const { index, page: destination } = frequent;
     if (group?.index === index && page === destination) {
-      focusPattern(selectedRow.current);
+      focusAndReveal(selectedRow.current);
       return;
     }
     heading.current?.focus({ preventScroll: true });
@@ -600,8 +618,24 @@ function PatternPanel({
                 key={g.index}
                 ref={group?.index === g.index ? selectedRow : undefined}
                 aria-pressed={group?.index === g.index}
+                aria-keyshortcuts="Control+Enter"
                 className="pattern-grid pattern"
                 onClick={() => choose(g)}
+                onDoubleClick={() => viewSource(g)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key !== "Enter" ||
+                    !event.ctrlKey ||
+                    event.altKey ||
+                    event.metaKey ||
+                    event.shiftKey ||
+                    event.defaultPrevented ||
+                    event.nativeEvent.isComposing
+                  )
+                    return;
+                  event.preventDefault();
+                  if (!event.repeat) viewSource(g);
+                }}
               >
                 <span>
                   <strong>{g.logger}</strong>
@@ -625,6 +659,17 @@ function PatternPanel({
               choose(null);
             }}
           />
+          {data.rows.length > 0 && (
+            <footer>
+              <span>双击模式或按 Ctrl+Enter</span>
+              <button
+                disabled={!group}
+                onClick={() => group && viewSource(group)}
+              >
+                查看所选原文
+              </button>
+            </footer>
+          )}
         </>
       ) : (
         <LoadState
@@ -904,19 +949,22 @@ function SourcePanel({
   doc,
   group,
   bucket,
+  heading,
+  returnToPattern,
   invalidate,
   locate,
 }: {
   doc: Summary;
   group: Group;
   bucket: number | null;
+  heading: RefObject<HTMLHeadingElement | null>;
+  returnToPattern: () => void;
   invalidate: Invalidate;
   locate: Locate;
 }) {
   const [sample, setSample] = useState<Sample>("first"),
     [page, setPage] = useState(0),
     [hex, setHex] = useState(false);
-  const heading = useRef<HTMLHeadingElement>(null);
   const source = useRef<HTMLPreElement>(null);
   const reader = useRef<HTMLDivElement>(null);
   const navigation = useRef<HTMLElement>(null);
@@ -947,7 +995,7 @@ function SourcePanel({
       target,
       document.activeElement === heading.current,
     );
-  }, [data, hex]);
+  }, [data, hex, heading]);
   function locateInvalid() {
     if (hex) {
       revealSource(source.current, "invalid", true);
@@ -1001,9 +1049,12 @@ function SourcePanel({
     <section className="panel evidence">
       <header>
         <div>
-          <h2 ref={heading} tabIndex={-1}>
-            原文上下文
-          </h2>
+          <div className="reader-title">
+            <h2 ref={heading} tabIndex={-1}>
+              原文上下文
+            </h2>
+            <button onClick={returnToPattern}>返回所选模式</button>
+          </div>
           <p>{group.logger} · 全文件样本</p>
         </div>
         <div className="segmented" aria-label="全文件样本">
@@ -1127,12 +1178,29 @@ export function Investigation({
   const [invalid, setInvalid] = useState<DesktopFailure | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const patternHeading = useRef<HTMLHeadingElement>(null);
+  const selectedPattern = useRef<HTMLButtonElement>(null);
+  const readerHeading = useRef<HTMLHeadingElement>(null);
+  const requestedPattern = useRef<number | null>(null);
   const [position, setPosition] = useState<TimelinePosition>({
       page: 0,
       bucket: null,
     }),
     [patternPage, setPatternPage] = useState(0),
     [group, setGroup] = useState<Group | null>(null);
+  function viewSource(row: Group) {
+    if (group?.index === row.index) {
+      focusAndReveal(readerHeading.current, "start");
+      return;
+    }
+    requestedPattern.current = row.index;
+    setGroup(row);
+  }
+  useLayoutEffect(() => {
+    // Focus the newly mounted heading once, independently of the file read.
+    if (requestedPattern.current === group?.index)
+      focusAndReveal(readerHeading.current, "start");
+    requestedPattern.current = null;
+  }, [group]);
   const step: Locate = ({ start, timelinePage, patternPage }) => {
     setPosition({ bucket: start, page: timelinePage });
     setPatternPage(patternPage);
@@ -1209,6 +1277,8 @@ export function Investigation({
         />
         <PatternPanel
           heading={patternHeading}
+          selectedRow={selectedPattern}
+          viewSource={viewSource}
           doc={doc}
           invalidate={setInvalid}
           position={position}
@@ -1221,6 +1291,10 @@ export function Investigation({
       {group ? (
         <SourcePanel
           doc={doc}
+          heading={readerHeading}
+          returnToPattern={() =>
+            focusAndReveal(selectedPattern.current ?? patternHeading.current)
+          }
           group={group}
           bucket={position.bucket}
           key={group.index}
