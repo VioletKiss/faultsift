@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -68,6 +69,15 @@ function Pager({
   change: (n: number) => void;
   label: string;
 }) {
+  const pages = Math.ceil(total / size);
+  const [draft, setDraft] = useState(String(page + 1));
+  const [invalid, setInvalid] = useState(false);
+  const errorId = useId();
+  const input = useRef<HTMLInputElement>(null);
+  function reset() {
+    setDraft(String(page + 1));
+    setInvalid(false);
+  }
   return (
     <nav className="pager" aria-label={label + "分页"}>
       <span>
@@ -76,6 +86,55 @@ function Pager({
           : `${page * size + 1}–${Math.min(total, (page + 1) * size)}`}{" "}
         / {total}
       </span>
+      {pages > 1 && (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            const target = Number(draft);
+            if (!/^[1-9][0-9]*$/.test(draft) || target > pages) {
+              setInvalid(true);
+              input.current?.focus();
+              input.current?.select();
+              return;
+            }
+            reset();
+            if (target === page + 1) return;
+            // The pager unmounts during a read. Keep keyboard focus in this
+            // panel without taking it back when the response eventually arrives.
+            event.currentTarget
+              .closest("section")
+              ?.querySelector("h2")
+              ?.focus();
+            change(target - 1);
+          }}
+        >
+          <input
+            ref={input}
+            aria-label={label + "页码"}
+            aria-invalid={invalid}
+            aria-describedby={invalid ? errorId : undefined}
+            inputMode="numeric"
+            autoComplete="off"
+            maxLength={String(pages).length + 1}
+            value={draft}
+            onChange={(event) => {
+              setDraft(event.currentTarget.value);
+              setInvalid(false);
+            }}
+            onFocus={(event) => event.currentTarget.select()}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                reset();
+              }
+            }}
+          />
+          / {pages} 页
+          <button type="submit" aria-label={"跳转" + label + "页码"}>
+            跳转
+          </button>
+        </form>
+      )}
       <button
         aria-label={label + "上一页"}
         disabled={page === 0}
@@ -90,6 +149,11 @@ function Pager({
       >
         ›
       </button>
+      {invalid && (
+        <p id={errorId} role="alert">
+          请输入 1 到 {pages} 之间的整数页码
+        </p>
+      )}
     </nav>
   );
 }
@@ -206,7 +270,7 @@ function TimelinePanel({
     <section className="panel timeline">
       <header>
         <div>
-          <h2>事件时间线</h2>
+          <h2 tabIndex={-1}>事件时间线</h2>
           <p>每分钟 · {doc.utc ? "UTC" : "日志本地时间"}</p>
         </div>
         {selected !== null && (
@@ -247,6 +311,7 @@ function TimelinePanel({
             ))}
           </div>
           <Pager
+            key={selected ?? "all"}
             label="时间线"
             size={16}
             page={page}
@@ -293,7 +358,7 @@ function PatternPanel({
     <section className="panel patterns">
       <header>
         <div>
-          <h2>故障模式</h2>
+          <h2 tabIndex={-1}>故障模式</h2>
           <p>{bucket === null ? "整个文件" : stamp(bucket) + " 起的一分钟"}</p>
         </div>
       </header>

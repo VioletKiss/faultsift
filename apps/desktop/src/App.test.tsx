@@ -78,6 +78,119 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe("desktop investigation", () => {
+  it("validates one-based timeline jumps locally and restores the current page on Escape", async () => {
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page")
+        return {
+          total: 100000,
+          rows: [{ ...timeline.rows[0], start: Number(args.page) * 960 }],
+        };
+      if (cmd === "pattern_page") return patterns;
+    });
+    render(<App />);
+    openFile();
+    const field = await screen.findByRole("textbox", { name: "时间线页码" });
+    const jump = screen.getByRole("button", { name: "跳转时间线页码" });
+    expect(field).toHaveValue("1");
+    expect(screen.queryByRole("textbox", { name: "模式页码" })).toBeNull();
+    const requests = invoke.mock.calls.length;
+    for (const value of ["", "0", "02", "-1", "1.5", "1e2", "6251", "62500"]) {
+      fireEvent.change(field, { target: { value } });
+      fireEvent.click(jump);
+      expect(field).toHaveFocus();
+      expect(field).toHaveAccessibleDescription(
+        "请输入 1 到 6250 之间的整数页码",
+      );
+      expect(field).toHaveAttribute("aria-invalid", "true");
+    }
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(field).toHaveValue("1");
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.change(field, { target: { value: "6250" } });
+    expect(invoke).toHaveBeenCalledTimes(requests);
+    fireEvent.click(jump);
+    expect(screen.getByRole("heading", { name: "事件时间线" })).toHaveFocus();
+    expect(await screen.findByText("99985–100000 / 100000")).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "时间线页码" })).toHaveValue(
+      "6250",
+    );
+    expect(screen.getByRole("button", { name: "时间线下一页" })).toBeDisabled();
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === "timeline_page")
+        .map(([, args]) => args.page),
+    ).toEqual([0, 6249]);
+  });
+
+  it("retains the minute when jumping pattern pages and clears scope on a timeline jump", async () => {
+    let fail = true;
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log")
+        return { ...doc, warnPeak: { start: 60, count: "41", page: 0 } };
+      if (cmd === "timeline_page") return { ...timeline, total: 33 };
+      if (cmd === "pattern_page") {
+        if (args.page === 2 && fail) {
+          fail = false;
+          throw temporary;
+        }
+        return { ...patterns, total: 41 };
+      }
+      if (cmd === "source_page") return evidence;
+    });
+    render(<App />);
+    openFile();
+    const jump = (label: string, value: string) => {
+      const field = screen.getByRole("textbox", { name: label + "页码" });
+      fireEvent.change(field, { target: { value } });
+      fireEvent.submit(field.closest("form")!);
+    };
+    await screen.findByRole("textbox", { name: "时间线页码" });
+    jump("时间线", "9");
+    fireEvent.click(screen.getByRole("button", { name: /定位 WARN 峰值/ }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    await screen.findByLabelText("日志原文");
+    const reads = invoke.mock.calls.length;
+    jump("模式", "1");
+    jump("时间线", "1");
+    expect(screen.getByLabelText("日志原文")).toBeVisible();
+    expect(invoke).toHaveBeenCalledTimes(reads);
+    jump("模式", "3");
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "重试读取故障模式" }),
+    );
+    expect(await screen.findByText("41–41 / 41")).toBeVisible();
+    expect(invoke).toHaveBeenLastCalledWith("pattern_page", {
+      id: doc.id,
+      bucket: 60,
+      page: 2,
+    });
+    jump("模式", "4");
+    expect(screen.getByRole("alert")).toBeVisible();
+    jump("时间线", "3");
+    expect(await screen.findByText("33–33 / 33")).toBeVisible();
+    expect(screen.getByText("整个文件")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      await screen.findByRole("textbox", { name: "模式页码" }),
+    ).toHaveValue("1");
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === "pattern_page")
+        .map(([, args]) => [args.bucket, args.page]),
+    ).toEqual([
+      [null, 0],
+      [60, 0],
+      [60, 2],
+      [60, 2],
+      [null, 0],
+    ]);
+  });
+
   it("jumps directly to a peak page, reveals its row and keeps evidence on a repeated jump", async () => {
     const errorPeak = { start: 5700, page: 5, count: "9007199254740993" };
     const invoke = bridge((cmd, args) => {
