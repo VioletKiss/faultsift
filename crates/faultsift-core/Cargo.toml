@@ -11,7 +11,5 @@ workspace = true
 [dependencies]
 faultsift-file-access = { path = "../faultsift-file-access" }
 faultsift-java-parser = { path = "../faultsift-java-parser" }
-sha2 = "0.10.9"
-
-[dev-dependencies]
 faultsift-line-access = { path = "../faultsift-line-access" }
+sha2 = "0.10.9"

@@ -1,6 +1,6 @@
 # FS-022: bounded pattern aggregation
 
-- Status: Proposed
+- Status: Implemented
 - Owner: Codex
 - Roadmap stage: M4
 
@@ -31,6 +31,12 @@ Safe synchronous Rust in core with explicit resource bounds and snapshot coordin
 ## Acceptance Criteria
 
 Count conservation; update existing groups at capacity; typed errors on first unaffordable new group; publish only after EOF.
+
+The caller supplies a pattern limit, a table-byte limit, a scanner chunk and a pattern read-window size. Each group costs one fixed entry and one bucket head. The first insertion reserves both arrays once, up to the smaller capacity allowed by the two limits. The scanner and the two independent replay windows are separate, explicit scratch allocations. Canonical comparison uses two additional fixed 4 KiB blocks. No event text is retained in the table.
+
+Search the digest bucket and compare against each matching representative before checking capacity. A hit increments the count and replaces the last sample. An unaffordable miss returns `BudgetExceeded` with the limiting resource, used, limit, required, snapshot generation and half-open event byte and line ranges. If both limits bind, report the pattern limit. Exclusions require no entry, including when both limits are zero.
+
+All state belongs to one build. After the parser reaches EOF, check cancellation and explicitly validate the snapshot after the final caller callback, immediately before returning the ready set. Any failure drops the build. A retry starts a new scan.
 
 ## Test Cases
 

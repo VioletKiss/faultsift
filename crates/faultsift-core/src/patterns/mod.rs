@@ -1,7 +1,15 @@
 //! Versioned pattern analysis (ADR-0006).
+mod aggregate;
 mod fingerprint;
+#[cfg(test)]
+#[path = "../../tests/support/mod.rs"]
+mod fixture;
 mod grammar;
 mod normalize;
+pub use aggregate::{
+    AggregateCounts, AggregateOptions, BudgetFailure, BudgetResource, PatternBudget, PatternGroup,
+    PatternSample, PatternSet, aggregate,
+};
 use faultsift_file_access::{
     ByteLength, ByteOffset, ByteRange, FileAccessError, FileSnapshot, SnapshotGeneration,
     SnapshotState,
@@ -19,6 +27,8 @@ pub enum PatternError {
     Cancelled,
     Overflow,
     Allocation,
+    Parser(faultsift_java_parser::JavaParserError),
+    BudgetExceeded(BudgetFailure),
 }
 impl fmt::Display for PatternError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

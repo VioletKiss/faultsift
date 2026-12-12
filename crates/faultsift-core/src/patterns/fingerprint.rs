@@ -246,13 +246,9 @@ pub fn same_pattern(
 }
 
 #[cfg(test)]
-#[path = "../../tests/support/mod.rs"]
-mod fixture;
-
-#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::patterns::range;
+    use crate::patterns::{fixture, range};
 
     #[test]
     fn distant_literal_fields_require_one_windowed_pass_each() {
