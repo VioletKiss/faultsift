@@ -370,6 +370,45 @@ kbd {
   align-items: center;
   gap: 8px;
 }
+.minute-locator,
+.minute-options,
+.minute-locator [role="alert"] {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.minute-locator {
+  padding: 0 12px 12px;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.minute-locator input {
+  min-width: 0;
+  flex: 1 1 17ch;
+  padding: 6px;
+  color: #172d47;
+  font: 0.85rem var(--mono);
+  border: 1px solid #b7c3d2;
+  border-radius: 4px;
+}
+.minute-locator input[aria-invalid="true"] {
+  border-color: #a7352b;
+}
+.minute-locator button {
+  color: #174587;
+}
+.minute-locator [role="alert"] {
+  color: #9b352d;
+  flex-basis: 100%;
+}
+.minute-options,
+.minute-locator [role="status"] {
+  flex-basis: 100%;
+}
+.minute-options time {
+  font-family: var(--mono);
+}
 .peaks {
   display: flex;
   flex-wrap: wrap;

@@ -4,7 +4,8 @@ mod session;
 #[cfg(test)]
 mod tests;
 use document::{
-    Activity, Bucket, Document, Evidence, Neighbors, Page, PatternPage, Profile, Sample, Summary,
+    Activity, Bucket, Document, Evidence, MinuteLocation, Neighbors, Page, PatternPage, Profile,
+    Sample, Summary,
 };
 use error::{CommandError, Reply};
 use session::{Progress, Sessions};
@@ -83,6 +84,10 @@ async fn timeline_page(app: AppHandle, id: String, page: usize) -> Reply<Page<Bu
     query(app, id, move |doc| doc.buckets(page)).await
 }
 #[tauri::command]
+async fn locate_minute(app: AppHandle, id: String, start: i64) -> Reply<MinuteLocation> {
+    query(app, id, move |doc| doc.locate_minute(start)).await
+}
+#[tauri::command]
 async fn pattern_page(
     app: AppHandle,
     id: String,
@@ -127,6 +132,7 @@ pub fn run() {
             cancel_open,
             close_log,
             timeline_page,
+            locate_minute,
             pattern_page,
             pattern_activity,
             pattern_neighbors,

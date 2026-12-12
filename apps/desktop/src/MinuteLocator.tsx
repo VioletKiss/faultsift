@@ -1,0 +1,157 @@
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  call,
+  desktopFailure,
+  type DesktopFailure,
+  type MinuteLookup,
+  type MinutePosition,
+} from "./api";
+import { parseMinute, stamp } from "./minute";
+
+type Feedback =
+  | { kind: "invalid" | "loading" }
+  | { kind: "gap"; options: MinuteLookup }
+  | { kind: "failed"; error: DesktopFailure };
+
+export function MinuteLocator({
+  id,
+  utc,
+  selected,
+  locate,
+  invalidate,
+}: {
+  id: string;
+  utc: boolean;
+  selected: number | null;
+  locate: (target: MinutePosition) => void;
+  invalidate: (error: DesktopFailure) => void;
+}) {
+  const axis = utc ? "UTC" : "日志本地时间";
+  const initial = selected === null ? "" : stamp(selected).slice(0, -3);
+  const [draft, setDraft] = useState(initial);
+  const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const pending = useRef<object | null>(null);
+  const errorId = useId();
+  // The parent remounts this form whenever the timeline scope changes.
+  useLayoutEffect(
+    () => () => {
+      pending.current = null;
+    },
+    [],
+  );
+
+  function reset(value: string) {
+    pending.current = null;
+    setFeedback(null);
+    setDraft(value);
+  }
+
+  function navigate(target: MinutePosition) {
+    reset(stamp(target.start).slice(0, -3));
+    locate(target);
+  }
+
+  async function submit() {
+    if (pending.current) return;
+    input.current?.focus({ preventScroll: true });
+    const start = parseMinute(draft);
+    if (start === null) {
+      setFeedback({ kind: "invalid" });
+      input.current?.select();
+      return;
+    }
+    const ticket = {};
+    pending.current = ticket;
+    setFeedback({ kind: "loading" });
+    try {
+      const result = await call("locate_minute", { id, start });
+      if (pending.current !== ticket) return;
+      pending.current = null;
+      if (result.exact) navigate(result.exact);
+      else setFeedback({ kind: "gap", options: result });
+    } catch (reason) {
+      if (pending.current !== ticket) return;
+      pending.current = null;
+      const error = desktopFailure(reason);
+      if (error.kind === "fileChanged" || error.kind === "sessionExpired")
+        invalidate(error);
+      else setFeedback({ kind: "failed", error });
+    }
+  }
+
+  function option(label: string, target: MinutePosition | null) {
+    if (!target) return null;
+    return (
+      <button type="button" onClick={() => navigate(target)}>
+        {label} <time>{stamp(target.start).slice(0, -3)}</time>
+      </button>
+    );
+  }
+
+  return (
+    <form
+      className="minute-locator"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
+      }}
+      onBlur={(event) => {
+        if (
+          pending.current &&
+          !event.currentTarget.contains(event.relatedTarget)
+        )
+          reset(draft);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+          event.preventDefault();
+          reset(initial);
+          input.current?.focus();
+          input.current?.select();
+        }
+      }}
+    >
+      <span>{axis}</span>
+      <input
+        ref={input}
+        aria-label={`定位分钟（${axis}）`}
+        aria-invalid={feedback?.kind === "invalid"}
+        aria-describedby={feedback?.kind === "invalid" ? errorId : undefined}
+        placeholder="YYYY-MM-DD HH:mm"
+        autoComplete="off"
+        spellCheck={false}
+        maxLength={24}
+        value={draft}
+        onFocus={(event) => event.currentTarget.select()}
+        onChange={(event) => reset(event.currentTarget.value)}
+      />
+      <button type="submit" aria-disabled={feedback?.kind === "loading"}>
+        定位
+      </button>
+      {feedback?.kind === "invalid" && (
+        <p role="alert" id={errorId}>
+          请输入有效的分钟，格式为 YYYY-MM-DD HH:mm
+        </p>
+      )}
+      {feedback?.kind === "loading" && <p role="status">正在定位分钟…</p>}
+      {feedback?.kind === "failed" && (
+        <div role="alert">
+          {feedback.error.message}
+          {feedback.error.kind === "retryable" && (
+            <button type="button" onClick={() => void submit()}>
+              重试定位分钟
+            </button>
+          )}
+        </div>
+      )}
+      {feedback?.kind === "gap" && (
+        <div className="minute-options">
+          <p role="status">该分钟没有时间线记录</p>
+          {option("前一个", feedback.options.previous)}
+          {option("后一个", feedback.options.next)}
+        </div>
+      )}
+    </form>
+  );
+}

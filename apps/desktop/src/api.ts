@@ -25,6 +25,12 @@ export function desktopFailure(reason: unknown): DesktopFailure {
   return { kind: "retryable", message: "未能与桌面应用通信，请重试。" };
 }
 export type Peak = { start: number; page: number; count: string };
+export type MinutePosition = { start: number; page: number };
+export type MinuteLookup = {
+  exact: MinutePosition | null;
+  previous: MinutePosition | null;
+  next: MinutePosition | null;
+};
 export type Summary = {
   id: string;
   name: string;
@@ -104,6 +110,7 @@ type Commands = {
   cancel_open: [{ request: string }, void];
   close_log: [{ id: string }, void];
   timeline_page: [{ id: string; page: number }, Page<Bucket>];
+  locate_minute: [{ id: string; start: number }, MinuteLookup];
   pattern_page: [
     { id: string; bucket: number | null; page: number },
     Page<Group> & { mostFrequent: FrequentPattern | null },

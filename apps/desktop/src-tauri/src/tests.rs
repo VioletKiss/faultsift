@@ -364,6 +364,38 @@ fn activity_targets_resolve_sparse_pages_and_minute_local_group_positions() {
 }
 
 #[test]
+fn minute_lookup_returns_only_exact_or_adjacent_occupied_rows_across_pages() {
+    let mut log = String::new();
+    for minute in (0..=30).rev().step_by(2) {
+        log.push_str(&row(minute, "L", "failed"));
+    }
+    log.push_str(&row(59, "L", "failed").replace("1970-01-01 00", "1969-12-31 23"));
+    let f = Fixture::new(log.as_bytes());
+    let d = f.document();
+    let locate = |start| tauri::ipc::InvokeError::from(d.locate_minute(start).unwrap()).0;
+    for (start, page) in [(-60, 0), (0, 0), (28 * 60, 0), (30 * 60, 1)] {
+        let hit = locate(start);
+        assert_eq!(hit["exact"]["start"], start);
+        assert_eq!(hit["exact"]["page"], page);
+        assert!(hit.get("previous").unwrap().is_null());
+        assert!(hit.get("next").unwrap().is_null());
+    }
+    let gap = locate(29 * 60);
+    assert!(gap.get("exact").unwrap().is_null());
+    assert_eq!(gap["previous"], locate(28 * 60)["exact"]);
+    assert_eq!(gap["next"], locate(30 * 60)["exact"]);
+    let before = locate(i64::MIN / 60 * 60);
+    assert!(before.get("previous").unwrap().is_null());
+    assert_eq!(before["next"], locate(-60)["exact"]);
+    let after = locate(i64::MAX / 60 * 60);
+    assert_eq!(after["previous"], locate(30 * 60)["exact"]);
+    assert!(after.get("next").unwrap().is_null());
+    for start in [-1, 1, 61] {
+        check_error(d.locate_minute(start).err().unwrap(), "other", "整分钟");
+    }
+}
+
+#[test]
 fn peak_summary_uses_sparse_pages_for_both_severities() {
     let mut log = String::new();
     for minute in (0..34).step_by(2) {
@@ -397,6 +429,8 @@ fn evidence_uses_the_selected_offset_timestamp_and_keeps_invalid_time_unavailabl
     .concat();
     let f = Fixture::new(log.as_bytes());
     let d = Document::open(&f.0, Profile::SpringModern, &OpenJob::default()).unwrap();
+    let location = tauri::ipc::InvokeError::from(d.locate_minute(-60).unwrap()).0;
+    assert_eq!(location["exact"]["start"], -60);
     let evidence = |sample| tauri::ipc::InvokeError::from(d.evidence(0, sample, 0).unwrap()).0;
     assert_eq!(evidence(Sample::First)["sampleMinute"]["start"], -60);
     assert!(
@@ -753,4 +787,8 @@ fn empty_file_has_empty_first_pages() {
     let d = f.document();
     assert!(d.buckets(0).unwrap().rows.is_empty());
     assert!(d.groups(None, 0).unwrap().rows.is_empty());
+    let location = tauri::ipc::InvokeError::from(d.locate_minute(0).unwrap()).0;
+    for key in ["exact", "previous", "next"] {
+        assert!(location.get(key).unwrap().is_null());
+    }
 }

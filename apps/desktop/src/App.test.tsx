@@ -1439,6 +1439,181 @@ describe("desktop investigation", () => {
     expect(screen.queryByLabelText("模式活动")).toBeNull();
   });
 
+  const earlier = { start: -60, page: 0 };
+  const later = { start: 60, page: 1 };
+  const distant = { start: 1800, page: 2 };
+  const hit = (exact: typeof earlier) => ({
+    exact,
+    previous: null,
+    next: null,
+  });
+  async function openLocator(lookup: (start: number) => unknown, utc = false) {
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return { ...doc, utc };
+      if (cmd === "timeline_page") {
+        const { start } = [earlier, later, distant][Number(args.page)];
+        return { total: 33, rows: [{ ...timeline.rows[0], start }] };
+      }
+      if (cmd === "locate_minute") return lookup(Number(args.start));
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "pattern_neighbors") return neighbors;
+      if (cmd === "source_page") return evidence;
+    });
+    render(<App />);
+    openFile();
+    await screen.findByRole("button", { name: /^1969-12-31 23:59/ });
+    const field = () =>
+      screen.getByLabelText(
+        utc ? "定位分钟（UTC）" : "定位分钟（日志本地时间）",
+      );
+    function submit(value: string) {
+      field().focus();
+      fireEvent.change(field(), { target: { value } });
+      fireEvent.submit(field().closest("form")!);
+    }
+    const requests = (command: string) =>
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === command)
+        .map(([, args]) => args);
+    return { field, submit, requests };
+  }
+
+  it("keeps UTC evidence through repeated, invalid and missing minute lookups until an explicit choice", async () => {
+    const { field, submit, requests } = await openLocator(
+      (start) =>
+        start === -60
+          ? hit(earlier)
+          : { exact: null, previous: earlier, next: later },
+      true,
+    );
+    const heading = screen.getByRole("heading", { name: "事件时间线" });
+    submit("1969-12-31T23:59");
+    await screen.findByRole("button", {
+      name: /^1969-12-31 23:59/,
+      pressed: true,
+    });
+    expect(heading).toHaveFocus();
+    expect(requests("locate_minute")).toEqual([{ id: doc.id, start: -60 }]);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    const source = await screen.findByLabelText("日志原文");
+    submit("2025-02-29 00:00");
+    expect(screen.getByRole("alert")).toBeVisible();
+    expect(requests("locate_minute")).toHaveLength(1);
+    fireEvent.keyDown(field(), { key: "Escape" });
+    expect(field()).toHaveValue("1969-12-31 23:59");
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "定位" }));
+    await waitFor(() => expect(heading).toHaveFocus());
+    submit("1970-01-01 00:00");
+    expect(await screen.findByText("该分钟没有时间线记录")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "前一个 1969-12-31 23:59" }),
+    ).toBeVisible();
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    expect(requests("timeline_page")).toHaveLength(1);
+    expect(requests("pattern_page")).toHaveLength(2);
+    expect(requests("source_page")).toHaveLength(1);
+    fireEvent.click(
+      screen.getByRole("button", { name: "后一个 1970-01-01 00:01" }),
+    );
+    await screen.findByRole("button", {
+      name: /^1970-01-01 00:01/,
+      pressed: true,
+    });
+    expect(heading).toHaveFocus();
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+    expect(requests("pattern_page")[2]).toEqual({
+      id: doc.id,
+      bucket: 60,
+      page: 0,
+    });
+  });
+
+  it("offers only the available neighbor beyond the last occupied minute", async () => {
+    const { submit, requests } = await openLocator(() => ({
+      exact: null,
+      previous: distant,
+      next: null,
+    }));
+    submit("1970-01-01 00:31");
+    const previous = await screen.findByRole("button", {
+      name: "前一个 1970-01-01 00:30",
+    });
+    expect(screen.queryByRole("button", { name: /^后一个/ })).toBeNull();
+    expect(requests("timeline_page")).toHaveLength(1);
+    fireEvent.click(previous);
+    await screen.findByRole("button", {
+      name: /^1970-01-01 00:30/,
+      pressed: true,
+    });
+    expect(screen.getByRole("heading", { name: "事件时间线" })).toHaveFocus();
+  });
+
+  it("retries the local civil minute verbatim and goes directly to its page", async () => {
+    let attempts = 0;
+    const { submit, requests } = await openLocator(() => {
+      if (++attempts === 1) throw temporary;
+      return hit(distant);
+    });
+    submit("1970-01-01 00:30");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "重试定位分钟" }),
+    );
+    await screen.findByRole("button", {
+      name: /^1970-01-01 00:30/,
+      pressed: true,
+    });
+    expect(requests("locate_minute").map((a) => a.start)).toEqual([1800, 1800]);
+    expect(requests("timeline_page").map((a) => a.page)).toEqual([0, 2]);
+  });
+
+  it("guards duplicate minute submissions and discards lookups after edits, dismissal and scope changes", async () => {
+    const edit = deferred<unknown>(),
+      dismiss = deferred<unknown>(),
+      change = deferred<unknown>();
+    const pending = [edit, dismiss, change];
+    const { field, submit, requests } = await openLocator(
+      () => pending.shift()?.promise,
+    );
+    submit("1970-01-01 00:30");
+    fireEvent.submit(field().closest("form")!);
+    expect(requests("locate_minute")).toHaveLength(1);
+    fireEvent.change(field(), { target: { value: "1970-01-01 00:01" } });
+    await act(async () => edit.resolve(hit(distant)));
+    expect(field()).toHaveValue("1970-01-01 00:01");
+    submit("1970-01-01 00:01");
+    fireEvent.keyDown(field(), { key: "Escape" });
+    await act(async () => dismiss.resolve(hit(later)));
+    submit("1970-01-01 00:30");
+    const row = screen.getByRole("button", { name: /^1969-12-31 23:59/ });
+    fireEvent.click(row);
+    row.focus();
+    await act(async () => change.resolve(hit(distant)));
+    expect(requests("locate_minute")).toHaveLength(3);
+    expect(requests("timeline_page")).toHaveLength(1);
+    expect(row).toHaveAttribute("aria-pressed", "true");
+    expect(row).toHaveFocus();
+  });
+
+  it("does not steal focus for a late minute result and retires an expired session", async () => {
+    const incoming = deferred<unknown>();
+    const { submit } = await openLocator((start) => {
+      if (start === 60) throw expired;
+      return incoming.promise;
+    });
+    submit("1970-01-01 00:30");
+    const close = screen.getByRole("button", { name: "关闭文件" });
+    act(() => close.focus());
+    await act(async () => incoming.resolve(hit(distant)));
+    expect(close).toHaveFocus();
+    submit("1970-01-01 00:01");
+    expect(await screen.findByRole("alert")).toHaveTextContent(expired.message);
+    expect(screen.queryByLabelText("定位分钟（日志本地时间）")).toBeNull();
+  });
+
   it("validates one-based timeline jumps locally and restores the current page on Escape", async () => {
     const invoke = bridge((cmd, args) => {
       if (cmd === "open_log") return doc;

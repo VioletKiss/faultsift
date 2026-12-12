@@ -81,6 +81,17 @@ pub(crate) struct Bucket {
     groups: usize,
 }
 #[derive(Serialize)]
+pub(crate) struct MinuteLocation {
+    exact: Option<TimelineMinute>,
+    previous: Option<TimelineMinute>,
+    next: Option<TimelineMinute>,
+}
+#[derive(Serialize)]
+struct TimelineMinute {
+    start: i64,
+    page: usize,
+}
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PatternPage {
     pub rows: Vec<Group>,
@@ -283,6 +294,32 @@ impl Document {
                 .collect(),
         })
     }
+    pub fn locate_minute(&self, start: i64) -> Reply<MinuteLocation> {
+        if start.rem_euclid(WIDTH) != 0 {
+            return Err("请输入整分钟时间".into());
+        }
+        let rows = self.timeline.buckets(i64::MIN..i64::MAX);
+        let at = |index: usize| {
+            rows.get(index).map(|row| TimelineMinute {
+                start: row.start_second,
+                page: index / TIME_ROWS,
+            })
+        };
+        Ok(
+            match rows.binary_search_by_key(&start, |row| row.start_second) {
+                Ok(index) => MinuteLocation {
+                    exact: at(index),
+                    previous: None,
+                    next: None,
+                },
+                Err(index) => MinuteLocation {
+                    exact: None,
+                    previous: index.checked_sub(1).and_then(at),
+                    next: at(index),
+                },
+            },
+        )
+    }
     fn group(&self, index: usize) -> Reply<&PatternGroup> {
         self.timeline
             .patterns()
@@ -372,11 +409,7 @@ impl Document {
     }
     fn minute_target(&self, start: i64, index: usize) -> Reply<MinuteTarget> {
         let end = start.checked_add(WIDTH).ok_or("时间桶超出范围")?;
-        let bucket = self
-            .timeline
-            .buckets(i64::MIN..i64::MAX)
-            .binary_search_by_key(&start, |b| b.start_second)
-            .map_err(|_| "时间桶不存在")?;
+        let bucket = self.locate_minute(start)?.exact.ok_or("时间桶不存在")?;
         // The global group index is a key, not its position in this minute.
         let position = self
             .timeline
@@ -385,7 +418,7 @@ impl Document {
             .map_err(|_| "该时间桶中没有此模式")?;
         Ok(MinuteTarget {
             start,
-            timeline_page: bucket / TIME_ROWS,
+            timeline_page: bucket.page,
             pattern_page: position / GROUP_ROWS,
         })
     }

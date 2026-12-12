@@ -23,6 +23,8 @@ import {
   type Sample,
   type Summary,
 } from "./api";
+import { MinuteLocator } from "./MinuteLocator";
+import { stamp } from "./minute";
 
 type Invalidate = (failure: DesktopFailure) => void;
 type Locate = (minute: ActivityMinute) => void;
@@ -192,8 +194,6 @@ function Pager({
     </nav>
   );
 }
-const stamp = (seconds: number) =>
-  new Date(seconds * 1000).toISOString().split(".")[0].replace("T", " ");
 const number = (v: string) => BigInt(v).toLocaleString("zh-CN");
 function LoadState({
   label,
@@ -310,7 +310,7 @@ function TimelinePanel({
   doc: Summary;
   invalidate: Invalidate;
   position: TimelinePosition;
-  heading: Ref<HTMLHeadingElement>;
+  heading: RefObject<HTMLHeadingElement | null>;
   navigation: ReactNode;
   select: (b: number | null, page?: number) => void;
 }) {
@@ -379,6 +379,20 @@ function TimelinePanel({
           </button>
         )}
       </header>
+      {data && data.total > 0 && (
+        <MinuteLocator
+          key={`${page}/${selected}`}
+          id={doc.id}
+          utc={doc.utc}
+          selected={selected}
+          invalidate={invalidate}
+          locate={(target) => {
+            heading.current?.focus({ preventScroll: true });
+            if (target.start === selected) revealRow(selectedRow.current);
+            else select(target.start, target.page);
+          }}
+        />
+      )}
       {(doc.errorPeak || doc.warnPeak) && (
         <div className="peaks" role="group" aria-label="全文件分钟峰值">
           {peakButton("ERROR", doc.errorPeak)}
