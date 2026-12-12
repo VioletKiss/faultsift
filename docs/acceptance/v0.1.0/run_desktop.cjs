@@ -172,21 +172,25 @@ async function main() {
   const lowMemory = acceptanceMode === "low-memory";
   // One independently calibrated open/cancel pair per process for interleaving.
   const progress = process.argv[7] === "progress";
-  const comparison = progress ? undefined : process.argv[7];
-  const calibrated = lowMemory || !!comparison || progress;
+  // The paired run must work identically without a backend probe or progress UI.
+  const paired = process.argv[7] === "paired";
+  const comparison = progress || paired ? undefined : process.argv[7];
+  const singleOpen = !!comparison || progress || paired;
+  const calibrated = lowMemory || singleOpen;
   if (
     !exePath ||
     !inputDir ||
     !outputDir ||
     !["closed-writer", "idle-writer"].includes(accessMode) ||
     !["standard", "low-memory"].includes(acceptanceMode) ||
+    (paired && accessMode !== "closed-writer") ||
     (comparison !== undefined &&
       (!["25", "50", "70"].includes(comparison) ||
         accessMode !== "closed-writer")) ||
     process.argv.length > 8
   )
     throw Error(
-      "Usage: node run_desktop.cjs EXE FIXTURES NEW_RUN_DIR [closed-writer|idle-writer] [standard|low-memory] [25|50|70|progress]",
+      "Usage: node run_desktop.cjs EXE FIXTURES NEW_RUN_DIR [closed-writer|idle-writer] [standard|low-memory] [25|50|70|progress|paired]",
     );
   const oracle = JSON.parse(
     fs.readFileSync(path.join(inputDir, "oracle.json"), "utf8"),
@@ -213,6 +217,7 @@ async function main() {
   const csv = path.join(outputDir, "memory.csv"),
     stop = path.join(outputDir, "stop");
   const report = {
+    measurement: process.argv[7],
     accessMode,
     acceptanceMode,
     fixtureBytes,
@@ -339,7 +344,8 @@ async function main() {
             window.rcReadyMs = Date.now(); window.rcObserver.disconnect();
           }
         });
-        window.rcObserver.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true});
+        // For paired runs watch panel insertion without observing progress ticks.
+        window.rcObserver.observe(document.body,{subtree:true,childList:true,characterData:${!paired},attributes:${!paired}});
         document.querySelector('.open-controls .primary').click();
       })()`);
       const stamp = path.join(outputDir, "confirm-" + ++pickNumber + ".txt");
@@ -644,18 +650,20 @@ async function main() {
     await sentinel();
     if (calibrated) {
       const openTimes = [await openTrial(1)];
-      for (let index = 2; index <= (comparison || progress ? 1 : 3); index++) {
+      for (let index = 2; index <= (singleOpen ? 1 : 3); index++) {
         await sentinel();
         openTimes.push(await openTrial(index));
       }
       const calibrationMs = Math.min(...openTimes);
       console.log("Calibrated open:", calibrationMs, "ms");
       await sentinel();
-      const fractions = progress
-        ? [0.25]
-        : comparison
-          ? [Number(comparison) / 100]
-          : [0.1, 0.5, 0.7];
+      const fractions = paired
+        ? [0.5]
+        : progress
+          ? [0.25]
+          : comparison
+            ? [Number(comparison) / 100]
+            : [0.1, 0.5, 0.7];
       for (const fraction of fractions) {
         let delay = Math.round(calibrationMs * fraction);
         for (let attempt = 1; attempt <= 3; attempt++) {
