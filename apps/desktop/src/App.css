@@ -596,6 +596,7 @@ html:has(.patterns) {
   color: #74422c;
   font: 0.8rem var(--mono);
 }
+.message-detail,
 .exception-detail {
   display: flex;
   flex-wrap: wrap;
@@ -609,6 +610,7 @@ html:has(.patterns) {
 .exception-detail strong {
   color: #8a430c;
 }
+.message-detail button,
 .exception-detail button {
   max-width: 100%;
   text-align: left;
@@ -619,6 +621,16 @@ html:has(.patterns) {
 .exception-detail code {
   color: #542f22;
   font-family: var(--mono);
+}
+.message-detail strong {
+  color: #20324a;
+}
+.message-detail code {
+  min-width: 0;
+  flex-basis: 100%;
+  white-space: pre-wrap;
+  font: 0.9rem/1.5 var(--mono);
+  color: #174f49;
 }
 .notice,
 .no-source {
@@ -858,6 +870,10 @@ html:has(.patterns) {
 .source-text mark {
   background: #294561;
   color: #fff;
+}
+.source-text [data-message] {
+  background: #185453;
+  color: #edfffb;
 }
 .source-text [data-class] {
   color: #172d47;

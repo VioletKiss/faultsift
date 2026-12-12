@@ -818,6 +818,11 @@ fn group_previews_preserve_the_primary_chain_and_partial_recognition() {
     let row = &scoped["rows"][0];
     assert_eq!(row["index"], 2);
     assert_eq!(row["exception"], rows[2]["exception"]);
+    assert_eq!(row["messageRange"], rows[2]["messageRange"]);
+    assert_eq!(
+        row["messageRange"]["start"],
+        log.find(chain).unwrap().to_string()
+    );
     assert_eq!(row["count"], "1");
     assert_eq!(row["global"], "2");
     assert_class_spans(&d, 2, Sample::Last, 0, &[]);
@@ -898,11 +903,80 @@ fn class_links_use_first_sample_pages_and_clip_spans_to_adjusted_byte_boundaries
 }
 
 #[test]
+fn message_preview_distinguishes_empty_and_literal_ellipsis_at_the_limit() {
+    let message = format!("{}…", "a".repeat(189));
+    let log = row(0, "L", "") + row(1, "L", &message).trim_end_matches('\n');
+    let f = Fixture::new(log.as_bytes());
+    let d = f.document();
+    let page = tauri::ipc::InvokeError::from(d.groups(None, 0).unwrap()).0;
+    let empty = &page["rows"][0];
+    assert_eq!(empty["message"], "");
+    assert!(empty.get("messageRange").unwrap().is_null());
+    let evidence = tauri::ipc::InvokeError::from(d.evidence(0, Sample::First, 0).unwrap()).0;
+    assert!(evidence.get("messageSpan").unwrap().is_null());
+    let full = &page["rows"][1];
+    assert_eq!(full["message"], message);
+    assert_eq!(full["messageRange"]["truncated"], false);
+    assert_eq!(full["messageRange"]["end"], log.len().to_string());
+    let found = d
+        .source_at_byte(1, Sample::First, &(log.len() - 1).to_string())
+        .unwrap();
+    let span = &tauri::ipc::InvokeError::from(found.evidence).0["messageSpan"];
+    assert_eq!(span["end"], row(1, "L", &message).len() - 1);
+}
+
+#[test]
+fn message_span_clips_only_the_representative_header_across_shifted_pages() {
+    let mut file = b"preamble\n".to_vec();
+    let anchor = file.len();
+    let header = row(0, "L", "").replace("main", &"t".repeat(8192));
+    file.extend_from_slice(header.trim_end_matches('\n').as_bytes());
+    let start = file.len();
+    let split = anchor + 2 * 8192 - 1;
+    file.resize(split, b'x');
+    file.extend_from_slice("界".as_bytes());
+    file.extend_from_slice(b"\xffPrimary");
+    let end = file.len();
+    file.extend_from_slice(b"\r\nPrimary: Primary\r\n");
+    file.resize(anchor + 3 * 8192 + 4, b'a');
+    let f = Fixture::new(&file);
+    let d = f.document();
+    let page = tauri::ipc::InvokeError::from(d.groups(None, 0).unwrap()).0;
+    let range = &page["rows"][0]["messageRange"];
+    assert_eq!(range["start"], start.to_string());
+    assert_eq!(range["end"], end.to_string());
+    assert_eq!(range["truncated"], true);
+    for (sample, page) in [
+        (Sample::First, -1),
+        (Sample::First, 0),
+        (Sample::First, 3),
+        (Sample::Last, 1),
+    ] {
+        let data = tauri::ipc::InvokeError::from(d.evidence(0, sample, page).unwrap()).0;
+        assert!(data.get("messageSpan").unwrap().is_null());
+    }
+    for (at, page, from, to) in [
+        (start, 1, start - anchor - 8192, 8191),
+        (end - 1, 2, 0, end - split),
+    ] {
+        let found = d.source_at_byte(0, Sample::First, &at.to_string()).unwrap();
+        assert_eq!(found.page, page);
+        let data = tauri::ipc::InvokeError::from(found.evidence).0;
+        assert_eq!(data["messageSpan"]["start"], from);
+        assert_eq!(data["messageSpan"]["end"], to);
+    }
+    let class = end - split + 2;
+    assert_class_spans(&d, 0, Sample::First, 2, &[("primary", class, class + 7)]);
+}
+
+#[test]
 fn preview_truncation_preserves_valid_utf8() {
     let message = format!("A{}", "界".repeat(64));
     let fixture = Fixture::new(row(0, "L", &message).as_bytes());
     let page = fixture.document().groups(None, 0).unwrap();
     assert_eq!(page.rows[0].message, format!("A{}…", "界".repeat(63)));
+    let row = &tauri::ipc::InvokeError::from(page).0["rows"][0];
+    assert_eq!(row["messageRange"]["truncated"], true);
 }
 #[test]
 fn empty_file_has_empty_first_pages() {

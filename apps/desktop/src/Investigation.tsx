@@ -742,13 +742,17 @@ function pageSlice(
 function selectionContent(data: Evidence, hex: boolean, target: number | null) {
   const parts: ReactNode[] = [];
   let cursor = data.selectedStart;
-  function append(end: number, kind?: ClassKind) {
+  function append(end: number, kind?: ClassKind | "message") {
     if (end <= cursor) return;
     if (hex && cursor > data.selectedStart) parts.push(" ");
     const text = pageSlice(data, cursor, end, hex, target);
     parts.push(
       kind ? (
-        <span key={kind} data-class={kind}>
+        <span
+          key={kind}
+          data-class={kind === "message" ? undefined : kind}
+          data-message={kind === "message" ? "" : undefined}
+        >
           {text}
         </span>
       ) : (
@@ -759,6 +763,10 @@ function selectionContent(data: Evidence, hex: boolean, target: number | null) {
   }
   // The adapter supplies ordered, disjoint byte ranges clipped to this
   // selection. Decode each portion only after slicing on byte boundaries.
+  if (data.messageSpan) {
+    append(data.messageSpan.start);
+    append(data.messageSpan.end, "message");
+  }
   for (const span of data.classSpans) {
     append(span.start);
     append(span.end, span.kind);
@@ -884,7 +892,18 @@ function Activity({
     </aside>
   );
 }
-type SourceTarget = ClassKind | "tail" | "segment" | "invalid" | "byte";
+type MessageEdge = "messageStart" | "messageEnd";
+type SourceTarget =
+  | ClassKind
+  | MessageEdge
+  | "tail"
+  | "segment"
+  | "invalid"
+  | "byte";
+function containsByte(data: Evidence, offset: string) {
+  const relative = BigInt(offset) - BigInt(data.start);
+  return relative >= 0n && relative < BigInt(data.bytes.length);
+}
 function revealSource(
   source: HTMLPreElement | null,
   target: SourceTarget,
@@ -898,6 +917,8 @@ function revealSource(
       tail: "mark",
       invalid: "[data-invalid-byte]",
       byte: "[data-byte-target]",
+      messageStart: "mark [data-message]",
+      messageEnd: "mark [data-message]",
       primary: 'mark [data-class="primary"]',
       cause: 'mark [data-class="cause"]',
     };
@@ -906,7 +927,7 @@ function revealSource(
     const token = mark.getBoundingClientRect();
     const viewport = source.getBoundingClientRect();
     source.scrollTop +=
-      target === "tail"
+      target === "tail" || target === "messageEnd"
         ? token.bottom - viewport.bottom + 8
         : token.top - viewport.top - 32;
   }
@@ -952,6 +973,45 @@ function SampleMinute({
         </>
       ) : (
         <span>样本无有效时间，无法定位分钟</span>
+      )}
+    </div>
+  );
+}
+function MessageDetail({
+  group,
+  jump,
+}: {
+  group: Group;
+  jump: (target: MessageEdge, offset: string) => void;
+}) {
+  const range = group.messageRange;
+  return (
+    <div className="message-detail" role="group" aria-label="首个样本消息">
+      {range ? (
+        <>
+          <strong>首个样本 · 消息预览</strong>
+          <span>
+            字节 [{range.start}, {range.end})
+          </span>
+          {range.truncated && <span>预览已截断</span>}
+          <button
+            aria-label="定位首个样本消息开头"
+            onClick={() => jump("messageStart", range.start)}
+          >
+            消息开头
+          </button>
+          <button
+            aria-label="定位首个样本消息末尾"
+            onClick={() =>
+              jump("messageEnd", (BigInt(range.end) - 1n).toString())
+            }
+          >
+            消息末尾
+          </button>
+          <code dir="auto">{group.message}</code>
+        </>
+      ) : (
+        <span>首个样本 · 空消息</span>
       )}
     </div>
   );
@@ -1052,9 +1112,7 @@ function SourcePanel({
     pending.current = "byte";
     setAddress(offset);
     setHex(true);
-    const relative = BigInt(offset) - BigInt(data.start);
-    if (relative < 0n || relative >= BigInt(data.bytes.length))
-      setRequest(offset);
+    if (!containsByte(data, offset)) setRequest(offset);
   }
   function locateInvalid() {
     setAddress(null);
@@ -1066,12 +1124,18 @@ function SourcePanel({
     pending.current = "invalid";
     setHex(true);
   }
-  function jump(target: ClassKind | "tail" | "segment", destination: number) {
-    // Only the first sample owns the representative's class coordinates.
+  function jump(
+    target: ClassKind | MessageEdge | "tail" | "segment",
+    destination: number | string,
+  ) {
+    // Only the first sample owns the representative's message and class ranges.
     const nextSample =
       target === "tail" || target === "segment" ? sample : "first";
     const samePage =
-      sample === nextSample && (res.data?.page ?? request) === destination;
+      sample === nextSample &&
+      (data && typeof destination === "string"
+        ? containsByte(data, destination)
+        : (res.data?.page ?? request) === destination);
     setAddress(null);
     if (samePage && data) {
       revealSource(source.current, target, true);
@@ -1139,6 +1203,7 @@ function SourcePanel({
           ))}
         </div>
       </header>
+      <MessageDetail group={group} jump={jump} />
       <ExceptionDetail exception={group.exception} jump={jump} />
       <Activity
         doc={doc}

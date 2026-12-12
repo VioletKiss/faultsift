@@ -116,13 +116,21 @@ impl From<FrequentPattern> for MostFrequent {
     }
 }
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Group {
     pub index: usize,
     logger: String,
     pub message: String,
+    message_range: Option<MessageRange>,
     exception: Option<ExceptionPreview>,
     count: String,
     global: String,
+}
+#[derive(Serialize)]
+struct MessageRange {
+    start: String,
+    end: String,
+    truncated: bool,
 }
 #[derive(Serialize)]
 struct ExceptionPreview {
@@ -140,6 +148,11 @@ struct ClassPreview {
 enum ClassKind {
     Primary,
     Cause,
+}
+#[derive(Serialize)]
+struct PageSpan {
+    start: usize,
+    end: usize,
 }
 #[derive(Serialize)]
 struct ClassSpan {
@@ -205,6 +218,7 @@ pub(crate) struct Evidence {
     pub sample_end: String,
     pub selected_start: usize,
     pub selected_end: usize,
+    message_span: Option<PageSpan>,
     class_spans: Vec<ClassSpan>,
     pub sample_end_page: u64,
     sample_minute: Option<MinuteTarget>,
@@ -394,6 +408,13 @@ impl Document {
                 index,
                 logger: self.preview(logger, 96)?,
                 message: self.preview(message, PREVIEW_BYTES)?,
+                message_range: message
+                    .filter(|range| range.length().get() != 0)
+                    .map(|range| MessageRange {
+                        start: range.offset().get().to_string(),
+                        end: range.end().get().to_string(),
+                        truncated: range.length().get() > PREVIEW_BYTES as u64,
+                    }),
                 exception: match status {
                     ExceptionStatus::None => None,
                     ExceptionStatus::Recognized | ExceptionStatus::Partial => {
@@ -533,20 +554,23 @@ impl Document {
         let end = self.boundary(window.end)?;
         let selected_start = anchor.clamp(start, end);
         let selected_end = sample_end.clamp(start, end);
+        let mut message_span = None;
         let mut class_spans = Vec::new();
         if matches!(which, Sample::First) {
-            // Only the representative has class coordinates, in primary-then-cause order.
-            let (_, primary, cause) = group.representative.exception_fields();
-            for (kind, range) in [(ClassKind::Primary, primary), (ClassKind::Cause, cause)] {
-                let Some(range) = range else { continue };
+            // Only the representative owns the header message and class coordinates.
+            let clip = |range: ByteRange| {
                 let from = range.offset().get().max(selected_start);
                 let to = range.end().get().min(selected_end);
-                if from < to {
-                    class_spans.push(ClassSpan {
-                        kind,
-                        start: (from - start) as usize,
-                        end: (to - start) as usize,
-                    });
+                (from < to).then(|| PageSpan {
+                    start: (from - start) as usize,
+                    end: (to - start) as usize,
+                })
+            };
+            message_span = group.representative.preview_fields().1.and_then(clip);
+            let (_, primary, cause) = group.representative.exception_fields();
+            for (kind, range) in [(ClassKind::Primary, primary), (ClassKind::Cause, cause)] {
+                if let Some(PageSpan { start, end }) = range.and_then(clip) {
+                    class_spans.push(ClassSpan { kind, start, end });
                 }
             }
         }
@@ -560,6 +584,7 @@ impl Document {
             sample_end: sample_end.to_string(),
             selected_start: (selected_start - start) as usize,
             selected_end: (selected_end - start) as usize,
+            message_span,
             class_spans,
             sample_end_page: sample_end_page(sample.bytes.length().get()),
             sample_minute,

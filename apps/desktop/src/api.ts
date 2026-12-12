@@ -63,6 +63,7 @@ export type Group = {
   index: number;
   logger: string;
   message: string;
+  messageRange: { start: string; end: string; truncated: boolean } | null;
   exception: {
     primary: ExceptionClass | null;
     cause: ExceptionClass | null;
@@ -97,6 +98,7 @@ export type Evidence = {
   sampleEndPage: number;
   sampleMinute: ActivityMinute | null;
   sampleTime: string | null;
+  messageSpan: { start: number; end: number } | null;
   classSpans: { kind: ClassKind; start: number; end: number }[];
   firstLine: string;
   lastLine: string;
