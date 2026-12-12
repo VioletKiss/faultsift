@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory, ParameterSetName='Hosted')]
     [ValidateSet('nsis', 'msi')][string]$Format,
     [Parameter(Mandatory, ParameterSetName='Evidence')][string]$Executable,
-    [Parameter(Mandatory, ParameterSetName='Evidence')][string]$Report
+    [Parameter(Mandatory, ParameterSetName='Evidence')][string]$Report,
+    [Parameter(ParameterSetName='Evidence')][string]$BundlePath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,7 +27,23 @@ function Confirm-DesktopReport([string]$App, [string]$File) {
     return $sha
 }
 
+function Confirm-CandidateFiles([string]$Installer, [string]$App) {
+    foreach ($binary in $Installer, $App) {
+        $status = (Get-AuthenticodeSignature -LiteralPath $binary).Status
+        if ($status -ne 'NotSigned') { throw "Expected an unsigned v0.1.0 candidate, found $status on $binary" }
+    }
+    $directory = Split-Path -LiteralPath $App
+    foreach ($source in "$PSScriptRoot/../../LICENSE", "$PSScriptRoot/THIRD-PARTY-NOTICES.txt") {
+        $delivered = Join-Path $directory (Split-Path -Leaf $source)
+        $expected = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+        if ((Get-FileHash -LiteralPath $delivered -Algorithm SHA256).Hash -ne $expected) {
+            throw "License file differs from source: $delivered"
+        }
+    }
+}
+
 if ($PSCmdlet.ParameterSetName -eq 'Evidence') {
+    if ($BundlePath) { Confirm-CandidateFiles $BundlePath $Executable }
     Confirm-DesktopReport $Executable $Report
     return
 }
@@ -104,6 +121,7 @@ try {
             $entries[0].GetValue('DisplayVersion') -ne '0.1.0' -or !$entries[0].GetValue('UninstallString')) {
             throw 'Unexpected uninstall registration'
         }
+        Confirm-CandidateFiles $package $app
         $installed = (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash
         $shell = New-Object -ComObject WScript.Shell
         foreach ($link in $links) {
@@ -147,7 +165,7 @@ try {
     if ($after -eq 'absent') { throw 'WebView2 missing after uninstall' }
     $kept = Test-Path -LiteralPath $settings
     $runtime = "$before -> $during -> $after"
-    $result = "$Format x64 0.1.0 | Package SHA-256 $digest | Installed SHA-256 $installed | WebView2 $runtime | 8 recovery checks and 4 profiles passed | Uninstalled | Settings key retained $kept"
+    $result = "$Format x64 0.1.0 unsigned | LICENSE and THIRD-PARTY-NOTICES.txt verified | Package SHA-256 $digest | Installed SHA-256 $installed | WebView2 $runtime | 8 recovery checks and 4 profiles passed | Uninstalled | Settings key retained $kept"
     Write-Host $result
     Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Value @("digest=$digest", "webview=$runtime", "kept=$kept", "result=$result")
 } catch {

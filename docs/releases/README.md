@@ -9,6 +9,7 @@
 ```powershell
 pnpm install --frozen-lockfile
 python -B docs/releases/check_version.py v0.1.0
+python -B docs/releases/check_notices.py
 python -B -m unittest discover -s docs/acceptance/v0.1.0 -v
 pnpm tauri build --ci --bundles nsis,msi -- --locked
 Get-FileHash -Algorithm SHA256 -Path target/release/bundle/nsis/*.exe,target/release/bundle/msi/*.msi
@@ -16,9 +17,9 @@ Get-FileHash -Algorithm SHA256 -Path target/release/bundle/nsis/*.exe,target/rel
 
 版本检查覆盖两个 JavaScript 包、Tauri 配置和 Cargo 工作区成员。归档测试重放[发布前回归数据](../acceptance/v0.1.0/regression.md)。本次构建使用本地打包工具缓存，在 `-- --locked` 前加 `--config` 和配置文件的绝对路径，配置内容为 `{"bundle":{"useLocalToolsDir":true}}`。
 
-## 本地候选包
+## 早期候选包的回归基线
 
-以下 SHA-256 只对应 2026-12-12 生成的未签名文件。重新打包或签名后需重新计算。
+以下 SHA-256 仅对应加入随包声明之前的本地构建，保留用于回归追溯。请勿将这组值用于新版安装包。
 
 | 文件 | 字节数 | SHA-256 |
 |---|---:|---|
@@ -40,13 +41,21 @@ Get-FileHash -Algorithm SHA256 -Path target/release/bundle/nsis/*.exe,target/rel
 
 峰值只使用完整采样，可能遗漏瞬时峰值。系统缓存和负载未控制，单次结果不能用来判断两种包的性能差异或版本趋势。归档测试覆盖此前的集成构建，本表记录本次候选包实测。
 
+## 首版分发与许可
+
+v0.1.0 的 Windows 安装包和主程序按未签名方式准备。发布说明必须保留未签名提示和核对 SHA-256 的方法。校验清单从最终文件计算，禁止复用上面的历史数值。安装目录包含项目的 `LICENSE` 和[第三方声明](THIRD-PARTY-NOTICES.txt)。
+
+- [索引检查](check_notices.py)将声明中的包名、版本和许可标识与 Windows x64 MSVC 桌面依赖树和前端生产依赖树比对，检查文本引用。Cargo 只计普通依赖，排除过程宏。更新依赖时需复核上游文本、内嵌来源与安装器组件，检查器不能自动判断许可义务。
+- [WebView2 SDK 1.0.3650.58](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3650.58) 的 `build/native/x64/WebView2LoaderStatic.lib` 与 `webview2-com-sys 0.38.2` 所带静态库的 SHA-256 均为 `0659b741bde6348d4c4a6ec4ceb9af50e3d0048ed9cd3c8659bccbb61fde55ee`。声明包含该 SDK 的许可和通知。完整 WebView2 运行时独立安装。
+- 发布材料同时准备 [option-ext 0.2.0 源码](https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate)和 [WiX 3.14.1 对应源码](https://github.com/wixtoolset/wix3/tree/b40e9a32c24033e11b77baf2c91a704382f898ed)。前者校验值见 `Cargo.lock`，后者包括 MSI 使用的 UI 扩展。NSIS 预编译插件的[上游源码](https://github.com/tauri-apps/nsis-tauri-utils/tree/13d9edd27b69310e108d6fbd49f90992f8a05390)未锁定其全部传递依赖的精确版本。
+
 ## 隔离安装验收
 
 推送 `release/v0.1.0` 时，[安装验收工作流](../../.github/workflows/windows-install.yml)在两台独立的 GitHub 托管 `windows-2022` x64 机器上分别构建 NSIS 和 MSI。按完整提交号查看[工作流运行记录](https://github.com/VioletKiss/faultsift/actions/workflows/windows-install.yml)。只有两项都成功才算本次提交通过安装验收。重建包与上表的本地候选包分别计算 SHA-256。工作流不上传安装包、日志或 WebView2 配置。
 
 1. 确认没有既有 FaultSift 安装、快捷方式或安装设置。记录安装前的 WebView2 版本。
 2. 静默安装到默认位置。NSIS 使用当前用户的 `%LOCALAPPDATA%\FaultSift`，MSI 使用整机的 `%ProgramFiles%\FaultSift`。检查卸载项的作用域和版本，以及桌面和开始菜单快捷方式指向的程序哈希。
-3. 从安装目录启动桌面程序，用[现有驱动](../acceptance/v0.1.0/run_recovery.cjs)通过原生文件选择器打开合成日志，核对四种格式及八个恢复检查点。核对报告与安装后的程序哈希。
+3. 检查安装包和主程序的 Authenticode 状态均为 `NotSigned`，逐一比对已安装的两份许可文件与源码的 SHA-256。从安装目录启动桌面程序，用[现有驱动](../acceptance/v0.1.0/run_recovery.cjs)通过原生文件选择器打开合成日志，核对四种格式及八个恢复检查点。核对报告与安装后的程序哈希。
 4. 安装成功后，即使桌面验证失败也尝试静默卸载。检查安装目录、上述快捷方式及卸载项均消失，确认共享 WebView2 仍在。摘要单独记录当前用户的 `Software\violetkiss\FaultSift` 设置键是否保留。
 
 若安装前已有 WebView2，本次只验证运行时复用。使用独立的临时 WebView2 目录，未覆盖默认用户数据的清理、交互式安装向导、升级和跨格式切换。安装脚本限制在托管工作流运行。可用 PowerShell 7 在本地只读核对已有报告。
@@ -55,11 +64,11 @@ Get-FileHash -Algorithm SHA256 -Path target/release/bundle/nsis/*.exe,target/rel
 ./docs/releases/test_installer.ps1 -Executable $exe -Report $report
 ```
 
-`$exe` 为已测主程序的路径，`$report` 为对应驱动生成的 `run.json`。
+`$exe` 为已测主程序的路径，`$report` 为对应驱动生成的 `run.json`。同时传入 `-BundlePath $installer` 可检查两份许可文件和未签名状态。
 
 ## 发布前待确认
 
-- 选定交付格式和签名方式，核对随包许可与第三方声明。准备好对外说明中的下载地址和校验值。
+- 核对选定安装包、随附源码材料及第三方声明，补齐对外说明中的下载地址和校验值。
 - 核对最终分发包的安装、启动、打开日志、卸载和 WebView2 依赖处理。按验收记录补测未覆盖的安装路径。
 - 获得合并授权后核对最终提交、三个 CI 任务和版本号。使用最终源码构建并复核分发文件，在签名等处理结束后生成校验清单。
 - 打标签和发布 GitHub Release 分别需要明确授权。
