@@ -1,5 +1,6 @@
 //! Versioned pattern analysis (ADR-0006).
 mod aggregate;
+pub(crate) use aggregate::{scan_groups, validate_build};
 mod fingerprint;
 #[cfg(test)]
 #[path = "../../tests/support/mod.rs"]

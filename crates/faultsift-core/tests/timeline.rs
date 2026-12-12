@@ -1,0 +1,351 @@
+mod support;
+use faultsift_core::{
+    patterns::{AggregateOptions, PatternBudget, PatternError},
+    timeline::*,
+};
+use faultsift_file_access::{ByteLength, FileAccessError};
+use faultsift_java_parser::JavaLogProfile;
+use faultsift_line_access::ScanOptions;
+use std::{
+    cell::{Cell, RefCell},
+    io::Write,
+};
+use support::Fixture;
+
+const CLASSIC: JavaLogProfile = JavaLogProfile::SpringBootClassic;
+const MODERN: JavaLogProfile = JavaLogProfile::SpringBootModern;
+fn options(chunk: usize, buckets: usize, pairs: usize) -> TimelineOptions {
+    TimelineOptions {
+        patterns: AggregateOptions {
+            budget: PatternBudget {
+                max_patterns: 8,
+                max_table_bytes: PatternBudget::bytes_for_patterns(8).unwrap(),
+            },
+            read_window: chunk.try_into().unwrap(),
+            scan: ScanOptions::new(ByteLength::new(chunk as u64)).unwrap(),
+        },
+        width_seconds: 60.try_into().unwrap(),
+        max_buckets: buckets,
+        max_pattern_buckets: pairs,
+    }
+}
+fn classic(t: &str, level: &str, logger: &str, msg: &str) -> String {
+    format!("{t} {level:>5} 1 --- [worker] {logger:40} : {msg}\n")
+}
+fn modern(t: &str) -> String {
+    format!(
+        "{t} ERROR [ctx] 1 --- [app] [worker] {:40} : message\n",
+        "L"
+    )
+}
+fn series(warn: u64, error: u64, pattern_events: u64) -> SeriesCounts {
+    SeriesCounts {
+        warn,
+        error,
+        pattern_events,
+    }
+}
+
+#[test]
+fn overlap_and_exact_group_activity_follow_each_logical_event() {
+    let a = "1970-01-01 00:00:00.000";
+    let b = "1970-01-01 00:01:00.000";
+    let c = "1970-01-01 00:02:00.000";
+    let bad = "1970-02-30 00:00:20.000";
+    // First and last occurrences of group 0 are outside its middle bucket.
+    let rows = [
+        "prefix\n\tat isolated".to_owned() + "\n",
+        classic(c, "ERROR", "A", "orderId=1"),
+        classic(a, "WARN", "A", "orderId=2"),
+        classic(b, "ERROR", "A", "orderId=3"),
+        classic(c, "WARN", "A", "orderId=4"),
+        classic(b, "WARN", "B", "orderId=3"),
+        classic(a, "ERROR", "", "no logger"),
+        classic(
+            a,
+            "INFO",
+            "A",
+            "stack\nPrimary\n\tat frame\nCaused by: Root",
+        ),
+        classic(a, "BOGUS", "A", "failed\nPrimary\nCaused by: Bad class"),
+        classic(b, "INFO", "A", "isolated\n\tat line"),
+        classic(bad, "WARN", "A", "orderId=9"),
+        classic(bad, "ERROR", "", "no logger"),
+        classic(bad, "INFO", "A", "ordinary"),
+    ];
+    let raw = rows.concat().replace('\n', "\r\n");
+    let f = Fixture::bytes(raw.trim_end().as_bytes());
+    let snap = f.snapshot();
+    for chunk in [1, 7, 2048] {
+        let t = build_timeline(snap.clone(), CLASSIC, options(chunk, 3, 6), &|| false).unwrap();
+        assert_eq!(t.axis(), TimeAxis::LocalCivil);
+        assert_eq!(t.patterns().generation(), snap.generation());
+        assert_eq!(t.patterns().counts().events, 13);
+        assert_eq!(
+            t.missing_time(),
+            UntimedCounts {
+                events: 1,
+                series: series(0, 0, 0)
+            }
+        );
+        assert_eq!(
+            t.invalid_time(),
+            UntimedCounts {
+                events: 3,
+                series: series(1, 1, 1)
+            }
+        );
+        assert_eq!(
+            t.buckets(-100..300),
+            [
+                TimeBucket {
+                    start_second: 0,
+                    counts: series(1, 1, 3)
+                },
+                TimeBucket {
+                    start_second: 60,
+                    counts: series(1, 1, 2)
+                },
+                TimeBucket {
+                    start_second: 120,
+                    counts: series(1, 1, 2)
+                },
+            ]
+        );
+        let active = t.pattern_buckets(1..179);
+        assert_eq!(
+            active
+                .iter()
+                .map(|r| (r.start_second, r.group_index, r.occurrences))
+                .collect::<Vec<_>>(),
+            [
+                (0, 0, 1),
+                (0, 2, 1),
+                (0, 3, 1),
+                (60, 0, 1),
+                (60, 1, 1),
+                (120, 0, 2)
+            ]
+        );
+        let g = t.patterns().groups(0..1).unwrap().next().unwrap();
+        assert_eq!(g.count, 5);
+        assert_eq!(
+            t.patterns().counts().eligible,
+            active.iter().map(|r| r.occurrences).sum::<u64>()
+                + t.invalid_time().series.pattern_events
+        );
+        assert_eq!(t.pattern_buckets(60..61).len(), 2);
+        assert_eq!(t.buckets(59..60).len(), 1);
+        assert_eq!(t.buckets(59..61).len(), 2);
+        assert!(t.buckets(60..60).is_empty());
+        assert!(t.pattern_buckets(180..999).is_empty());
+    }
+}
+
+#[test]
+fn explicit_offsets_align_to_utc_with_floor_on_both_sides_of_epoch() {
+    let f = Fixture::bytes(
+        [
+            modern("1970-01-01T01:00:00.000+01:00"),
+            modern("1969-12-31T19:00:00.999-05:00"),
+            modern("1969-12-31T23:59:59.999Z"),
+            modern("1970-01-01T00:00:59.999Z"),
+            modern("1970-01-01T00:01:00.000Z"),
+            modern("1970-02-30T00:00:00.000Z"),
+        ]
+        .concat()
+        .as_bytes(),
+    );
+    let t = build_timeline(f.snapshot(), MODERN, options(3, 3, 3), &|| false).unwrap();
+    assert_eq!(t.axis(), TimeAxis::Utc);
+    assert_eq!(t.width_seconds().get(), 60);
+    assert_eq!(
+        t.buckets(-1000..1000)
+            .iter()
+            .map(|r| (r.start_second, r.counts.error))
+            .collect::<Vec<_>>(),
+        [(-60, 1), (0, 3), (60, 1)]
+    );
+    assert_eq!(t.invalid_time().series, series(0, 1, 1));
+}
+
+#[test]
+fn non_minute_width_aligns_to_origin_across_midnight() {
+    let f = Fixture::bytes(
+        [
+            modern("1969-12-31T23:59:59.999Z"),
+            modern("1970-01-01T00:00:06.999Z"),
+            modern("1970-01-01T00:00:07.000Z"),
+            modern("1970-01-02T00:00:00.000Z"),
+        ]
+        .concat()
+        .as_bytes(),
+    );
+    let mut opts = options(2, 4, 4);
+    opts.width_seconds = 7.try_into().unwrap();
+    let timeline = build_timeline(f.snapshot(), MODERN, opts, &|| false).unwrap();
+    assert_eq!(
+        timeline
+            .buckets(i64::MIN..i64::MAX)
+            .iter()
+            .map(|b| b.start_second)
+            .collect::<Vec<_>>(),
+        [-7, 0, 7, 86394]
+    );
+    assert_eq!(timeline.pattern_buckets(86400..86401)[0].occurrences, 1);
+}
+#[test]
+fn fatal_is_only_pattern_activity_and_civil_time_stays_local() {
+    let f=Fixture::bytes(b"1969-12-31 23:59:59.999 [main] FATAL L - down\n1970-01-01 00:00:00.000 [main] ERROR L - down");
+    let t = build_timeline(
+        f.snapshot(),
+        JavaLogProfile::Log4j2DateThreadLevelLogger,
+        options(1, 2, 2),
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(t.axis(), TimeAxis::LocalCivil);
+    assert_eq!(t.buckets(-1..0)[0].counts, series(0, 0, 1));
+    assert_eq!(t.buckets(0..1)[0].counts, series(0, 1, 1));
+    let f = Fixture::bytes(b"2000-02-29 00:00:00,000 [main] WARN  L - leap day");
+    let t = build_timeline(
+        f.snapshot(),
+        JavaLogProfile::LogbackDateThreadLevelLogger,
+        options(4, 1, 1),
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(t.axis(), TimeAxis::LocalCivil);
+    assert_eq!(t.buckets(951782400..951782401)[0].counts, series(1, 0, 1));
+}
+
+#[test]
+fn limits_charge_only_new_keys_and_do_not_publish_prefixes() {
+    let t0 = "1970-01-01 00:00:00.000";
+    let t1 = "1970-01-01 00:01:00.000";
+    let a = classic(t0, "WARN", "A", "same");
+    let b = classic(t0, "ERROR", "B", "same");
+    let c = classic(t1, "WARN", "A", "same");
+    let input = format!("{a}{a}{b}{c}");
+    let f = Fixture::bytes(input.as_bytes());
+    let snap = f.snapshot();
+    for (opts, want, offset, line) in [
+        (
+            options(4, 1, 9),
+            CapacityResource::Buckets,
+            2 * a.len() + b.len(),
+            3,
+        ),
+        (
+            options(4, 2, 1),
+            CapacityResource::PatternBuckets,
+            2 * a.len(),
+            2,
+        ),
+    ] {
+        let Err(TimelineError::Capacity {
+            resource,
+            limit,
+            generation,
+            event_bytes,
+            event_lines,
+        }) = build_timeline(snap.clone(), CLASSIC, opts, &|| false)
+        else {
+            panic!("expected capacity error")
+        };
+        assert_eq!(limit, 1);
+        assert_eq!(resource, want);
+        assert_eq!(generation, snap.generation());
+        assert_eq!(event_bytes.offset().get(), offset as u64);
+        assert_eq!(event_lines.start().get(), line);
+    }
+    let mut narrow = options(4, 2, 3);
+    narrow.patterns.budget.max_patterns = 1;
+    assert!(matches!(
+        build_timeline(snap.clone(), CLASSIC, narrow, &|| false),
+        Err(TimelineError::Patterns(PatternError::BudgetExceeded(_)))
+    ));
+    let ready = build_timeline(snap, CLASSIC, options(4, 2, 3), &|| false).unwrap();
+    assert_eq!(ready.buckets(0..1)[0].counts, series(2, 1, 3));
+    for bytes in [
+        b"".as_slice(),
+        classic(t0, "INFO", "A", "neutral").as_bytes(),
+        b"unheaded lines\n\xff\0",
+    ] {
+        let f = Fixture::bytes(bytes);
+        let ready = build_timeline(f.snapshot(), CLASSIC, options(4, 0, 0), &|| false).unwrap();
+        assert!(ready.buckets(i64::MIN..i64::MAX).is_empty());
+    }
+}
+#[test]
+fn bounded_storage_for_repetition_and_large_time_gaps() {
+    let file = Fixture::write(|w| {
+        for day in ["9999-12-31", "0000-01-01"] {
+            for minute in (0..60).rev() {
+                for _ in 0..10 {
+                    w.write_all(
+                        classic(&format!("{day} 00:{minute:02}:00.000"), "WARN", "A", "same")
+                            .as_bytes(),
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    });
+    let t = build_timeline(file.snapshot(), CLASSIC, options(4096, 120, 120), &|| false).unwrap();
+    let buckets = t.buckets(i64::MIN..i64::MAX);
+    assert_eq!(buckets.len(), 120);
+    assert!(
+        buckets
+            .windows(2)
+            .all(|r| r[0].start_second < r[1].start_second)
+    );
+    assert!(buckets.iter().all(|r| r.counts == series(10, 0, 10)));
+    assert_eq!(t.patterns().counts().eligible, 1200);
+    assert!(t.buckets(-50..50).is_empty());
+}
+#[test]
+fn cancellation_and_mutation_in_the_final_callback_fail_atomically() {
+    let file = Fixture::bytes(
+        classic("2026-01-01 00:00:00.000", "ERROR", "L", "fail")
+            .repeat(50)
+            .as_bytes(),
+    );
+    let writer = RefCell::new(
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file.0)
+            .unwrap(),
+    );
+    let snap = file.snapshot();
+    let count = Cell::new(0);
+    let opts = options(5, 1, 1);
+    let ready = build_timeline(snap.clone(), CLASSIC, opts, &|| {
+        count.set(count.get() + 1);
+        false
+    })
+    .unwrap();
+    let final_call = count.replace(0);
+    assert!(matches!(
+        build_timeline(snap.clone(), CLASSIC, opts, &|| {
+            count.set(count.get() + 1);
+            count.get() == final_call / 2
+        }),
+        Err(TimelineError::Patterns(PatternError::Cancelled))
+    ));
+    count.set(0);
+    let mutate = || {
+        count.set(count.get() + 1);
+        if count.get() == final_call {
+            writer.borrow_mut().write_all(b"x").unwrap();
+        }
+        false
+    };
+    assert!(matches!(
+        build_timeline(snap, CLASSIC, opts, &mutate),
+        Err(TimelineError::Patterns(PatternError::Source(
+            FileAccessError::StaleSnapshot { .. }
+        )))
+    ));
+    assert_eq!(ready.patterns().counts().events, 50);
+}

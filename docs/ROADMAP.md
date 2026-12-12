@@ -17,7 +17,8 @@ This document tracks engineering milestones, product releases, current status, a
 | M1 / FS-002–FS-005 File Access | Completed |
 | M2 / FS-006–FS-009 Line Access / Index | Completed |
 | M3 / FS-010–FS-013 Java Parsing | Completed |
-| M4 / FS-020–FS-022 Patterns | Completed on feature branches |
+| M4 / FS-020–FS-022 Patterns | Completed and merged into main |
+| M5 / FS-030 Timeline | In progress |
 | Later UI and AI work | Not started |
 
 ## Two Independent Numbering Systems
