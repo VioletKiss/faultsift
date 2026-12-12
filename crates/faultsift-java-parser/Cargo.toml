@@ -1,0 +1,17 @@
+[package]
+name = "faultsift-java-parser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+faultsift-line-access = { path = "../faultsift-line-access" }
+faultsift-file-access = { path = "../faultsift-file-access" }
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "java_parser"
+harness = false

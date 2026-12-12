@@ -16,7 +16,8 @@ This document tracks engineering milestones, product releases, current status, a
 | Rust, Tauri, React, and CI foundation | Current |
 | M1 / FS-002–FS-005 File Access | Completed |
 | M2 / FS-006–FS-009 Line Access / Index | Completed |
-| Later Parser, UI, and AI work | Not started |
+| M3 / FS-010–FS-013 Java Parsing | Completed |
+| Later UI and AI work | Not started |
 
 ## Two Independent Numbering Systems
 
@@ -31,12 +32,12 @@ Engineering milestones use `M0`, `M1`, `M2`, and so on. A milestone groups depen
 | M0 — Repository Foundation | Governance, workspace shell, toolchain, local verification, and initial CI | FS-001 |
 | M1 — File Access | Read-only huge-file byte access, stable snapshots, platform backends, and a reproducible benchmark baseline | FS-002–FS-005 |
 | M2 — Line Access / Index | Bounded physical-line streaming, adaptive sparse indexing, exact ready lookup, and a reproducible benchmark baseline | FS-006–FS-009 |
-| M3 — Java Parsing | Java headers and multiline exception events | FS-010–FS-011 |
+| M3 — Java Parsing | Frozen Java header profiles, bounded logical-event streaming, fixed-size exception summaries, and a reproducible parser benchmark baseline | FS-010–FS-013 |
 | M4 — Patterns | Normalization, fingerprints, counts, first/last seen, and samples | FS-020–FS-022 |
 | M5 — Timeline | WARN, ERROR, and pattern time buckets | FS-030 |
 | M6 — Desktop MVP | File open, timeline, pattern list, and original context in the desktop workflow | FS-040 and focused follow-ups |
 
-M1 completed on 2026-08-27 after FS-002 through FS-005 passed local verification, independent review, and required Windows/Ubuntu CI. M2 completed on 2026-09-01 after FS-006 through FS-009 passed local verification, independent review, and required Windows/Ubuntu CI; its Line Access / Index architecture remains the accepted ADR-0004 design. Parser, UI, and AI work remains not started.
+M1 completed on 2026-08-27 after FS-002 through FS-005 passed local verification, independent review, and required Windows/Ubuntu CI. M2 completed on 2026-09-01 after FS-006 through FS-009 passed local verification, independent review, and required Windows/Ubuntu CI; its Line Access / Index architecture remains the accepted ADR-0004 design. The M3 architecture is accepted in ADR-0005 and mapped to FS-010 through FS-013. FS-010 completed on 2026-12-11 after local verification, independent review, and exact-commit Windows/Ubuntu CI; it implements the Java parser foundation and physical-header profiles. FS-011 completed on 2026-12-11 after local verification, independent review, and exact-commit Windows/Ubuntu CI; it implements bounded logical-event streaming and terminal parser lifecycle. FS-012 completed on 2026-12-12 after local verification, independent review, and Windows/Ubuntu CI for the pushed implementation. It provides bounded exception summaries. FS-013 completed on 2026-12-12 after local measurement, independent review and Windows/Ubuntu CI for the pushed implementation. Its [parser benchmark baseline](benchmarks/java-parser.md) closes M3. UI and AI work remain not started.
 
 Later search, anomaly, AI, correlation, and format-expansion work remains in the documented product direction but receives milestone numbers only when its design and dependencies are approved.
 

@@ -12,7 +12,9 @@ M0 established the Rust workspace, the Tauri 2 desktop shell under `apps/desktop
 
 [ADR-0003](adr/0003-large-file-byte-access-strategy.md) establishes `faultsift-file-access` as the byte-only infrastructure layer below core consumers. The safe buffered baseline, snapshot lifecycle, conditional Windows mapping backend, and reproducible benchmark baseline are implemented: regular files have a fixed captured identity, length, and opaque generation; Windows identity uses the opened handle's complete volume serial number and 128-bit file ID; explicit validation can make a snapshot permanently stale; and `reopen()` creates a separate generation. On 64-bit Windows, non-empty resolved targets on fixed local NTFS or ReFS volumes may use a read-only whole-file mapping after a restrictive stability handle proves compatible sharing; all uncertainty or mapping failure retains the already-open buffered snapshot. Checked `u64` byte ranges, bounded views, and caller-buffer reads remain its only data-access concepts. `DEFAULT_MAX_VIEW_BYTES` is a configurable 1 MiB resource guard supported by the FS-005 warm-cache baseline, not a performance promise.
 
-[ADR-0004](adr/0004-physical-line-access-and-adaptive-sparse-index.md) establishes `faultsift-line-access` as the independent safe-Rust layer above File Access. FS-006 implements the physical-line types, explicit scan resources, shared LF/CRLF scanner, and content-bearing bounded cursor. FS-007 implements the complete eager adaptive sparse index build, exact physical-line count, chunk-boundary progress and cancellation, and immutable ready metadata bound to one `Arc<FileSnapshot>`. FS-008 implements exact checkpoint-local line/range lookup, generation-tagged `LineSpan` metadata, and generation-safe bounded content/physical readers with stale enforcement. The Line Access benchmark baseline remains approved but not implemented. Other remaining components in this document likewise describe approved target boundaries rather than implemented features.
+[ADR-0004](adr/0004-physical-line-access-and-adaptive-sparse-index.md) establishes `faultsift-line-access` as the independent safe-Rust layer above File Access. FS-006 implements the physical-line types, explicit scan resources, shared LF/CRLF scanner, and content-bearing bounded cursor. FS-007 implements the complete eager adaptive sparse index build, exact physical-line count, chunk-boundary progress and cancellation, and immutable ready metadata bound to one `Arc<FileSnapshot>`. FS-008 implements exact checkpoint-local line/range lookup, generation-tagged `LineSpan` metadata, and generation-safe bounded content/physical readers with stale enforcement. FS-009 implements the reproducible Line Access benchmark baseline without approving named resource defaults or hard performance thresholds.
+
+[ADR-0005](adr/0005-java-log-parser-boundary-and-streaming-event-model.md) establishes `faultsift-java-parser` as a safe-Rust crate above Line Access. FS-010 implements its fixed-size event/header/exception schemas and incremental physical-header classification for the four explicit frozen profiles. `JavaHeaderClassifier` consumes borrowed Line Access chunks, validates complete descriptor/generation coverage, and distinguishes parsed, topology-preserving malformed, and non-header input without retaining full lines. Timestamp metadata preserves source ranges, local components, precision, and explicit-offset versus unspecified-timezone meaning. FS-011 implements `JavaLogParser`, owning one fresh physical-line cursor and pulling finalized logical events with fixed header lookahead, exact message/evidence coordinates, prefix/whole-file fallback, and terminal exhaustion, cancellation, and failure. Control runs at each content chunk and each completed content-free line. FS-012 adds strict byte-oriented exception recognition and fixed coordinate summaries for the first primary block and deepest primary cause, checked counters, and partial-evidence flags. Header classification still exclusively controls event boundaries. FS-013 provides the [Java parser benchmark baseline](benchmarks/java-parser.md). Core does not yet consume the new crate.
 
 ## System Context
 
@@ -22,6 +24,9 @@ The target desktop structure is:
 apps/desktop/ → apps/desktop/src-tauri/ ┐
                                         ├→ crates/faultsift-core/
 future CLI ─────────────────────────────┘           │
+                                                    ▼
+                                  crates/faultsift-java-parser/
+                                                    │
                                                     ▼
                                   crates/faultsift-line-access/
                                                     │
@@ -60,14 +65,14 @@ The documented architecture identifies these logical responsibilities:
 |---|---|
 | File Access / FileSnapshot | Stable, read-only, bounded access to local file bytes |
 | Physical Line Access / LineIndex | Stream physical-line content and locate exact lines or ranges without retaining all raw lines |
-| EventParser | Parse timestamps, levels, threads, loggers, messages, identifiers, and logical event boundaries |
+| Java Log Parser | Recognize one explicit frozen Java profile and stream coordinate-first logical events with fixed-size header and exception metadata |
 | PatternMiner | Normalize dynamic values and form similar-event patterns |
 | TimelineAggregator | Aggregate WARN, ERROR, exception, and later pattern activity into time buckets |
 | AnomalyDetector | Later identify first-seen, rare, burst, and frequency-change signals |
 | SearchEngine | Later provide text, regex, field, and time-range queries |
 | AIContextBuilder | Select and structure incident evidence for optional AI analysis |
 
-`faultsift-file-access`, `faultsift-line-access`, and `faultsift-core` are accepted physical crate boundaries. The other entries remain logical boundaries; they do not imply a separate crate without another approved design or ADR.
+`faultsift-file-access`, `faultsift-line-access`, `faultsift-java-parser`, and `faultsift-core` are implemented physical crate boundaries. The Java parser currently provides physical-header classification, fixed metadata, logical-event streaming, and bounded exception summaries. The other entries remain logical boundaries; they do not imply a separate crate without another approved design or ADR.
 
 ## Processing Data Flow
 
@@ -78,7 +83,7 @@ bounded byte access
       ↓
 physical-line streaming and adaptive sparse line index
       ↓
-logical event assembly
+explicit-profile Java logical event assembly
       ├── Java header fields
       ├── ordinary text / structured records
       └── complete Java stack trace as one event
@@ -148,7 +153,22 @@ The workspace default continues to forbid unsafe Rust. Only the audited Windows 
 
 ## Event and Parsing Invariants
 
-The initial parser focus is Java application logs. Parser implementations consume the unified physical-line contract from `faultsift-line-access` and must not reinterpret or independently trim LF/CRLF terminators. A stack trace containing frames, `Caused by`, `Suppressed`, or common-frame omission markers belongs to one logical event.
+[ADR-0005](adr/0005-java-log-parser-boundary-and-streaming-event-model.md) establishes the following Java parser boundary:
+
+- `faultsift-java-parser` depends on `faultsift-line-access` and is consumed by `faultsift-core`; it has no dependency on core, Tauri, React, an async runtime, Pattern, Timeline, Search, or AI code.
+- Parser construction requires one explicit frozen profile: `SpringBootModern`, `SpringBootClassic`, `LogbackDateThreadLevelLogger`, or `Log4j2DateThreadLevelLogger`. Profiles do not dynamically follow framework defaults or accept caller-defined grammar.
+- A strict full header or a topology-preserving malformed header is the only logical-event boundary. Framing-damaged and unknown physical lines remain continuation or fallback content. Stack-trace syntax never controls event boundaries.
+- Structural shell recognition locates fields before profile-specific semantic validation. Only a complete, uniquely split shell can produce `MalformedHeader`; semantic failures use a fixed-size field-error bitset without fuzzy or confidence heuristics.
+- `JavaLogEvent` is fixed-size, coordinate-first metadata bound to one snapshot generation. It contains the selected profile, classification, `LineRange`, complete physical `ByteRange`, optional unified header metadata, and a fixed-size exception summary. It owns no complete event, message, line, frame, or cause collection.
+- Parsed timestamps retain their source range, local components, fractional value and original precision, and explicit-offset versus unspecified-timezone status. Only an explicit offset permits an absolute instant; no machine, OS, path, file-time, locale, or implicit UTC assumption fills a missing timezone.
+- `MessageSource` separately identifies header message content, continuation physical lines, and one raw evidence byte range. It does not normalize or concatenate text or reinterpret terminators.
+- Exception analysis uses strict line-start byte grammar and one O(1) summary for the primary block and deepest primary cause. It retains fixed coordinates, checked counters, and flags rather than frame, cause, suppressed, or nesting collections.
+- `JavaLogParser` owns a `PhysicalLineCursor` and synchronously pulls one finalized event at a time. It is single-threaded, single-pass, independent of `LineIndex`, and holds one fixed-size header lookahead. Cancellation and source/read/stale/overflow failures are terminal and return no incomplete event.
+- Interpretation is byte-oriented and selective. The parser does not decode whole lines or events, create lossy strings, or emit a global decode error. Only profile-defined ASCII semantic fields require ASCII validation; opaque fields and evidence preserve arbitrary bytes.
+- Parser working memory is `O(line scan chunk + fixed header state + fixed current-event metadata + fixed exception state + fixed lookahead)`, independent of file size, event size, line count, field length, frame count, and emitted-event count.
+- All parser production code is safe Rust. No generic parser crate, parser trait, plugin registry, profile detection, mixed-profile behavior, runtime pattern DSL, or persistence layer is approved.
+
+The Java parser consumes the unified physical-line contract from `faultsift-line-access` and must not reinterpret or independently trim LF/CRLF terminators. A stack trace containing frames, `Caused by`, `Suppressed`, or common-frame omission markers belongs to one logical event.
 
 Relevant file and parser designs must address the applicable cases among:
 
@@ -161,7 +181,7 @@ Relevant file and parser designs must address the applicable cases among:
 - files growing, changing, or being truncated while open;
 - Windows and Linux file behavior.
 
-Exact timestamp formats, timezone rules, event-boundary heuristics, and invalid-input recovery remain component design decisions.
+Exact byte grammars for the four initial profiles, timestamp meaning, conservative malformed-input behavior, event coordinates, streaming lifecycle, and exception-summary boundaries are frozen by ADR-0005 and the corresponding M3 task contracts. Additional profiles or more tolerant parsing require a separate approved design rather than widening these contracts.
 
 ## Pattern and Timeline Boundaries
 
@@ -191,28 +211,30 @@ The intended dependency direction is:
 
 ```text
 desktop UI → Tauri adapter ┐
-                           ├→ faultsift-core ────────────┐
-future CLI ────────────────┘                              │
-future parser / search ──────────────────────────────────┤
-                                                        ▼
-                                          faultsift-line-access
-                                                        │
-                                                        ▼
-                                          faultsift-file-access
-                                                        │
-                                                        ▼
-                                                   OS file APIs
+                           ├→ faultsift-core
+future CLI ────────────────┘          │
+                                      ▼
+                        faultsift-java-parser
+                                      │
+                                      ▼
+                        faultsift-line-access
+                                      │
+                                      ▼
+                        faultsift-file-access
+                                      │
+                                      ▼
+                                 OS file APIs
 
 AI adapter ← selected structured analysis outputs
 ```
 
-`faultsift-core` owns domain and orchestration behavior. `faultsift-line-access` owns physical-line streaming and indexing. `faultsift-file-access` owns file snapshots and backend-neutral byte ranges. None of these core layers depends on desktop UI concepts. Dependencies never point from File Access back to Line Access or from Line Access back to core/parser/search consumers. React must not become a second implementation of file access, parsing, indexing, search, pattern, timeline, or anomaly logic.
+`faultsift-core` owns future domain orchestration, Pattern, and Timeline integration. `faultsift-java-parser` owns Java-specific profiles and logical-event streaming. `faultsift-line-access` owns physical-line streaming and indexing. `faultsift-file-access` owns file snapshots and backend-neutral byte ranges. Java Parser consumes Line Access rather than interpreting LF/CRLF itself. None of these layers depends on desktop UI concepts, and lower layers never depend back on their consumers. React must not become a second implementation of file access, parsing, indexing, search, pattern, timeline, or anomaly logic.
 
 ## Architectural Open Questions
 
-- Beyond the accepted `faultsift-core`, `faultsift-line-access`, and `faultsift-file-access` boundaries, what future Rust crate splits are justified by demonstrated contracts?
 - What precisely defines pattern identity, especially for exception type, message normalization, and stack context?
-- What timestamp, timezone, malformed-input, and mixed-format rules form the Java parser contract?
+- Which additional frozen log profiles, if any, are justified by real unsupported inputs after the initial Java parser ships?
+- Does a second real parser demonstrate a stable shared contract that justifies a generic parser abstraction?
 - What are the Tauri range-query and cancellation/progress contracts?
 
 Resolve durable, high-impact choices through design review and an ADR rather than silently embedding them in implementation.
