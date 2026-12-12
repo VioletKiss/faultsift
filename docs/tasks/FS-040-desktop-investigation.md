@@ -1,6 +1,6 @@
 # FS-040: Desktop investigation workflow
 
-- Status: Implemented
+- Status: Completed on feature branch
 - Owner: Codex
 - Roadmap stage: M6
 - Related ADRs: ADR-0001, ADR-0003 through ADR-0008
@@ -48,6 +48,12 @@ git diff --check
 ```
 
 Independent review and Windows/Ubuntu CI for the exact pushed commit.
+
+## Completion evidence
+
+Implementation commit `d7453e84c3f23e7e79189bf7f9e5d6952d7b92d6` on `feature/fs-040-desktop-investigation` passed the verification commands above. Seven Rust adapter tests and four React tests cover session replacement, early cancellation, stale reads, bucket filtering, sample selection and exact byte windows. Independent re-review returned PASS. Windows Rust, Ubuntu Rust and frontend quality all passed for this commit. [GitHub Actions run](https://github.com/VioletKiss/faultsift/actions/runs/48924115162).
+
+The Windows desktop binary was built with the production web assets. A scripted check opened a 67,633,387-byte synthetic log through the system picker with Ctrl+O at a 660 × 520 webview viewport. It selected the second minute, verified one occurrence in the bucket and two globally, opened both samples, checked the last sample on line 3, read the next 8 KiB of the long event, returned to the sample, switched to hex and closed the file. Ubuntu verification covered compilation and automated tests.
 
 ## Expected files
 
