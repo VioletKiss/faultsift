@@ -91,21 +91,55 @@ function recentScanActivity(csv, startMs, clickedMs) {
   }
 }
 
-async function connect(profile) {
-  const portFile = await until(
+function probePort(profile, read = fs.readFileSync) {
+  for (const dir of [profile, path.join(profile, "EBWebView")]) {
+    let contents;
+    try {
+      contents = read(path.join(dir, "DevToolsActivePort"), "utf8");
+    } catch (error) {
+      if (error.code === "ENOENT" || error.code === "EBUSY") continue;
+      throw error;
+    }
+    // A numeric prefix can name a different port while WebView2 is writing.
+    if (!contents.includes("\n")) continue;
+    const line = contents.split(/\r?\n/, 1)[0];
+    assert(
+      /^[1-9]\d{0,4}$/.test(line) && Number(line) <= 65535,
+      "Invalid WebView2 debugging port",
+    );
+    return Number(line);
+  }
+}
+
+async function connect(profile, request = fetch) {
+  const port = await until(
     "private WebView2 debugging port",
-    () => {
-      for (const dir of [profile, path.join(profile, "EBWebView")]) {
-        const file = path.join(dir, "DevToolsActivePort");
-        if (fs.existsSync(file) && fs.statSync(file).size) return file;
-      }
-    },
+    () => probePort(profile),
     30000,
   );
-  const port = Number(fs.readFileSync(portFile, "utf8").split(/\r?\n/)[0]);
-  assert(Number.isInteger(port) && port > 0 && port <= 65535);
+  let firstRequest = true;
   const tab = await until("packaged desktop document", async () => {
-    const response = await fetch("http://127.0.0.1:" + port + "/json/list");
+    let response;
+    try {
+      response = await request("http://127.0.0.1:" + port + "/json/list", {
+        redirect: "error",
+        signal: AbortSignal.timeout(5000),
+      });
+    } catch (error) {
+      if (
+        firstRequest &&
+        error instanceof TypeError &&
+        error.cause?.message === "bad port"
+      ) {
+        const rejected = new Error("Fetch rejected WebView2 port " + port, {
+          cause: error,
+        });
+        rejected.code = "ERR_WEBVIEW_PORT_REJECTED";
+        throw rejected;
+      }
+      throw error;
+    }
+    firstRequest = false;
     return (await response.json()).find(
       (t) =>
         t.type === "page" &&
@@ -738,4 +772,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { until, powershell, connect };
+module.exports = { until, powershell, probePort, connect };

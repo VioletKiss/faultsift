@@ -26,6 +26,8 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      - name: Test desktop navigation harness
+        run: node --test docs/acceptance/desktop/navigation.test.cjs
       - name: Replay desktop acceptance evidence
         run: python3 -B -m unittest discover -s docs/acceptance/v0.1.0 -v
 
