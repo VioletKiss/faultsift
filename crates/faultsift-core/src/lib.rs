@@ -1,6 +1,6 @@
-//! Tauri-independent FaultSift core foundation.
-//!
-//! FaultSift business capabilities are intentionally absent during M0.
+//! Local incident analysis over generation-bound log evidence.
+
+pub mod patterns;
 
 #[cfg(test)]
 mod tests {

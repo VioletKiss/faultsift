@@ -42,3 +42,4 @@ Accepted architecture decisions:
 - [ADR-0003: Large File Byte Access Strategy](0003-large-file-byte-access-strategy.md)
 - [ADR-0004: Physical Line Access and Adaptive Sparse Index](0004-physical-line-access-and-adaptive-sparse-index.md)
 - [ADR-0005: Java Log Parser Boundary and Streaming Event Model](0005-java-log-parser-boundary-and-streaming-event-model.md)
+- [ADR-0006: Pattern identity and bounded aggregation](0006-pattern-identity-and-bounded-aggregation.md)

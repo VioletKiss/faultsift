@@ -187,7 +187,7 @@ Exact byte grammars for the four initial profiles, timestamp meaning, conservati
 
 Pattern processing is expected to recognize dynamic values such as UUIDs, IP addresses, numbers, dates and times, URLs, paths, hexadecimal values, trace/request/session identifiers, and dynamic business identifiers.
 
-The exact normalization rules, collision behavior, fingerprint inputs, and whether a Drain-style algorithm is used are not yet decided. Do not hard-code those choices into an unrelated task.
+[ADR-0006](adr/0006-pattern-identity-and-bounded-aggregation.md) defines the M4 contract. Core normalizes selected message bytes, encodes logger, message and exception evidence into versioned SHA-256 keys, and verifies matching digests by replaying canonical bytes. Exact per-snapshot aggregation has explicit group and byte limits and publishes only complete results.
 
 The first product MVP requires WARN and ERROR timelines. Additional views for exceptions, patterns, first-seen events, bursts, threads, loggers, and identifiers are later extensions.
 
@@ -232,7 +232,6 @@ AI adapter ← selected structured analysis outputs
 
 ## Architectural Open Questions
 
-- What precisely defines pattern identity, especially for exception type, message normalization, and stack context?
 - Which additional frozen log profiles, if any, are justified by real unsupported inputs after the initial Java parser ships?
 - Does a second real parser demonstrate a stable shared contract that justifies a generic parser abstraction?
 - What are the Tauri range-query and cancellation/progress contracts?
