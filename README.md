@@ -11,6 +11,8 @@ FaultSift is an open-source desktop app for investigating incidents in large Jav
 
 The [v0.1.0 release notes](docs/releases/v0.1.0.md) describe the first desktop MVP. Windows x64 is the primary target. Ubuntu has build and test coverage. The desktop interface is in Simplified Chinese.
 
+See [GitHub Releases](https://github.com/VioletKiss/faultsift/releases) for available downloads. The v0.1.0 Windows installers and app are **unsigned**. Compare the installer’s SHA-256 hash with the matching entry in `SHA256SUMS.txt` before installation.
+
 1. Choose the matching log format under **日志格式**. Press **Ctrl+O** or click **打开日志** to select a local file. Use a completed log or a stable copy of an active log.
 2. Select a minute on the WARN/ERROR timeline. **故障模式** shows the count in that minute alongside the count in the whole file. Use **全部时间** to clear the filter.
 3. Select a pattern. **首个样本** and **末个样本** show its first and last occurrences across the file. Navigate adjacent pages or use **十六进制** to inspect arbitrary bytes.

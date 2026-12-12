@@ -1,6 +1,6 @@
-# FaultSift v0.1.0 发布准备
+# FaultSift v0.1.0 构建与验收记录
 
-[发布说明草案](v0.1.0.md)覆盖首版桌面 MVP。[验收分支合并提交](https://github.com/VioletKiss/faultsift/commit/00a6293b4c973a43df63a2c5768bdac1e7e34ad6)的 [CI](https://github.com/VioletKiss/faultsift/actions/runs/48976121402) 已通过。准备分支为 `release/v0.1.0`，本轮仅制作本地 Windows x64 候选包，未打标签或对外发布。
+[发布说明](v0.1.0.md)覆盖首版桌面 MVP。[验收分支合并提交](https://github.com/VioletKiss/faultsift/commit/00a6293b4c973a43df63a2c5768bdac1e7e34ad6)的 [CI](https://github.com/VioletKiss/faultsift/actions/runs/48976121402) 已通过。准备分支 `release/v0.1.0` 上的[安装验收](https://github.com/VioletKiss/faultsift/actions/runs/48983264807)覆盖未签名安装包及随包许可。分发文件和校验值以 [GitHub Releases](https://github.com/VioletKiss/faultsift/releases) 为准。
 
 ## 复现候选构建
 
@@ -11,6 +11,10 @@ pnpm install --frozen-lockfile
 python -B docs/releases/check_version.py v0.1.0
 python -B docs/releases/check_notices.py
 python -B -m unittest discover -s docs/acceptance/v0.1.0 -v
+$env:CARGO_ENCODED_RUSTFLAGS = @(
+    "--remap-path-prefix=$env:USERPROFILE=/build/user"
+    "--remap-path-prefix=$((Get-Location).Path)=/src/faultsift"
+) -join [char]31
 pnpm tauri build --ci --bundles nsis,msi -- --locked
 Get-FileHash -Algorithm SHA256 -Path target/release/bundle/nsis/*.exe,target/release/bundle/msi/*.msi
 ```
@@ -51,7 +55,7 @@ v0.1.0 的 Windows 安装包和主程序按未签名方式准备。发布说明�
 
 ## 隔离安装验收
 
-推送 `release/v0.1.0` 时，[安装验收工作流](../../.github/workflows/windows-install.yml)在两台独立的 GitHub 托管 `windows-2022` x64 机器上分别构建 NSIS 和 MSI。按完整提交号查看[工作流运行记录](https://github.com/VioletKiss/faultsift/actions/workflows/windows-install.yml)。只有两项都成功才算本次提交通过安装验收。重建包与上表的本地候选包分别计算 SHA-256。工作流不上传安装包、日志或 WebView2 配置。
+推送 `release/v0.1.0` 分支或 `v0.1.0` 标签时，[安装验收工作流](../../.github/workflows/windows-install.yml)在两台独立的 GitHub 托管 `windows-2022` x64 机器上分别构建 NSIS 和 MSI。按完整提交号及分支或标签查看[工作流运行记录](https://github.com/VioletKiss/faultsift/actions/workflows/windows-install.yml)。只有两项都成功才算通过安装验收。分支构建不上传安装包。标签构建仅将通过验收的安装包保留为 Actions 产物七天，不上传测试日志或 WebView2 配置，不自动发布。
 
 1. 确认没有既有 FaultSift 安装、快捷方式或安装设置。记录安装前的 WebView2 版本。
 2. 静默安装到默认位置。NSIS 使用当前用户的 `%LOCALAPPDATA%\FaultSift`，MSI 使用整机的 `%ProgramFiles%\FaultSift`。检查卸载项的作用域和版本，以及桌面和开始菜单快捷方式指向的程序哈希。
@@ -66,9 +70,9 @@ v0.1.0 的 Windows 安装包和主程序按未签名方式准备。发布说明�
 
 `$exe` 为已测主程序的路径，`$report` 为对应驱动生成的 `run.json`。同时传入 `-BundlePath $installer` 可检查两份许可文件和未签名状态。
 
-## 发布前待确认
+## 正式分发核对
 
 - 核对选定安装包、随附源码材料及第三方声明，补齐对外说明中的下载地址和校验值。
 - 核对最终分发包的安装、启动、打开日志、卸载和 WebView2 依赖处理。按验收记录补测未覆盖的安装路径。
-- 获得合并授权后核对最终提交、三个 CI 任务和版本号。使用最终源码构建并复核分发文件，在签名等处理结束后生成校验清单。
+- 核对合并授权、最终提交、三个 CI 任务和版本号。标签指向已验证的提交。下载标签验收任务的两个产物，取出实际安装包，逐个比对验收记录中的 SHA-256。用这两个安装包和随附材料生成 `SHA256SUMS.txt`，每个发布文件都要与清单相符。
 - 打标签和发布 GitHub Release 分别需要明确授权。

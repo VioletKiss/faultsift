@@ -50,7 +50,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Evidence') {
 
 if (!$IsWindows -or ![Environment]::Is64BitProcess -or $env:GITHUB_ACTIONS -cne 'true' -or
     $env:TRIAL_HOST -cne 'github-hosted' -or $env:GITHUB_EVENT_NAME -cne 'push' -or
-    $env:GITHUB_REF -cne 'refs/heads/release/v0.1.0') {
+    $env:GITHUB_REF -cnotin 'refs/heads/release/v0.1.0', 'refs/tags/v0.1.0') {
     throw 'Installation is restricted to the hosted Windows release workflow'
 }
 
@@ -163,11 +163,14 @@ try {
     $stage = 'post-uninstall'
     $after = Get-WebViewRuntime
     if ($after -eq 'absent') { throw 'WebView2 missing after uninstall' }
+    if ((Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash -ne $digest) {
+        throw 'The installer changed during the test'
+    }
     $kept = Test-Path -LiteralPath $settings
     $runtime = "$before -> $during -> $after"
     $result = "$Format x64 0.1.0 unsigned | LICENSE and THIRD-PARTY-NOTICES.txt verified | Package SHA-256 $digest | Installed SHA-256 $installed | WebView2 $runtime | 8 recovery checks and 4 profiles passed | Uninstalled | Settings key retained $kept"
     Write-Host $result
-    Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Value @("digest=$digest", "webview=$runtime", "kept=$kept", "result=$result")
+    Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Value @("filename=$bundle", "digest=$digest", "webview=$runtime", "kept=$kept", "result=$result")
 } catch {
     Write-Host "::error::FaultSift $Format failed during $stage. $($_.Exception.Message)"
     throw

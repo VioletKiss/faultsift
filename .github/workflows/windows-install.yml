@@ -3,6 +3,7 @@ name: Windows installer acceptance
 on:
   push:
     branches: [release/v0.1.0]
+    tags: [v0.1.0]
 
 permissions:
   contents: read
@@ -36,7 +37,13 @@ jobs:
         env:
           CARGO_TERM_COLOR: always
       - name: Build locked ${{ matrix.format }} installer
-        run: pnpm tauri build --ci --bundles ${{ matrix.format }} -- --locked
+        shell: pwsh
+        run: |
+          $env:CARGO_ENCODED_RUSTFLAGS = @(
+            "--remap-path-prefix=$env:USERPROFILE=/build/user"
+            "--remap-path-prefix=$env:GITHUB_WORKSPACE=/src/faultsift"
+          ) -join [char]31
+          pnpm tauri build --ci --bundles ${{ matrix.format }} -- --locked
       - name: Install, open synthetic logs and uninstall
         id: trial
         shell: pwsh
@@ -47,6 +54,16 @@ jobs:
         shell: pwsh
         env:
           RESULT: ${{ steps.trial.outputs.result }}
+          TESTED_FILE: ${{ steps.trial.outputs.filename }}
         run: |
-          if (!$env:RESULT) { throw 'Missing installer results' }
+          if (!$env:RESULT -or !$env:TESTED_FILE) { throw 'Missing installer results' }
           Add-Content -Encoding utf8 -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $env:RESULT
+      - name: Retain the tested installer for the release tag
+        if: github.ref == 'refs/tags/v0.1.0'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: FaultSift_0.1.0_x64-${{ matrix.format }}
+          path: target/release/bundle/${{ matrix.format }}/${{ steps.trial.outputs.filename }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
