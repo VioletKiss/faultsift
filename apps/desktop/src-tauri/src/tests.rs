@@ -433,12 +433,53 @@ fn evidence_uses_the_selected_offset_timestamp_and_keeps_invalid_time_unavailabl
     assert_eq!(location["exact"]["start"], -60);
     let evidence = |sample| tauri::ipc::InvokeError::from(d.evidence(0, sample, 0).unwrap()).0;
     assert_eq!(evidence(Sample::First)["sampleMinute"]["start"], -60);
+    assert_eq!(
+        evidence(Sample::First)["sampleTime"],
+        "1970-01-01 00:59:59.999 UTC+01:00"
+    );
+    assert!(evidence(Sample::Last).get("sampleTime").unwrap().is_null());
     assert!(
         evidence(Sample::Last)
             .get("sampleMinute")
             .unwrap()
             .is_null()
     );
+}
+
+#[test]
+fn sample_clock_preserves_fraction_and_signed_offset_across_utc_date_changes() {
+    for (header, clock, minute) in [
+        (
+            "1970-01-01T00:00:02.007+05:45",
+            "1970-01-01 00:00:02.007 UTC+05:45",
+            -20700,
+        ),
+        (
+            "1969-12-31T23:45:02.030-00:30",
+            "1969-12-31 23:45:02.030 UTC-00:30",
+            900,
+        ),
+        (
+            "1970-01-01T00:00:00.000Z",
+            "1970-01-01 00:00:00.000 UTC+00:00",
+            0,
+        ),
+        (
+            "1970-01-01T00:00:00.000-00:00",
+            "1970-01-01 00:00:00.000 UTC+00:00",
+            0,
+        ),
+    ] {
+        let log = format!(
+            "{header} ERROR [ctx] 1 --- [app] [worker] {:40} : message\n",
+            "L"
+        );
+        let f = Fixture::new(log.as_bytes());
+        let d = Document::open(&f.0, Profile::SpringModern, &OpenJob::default()).unwrap();
+        let data = tauri::ipc::InvokeError::from(d.evidence(0, Sample::First, 0).unwrap()).0;
+        assert_eq!(data["sampleTime"], clock);
+        assert_eq!(data["sampleMinute"]["start"], minute);
+    }
 }
 
 #[test]
@@ -471,6 +512,10 @@ fn evidence_end_page_is_relative_to_each_sample_and_excludes_following_context()
     ] {
         let context = tauri::ipc::InvokeError::from(d.evidence(0, sample, page).unwrap()).0;
         assert_eq!(context["sampleMinute"]["start"], minute);
+        assert_eq!(
+            context["sampleTime"],
+            format!("1970-01-01 00:{:02}:00.000", minute / 60)
+        );
         assert_eq!(context["sampleStart"], start.to_string());
         assert_eq!(context["sampleEnd"], end.to_string());
         assert_eq!(context["selectedStart"], context["selectedEnd"]);

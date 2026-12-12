@@ -96,6 +96,7 @@ export type Evidence = {
   invalidUtf8: number | null;
   sampleEndPage: number;
   sampleMinute: ActivityMinute | null;
+  sampleTime: string | null;
   classSpans: { kind: ClassKind; start: number; end: number }[];
   firstLine: string;
   lastLine: string;

@@ -722,7 +722,8 @@ kbd {
   font-size: 0.85rem;
   color: var(--muted);
 }
-.sample-minute time {
+.sample-minute time,
+.sample-clock {
   color: #20324a;
   font-variant-numeric: tabular-nums;
 }

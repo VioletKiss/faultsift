@@ -9,7 +9,7 @@ use faultsift_core::{
 use faultsift_file_access::{
     ByteLength, ByteOffset, ByteRange, FileAccessOptions, FileSnapshot, SnapshotValidation,
 };
-use faultsift_java_parser::{ExceptionStatus, JavaLogProfile};
+use faultsift_java_parser::{ExceptionStatus, JavaLogProfile, ParsedTimestamp, TimestampTimezone};
 use faultsift_line_access::ScanOptions;
 use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Arc};
@@ -195,6 +195,7 @@ pub(crate) struct Evidence {
     class_spans: Vec<ClassSpan>,
     pub sample_end_page: u64,
     sample_minute: Option<MinuteTarget>,
+    sample_time: Option<String>,
     pub first_line: String,
     pub last_line: String,
     pub previous: bool,
@@ -531,12 +532,37 @@ impl Document {
             class_spans,
             sample_end_page: sample_end_page(sample.bytes.length().get()),
             sample_minute,
+            sample_time: sample.timestamp.parsed.map(sample_time),
             first_line: (sample.lines.start().get() + 1).to_string(),
             last_line: sample.lines.end().get().to_string(),
             previous: start > 0,
             next: end < len,
         })
     }
+}
+
+// Preserve the header's wall clock. The separate timeline target may use UTC.
+fn sample_time(time: ParsedTimestamp) -> String {
+    let local = time.local();
+    let zone = match time.timezone() {
+        TimestampTimezone::UnspecifiedTimezone => String::new(),
+        TimestampTimezone::ExplicitOffset { seconds } => {
+            let sign = if seconds < 0 { '-' } else { '+' };
+            let minutes = seconds.unsigned_abs() / 60;
+            format!(" UTC{sign}{:02}:{:02}", minutes / 60, minutes % 60)
+        }
+    };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:0width$}{zone}",
+        local.year,
+        local.month,
+        local.day,
+        local.hour,
+        local.minute,
+        local.second,
+        time.fractional_value(),
+        width = usize::from(time.fractional_precision()),
+    )
 }
 
 fn sample_end_page(length: u64) -> u64 {

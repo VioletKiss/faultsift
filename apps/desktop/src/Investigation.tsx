@@ -836,11 +836,13 @@ function revealSource(
 }
 function SampleMinute({
   target,
+  sampleTime,
   bucket,
   utc,
   locate,
 }: {
   target: ActivityMinute | null;
+  sampleTime: string | null;
   bucket: number | null;
   utc: boolean;
   locate: Locate;
@@ -850,6 +852,12 @@ function SampleMinute({
     <div className="sample-minute" role="group" aria-label="全文件样本时间">
       {target ? (
         <>
+          {sampleTime && (
+            <span>
+              样本时间 <span className="sample-clock">{sampleTime}</span>
+              {!utc && " 日志本地时间"}
+            </span>
+          )}
           <span>
             样本分钟 <time>{stamp(target.start).slice(0, -3)}</time> ·{" "}
             {utc ? "UTC" : "日志本地时间"}
@@ -1027,6 +1035,7 @@ function SourcePanel({
           <>
             <SampleMinute
               target={data.sampleMinute}
+              sampleTime={data.sampleTime}
               bucket={bucket}
               utc={doc.utc}
               locate={locate}
