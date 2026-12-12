@@ -4,6 +4,13 @@ import { Investigation } from "./Investigation";
 import { OpenProgress } from "./OpenProgress";
 import "./App.css";
 
+const profileLabels: Record<Profile, string> = {
+  springModern: "Spring Boot Modern",
+  springClassic: "Spring Boot Classic",
+  logback: "Logback",
+  log4j2: "Log4j2",
+};
+
 export default function App() {
   const [profile, setProfile] = useState<Profile>("springModern");
   const [doc, setDoc] = useState<Summary | null>(null),
@@ -69,16 +76,17 @@ export default function App() {
   const controls = (
     <div className="open-controls">
       <label>
-        日志格式
+        {doc ? "下次打开的日志格式" : "日志格式"}
         <select
           value={profile}
           disabled={busy}
           onChange={(e) => setProfile(e.target.value as Profile)}
         >
-          <option value="springModern">Spring Boot Modern</option>
-          <option value="springClassic">Spring Boot Classic</option>
-          <option value="logback">Logback</option>
-          <option value="log4j2">Log4j2</option>
+          {Object.entries(profileLabels).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
         </select>
       </label>
       <button
@@ -136,7 +144,24 @@ export default function App() {
         </div>
       )}
       {doc ? (
-        <Investigation doc={doc} key={doc.id} open={open} busy={busy} />
+        <Investigation
+          doc={doc}
+          key={doc.id}
+          open={open}
+          busy={busy}
+          profileInfo={
+            <p className="profile-info" aria-live="polite" aria-atomic="true">
+              <span className="current-profile">
+                当前格式 {profileLabels[doc.profile]}
+              </span>
+              {profile !== doc.profile && (
+                <span className="next-profile">
+                  下次打开 {profileLabels[profile]}
+                </span>
+              )}
+            </p>
+          }
+        />
       ) : (
         <main className="landing">
           <section className="open-card">

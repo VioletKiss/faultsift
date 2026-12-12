@@ -34,6 +34,8 @@ export type MinuteLookup = {
 export type Summary = {
   id: string;
   name: string;
+  profile: Profile;
+  noHeaders: boolean;
   bytes: string;
   events: string;
   groups: number;

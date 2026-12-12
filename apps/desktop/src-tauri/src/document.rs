@@ -20,7 +20,7 @@ const PREVIEW_BYTES: usize = 192;
 const CHUNK: u64 = 8192;
 const WIDTH: i64 = 60;
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Profile {
     SpringModern,
@@ -38,11 +38,23 @@ impl From<Profile> for JavaLogProfile {
         }
     }
 }
+impl From<JavaLogProfile> for Profile {
+    fn from(p: JavaLogProfile) -> Self {
+        match p {
+            JavaLogProfile::SpringBootModern => Self::SpringModern,
+            JavaLogProfile::SpringBootClassic => Self::SpringClassic,
+            JavaLogProfile::LogbackDateThreadLevelLogger => Self::Logback,
+            JavaLogProfile::Log4j2DateThreadLevelLogger => Self::Log4j2,
+        }
+    }
+}
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Summary {
     pub id: String,
     name: String,
+    profile: Profile,
+    no_headers: bool,
     bytes: String,
     events: String,
     groups: usize,
@@ -289,11 +301,14 @@ impl Document {
     }
     pub fn summary(&self, id: String) -> Summary {
         let set = self.timeline.patterns();
+        let counts = set.counts();
         Summary {
             id,
             name: self.name.clone(),
+            profile: set.profile().into(),
+            no_headers: counts.events > 0 && counts.events == counts.fallback,
             bytes: self.snapshot.len().get().to_string(),
-            events: set.counts().events.to_string(),
+            events: counts.events.to_string(),
             groups: set.len(),
             utc: self.timeline.axis() == TimeAxis::Utc,
             missing: self.timeline.missing_time().events.to_string(),

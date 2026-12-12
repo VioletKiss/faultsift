@@ -301,14 +301,33 @@ html:has(.patterns) {
   overflow-wrap: anywhere;
 }
 .file-kicker,
+.profile-info,
 .file-meta,
 .panel header p,
 .no-source p {
   color: var(--muted);
   font-size: 0.85rem;
 }
-.file-kicker {
+.file-kicker,
+.profile-info {
   margin-bottom: 3px;
+}
+.profile-info {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 14px;
+}
+.next-profile {
+  color: var(--accent);
+  font-weight: 600;
+}
+.format-hint {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  line-height: 1.6;
+  color: #183e71;
+  background: #e0edfd;
+  border-left: 3px solid var(--accent);
 }
 .file-meta {
   display: flex;
@@ -352,6 +371,9 @@ html:has(.patterns) {
 }
 .recovery button {
   margin-top: 20px;
+}
+.recovery .profile-info {
+  margin-top: 10px;
 }
 .panel header {
   display: flex;

@@ -14,6 +14,8 @@ import type { Group, Progress, Summary } from "./api";
 const doc: Summary = {
   id: "12",
   name: "service.log",
+  profile: "springModern",
+  noHeaders: false,
   bytes: "9007199254740993",
   events: "41",
   groups: 1,
@@ -2845,7 +2847,7 @@ describe("desktop investigation", () => {
         case "begin_open":
           return;
         case "open_log":
-          return doc;
+          return { ...doc, profile: "springClassic" };
         case "timeline_page":
           return {
             total: 1,
@@ -2898,6 +2900,8 @@ describe("desktop investigation", () => {
       "open_log",
       expect.objectContaining({ profile: "springClassic" }),
     );
+    expect(screen.getByText("当前格式 Spring Boot Classic")).toBeVisible();
+    expect(screen.queryByText(/^下次打开 /)).toBeNull();
     fireEvent.click(
       await screen.findByRole("button", { name: /1970-01-01 00:01/ }),
     );
@@ -2956,6 +2960,7 @@ describe("desktop investigation", () => {
     expect(
       await screen.findByRole("heading", { name: "打开日志" }),
     ).toBeVisible();
+    expect(screen.getByLabelText("日志格式")).toHaveValue("springClassic");
   });
   it("discards an old filter response and preserves the ready file after cancelling replacement", async () => {
     const old = deferred<unknown>(),
@@ -2990,8 +2995,13 @@ describe("desktop investigation", () => {
     fireEvent.click(await screen.findByRole("button", { name: /1970-01-01/ }));
     expect(await screen.findByText("orders.Service")).toBeVisible();
     old.resolve({ total: 1, rows: [{ ...group, logger: "obsolete" }] });
+    const selector = screen.getByLabelText("下次打开的日志格式");
+    fireEvent.change(selector, { target: { value: "log4j2" } });
     fireEvent.click(screen.getByRole("button", { name: /打开日志/ }));
-    fireEvent.click(await screen.findByRole("button", { name: "取消" }));
+    const cancel = await screen.findByRole("button", { name: "取消" });
+    expect(selector).toBeDisabled();
+    expect(screen.getByText("当前格式 Spring Boot Modern")).toBeVisible();
+    fireEvent.click(cancel);
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "取消" })).toBeNull(),
     );
@@ -3000,6 +3010,9 @@ describe("desktop investigation", () => {
       expect.objectContaining({ request: expect.any(String) }),
     );
     expect(screen.getByText("service.log")).toBeVisible();
+    expect(selector).toHaveValue("log4j2");
+    expect(screen.getByText("当前格式 Spring Boot Modern")).toBeVisible();
+    expect(screen.getByText("下次打开 Log4j2")).toBeVisible();
     expect(screen.queryByText("obsolete")).toBeNull();
   });
   it("reports an open error and allows retry", async () => {
@@ -3011,12 +3024,14 @@ describe("desktop investigation", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("日志已变化");
     expect(screen.getByRole("button", { name: /打开日志/ })).toBeEnabled();
   });
-  it("retains the selected evidence on a failed replacement and dismisses its alert", async () => {
+  it("keeps the active format and selected evidence until a replacement succeeds", async () => {
     let opens = 0;
     const invoke = bridge((cmd) => {
       if (cmd === "open_log") {
         if (++opens === 1) return doc;
-        throw changed;
+        if (opens === 2) throw changed;
+        if (opens === 3) return null;
+        return { ...doc, id: "13", name: "next.log", profile: "logback" };
       }
       if (cmd === "timeline_page") return timeline;
       if (cmd === "pattern_page") return patterns;
@@ -3031,20 +3046,82 @@ describe("desktop investigation", () => {
       await screen.findByRole("button", { name: /orders.Service/ }),
     );
     fireEvent.click(await screen.findByRole("button", { name: "十六进制" }));
+    const source = screen.getByLabelText("日志原文");
+    const selector = screen.getByLabelText("下次打开的日志格式");
+    function expectOriginal() {
+      expect(screen.getByText("当前格式 Spring Boot Modern")).toBeVisible();
+      expect(screen.getByText("下次打开 Logback")).toBeVisible();
+      expect(screen.getByLabelText("日志原文")).toBe(source);
+      expect(source).toHaveTextContent("41");
+    }
+    const before = invoke.mock.calls.length;
+    fireEvent.change(selector, { target: { value: "logback" } });
+    expect(invoke).toHaveBeenCalledTimes(before);
+    expectOriginal();
     openFile();
     expect(await screen.findByRole("alert")).toHaveTextContent("打开日志失败");
+    expectOriginal();
     expect(screen.getByRole("button", { name: "关闭提示" })).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "关闭提示" }));
     expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
     expect(screen.queryByRole("alert")).toBeNull();
+    openFile();
+    await waitFor(() => expect(selector).toBeEnabled());
+    expectOriginal();
     expect(
       screen.getByRole("button", { name: /^1970-01-01 00:01/ }),
     ).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByLabelText("日志原文")).toHaveTextContent("41");
     expect(
       invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
     ).toHaveLength(1);
+    openFile();
+    await screen.findByText("next.log");
+    expect(screen.getByText("当前格式 Logback")).toBeVisible();
+    expect(screen.queryByText(/^下次打开 /)).toBeNull();
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === "open_log")
+        .map(([, a]) => a.profile),
+    ).toEqual(["springModern", "logback", "logback", "logback"]);
   });
+  it.each([
+    ["fallback only", "1", "1", "0", true],
+    ["malformed header", "1", "0", "1", false],
+    ["INFO only", "1", "0", "0", false],
+    ["mixed", "2", "1", "0", false],
+  ] as const)(
+    "uses header recognition for the format hint on %s logs",
+    async (_, events, missing, invalid, noHeaders) => {
+      bridge((cmd) => {
+        if (cmd === "open_log")
+          return {
+            ...doc,
+            profile: "log4j2",
+            groups: 0,
+            events,
+            missing,
+            invalid,
+            noHeaders,
+          };
+        if (cmd === "pattern_page" || cmd === "timeline_page")
+          return { total: 0, rows: [] };
+      });
+      render(<App />);
+      fireEvent.change(screen.getByLabelText("日志格式"), {
+        target: { value: "log4j2" },
+      });
+      openFile();
+      await screen.findByText("当前格式 Log4j2");
+      await screen.findByText("此范围没有符合条件的模式。");
+      expect(screen.queryByRole("alert")).toBeNull();
+      if (noHeaders) {
+        const hint = screen.getByRole("note");
+        expect(hint).toHaveTextContent("未识别到日志头");
+        expect(hint).toHaveTextContent(/格式.*重新/);
+      } else expect(screen.queryByText(/未识别到日志头/)).toBeNull();
+    },
+  );
   it("only retries the failed timeline page on request and hides transport diagnostics", async () => {
     let reads = 0;
     const invoke = bridge((cmd, args) => {
@@ -3192,9 +3269,17 @@ describe("desktop investigation", () => {
   it("closes an expired session and blocks overlapping picker requests", async () => {
     const close = deferred<void>();
     const invoke = bridge((cmd) => {
-      if (cmd === "open_log") return doc;
+      if (cmd === "open_log")
+        return {
+          ...doc,
+          events: "1",
+          missing: "1",
+          invalid: "0",
+          groups: 0,
+          noHeaders: true,
+        };
       if (cmd === "timeline_page") throw expired;
-      if (cmd === "pattern_page") return patterns;
+      if (cmd === "pattern_page") return { total: 0, rows: [] };
       if (cmd === "close_log")
         return close.promise.then(() => {
           throw expired;
@@ -3205,6 +3290,7 @@ describe("desktop investigation", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "文件会话已失效",
     );
+    expect(screen.queryByText(/未识别到日志头/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "关闭文件" }));
     expect(screen.getByRole("button", { name: "正在关闭…" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "重新选择文件" })).toBeDisabled();
@@ -3241,6 +3327,8 @@ describe("desktop investigation", () => {
     ).toBeVisible();
     await act(async () => late.resolve());
     expect(screen.getByRole("status")).toHaveTextContent("0 字节");
+    expect(screen.getByText("当前格式 Spring Boot Modern")).toBeVisible();
+    expect(screen.queryByText(/未识别到日志头/)).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(invoke.mock.calls.some(([, args]) => args.id === "13")).toBe(false);
   });

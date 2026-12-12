@@ -396,6 +396,66 @@ fn minute_lookup_returns_only_exact_or_adjacent_occupied_rows_across_pages() {
 }
 
 #[test]
+fn summary_identifies_the_profile_used_to_parse_the_document() {
+    for (profile, name, log) in [
+        (
+            Profile::SpringModern,
+            "springModern",
+            format!(
+                "1970-01-01T00:00:00.000Z ERROR [ctx] 1 --- [app] [main] {:40} : failed",
+                "L"
+            ),
+        ),
+        (
+            Profile::SpringClassic,
+            "springClassic",
+            row(0, "L", "failed"),
+        ),
+        (
+            Profile::Logback,
+            "logback",
+            "1970-01-01 00:00:00,000 [main] ERROR L - failed".into(),
+        ),
+        (
+            Profile::Log4j2,
+            "log4j2",
+            "1970-01-01 00:00:00.000 [main] ERROR L - failed".into(),
+        ),
+    ] {
+        let file = Fixture::new(log.as_bytes());
+        let doc = Document::open(&file.0, profile, &OpenJob::default()).unwrap();
+        let summary = tauri::ipc::InvokeError::from(doc.summary("1".into())).0;
+        assert_eq!(summary["profile"], name);
+        assert_eq!(summary["noHeaders"], false, "{name}");
+        assert_eq!(summary["invalid"], "0", "{name}");
+        assert_eq!(summary["groups"], 1, "{name}");
+    }
+}
+
+#[test]
+fn summary_flags_only_nonempty_all_fallback_results() {
+    let info = row(0, "L", "started").replace("ERROR", " INFO");
+    let malformed = info.replace("1970-01-01", "1970-02-30");
+    let mixed = format!("preamble\r\n{info}");
+    for (log, events, missing, invalid, no_headers) in [
+        ("", "0", "0", "0", false),
+        ("unrecognized\r\nmore", "1", "1", "0", true),
+        (&info, "1", "0", "0", false),
+        (&malformed, "1", "0", "1", false),
+        (&mixed, "2", "1", "0", false),
+    ] {
+        let file = Fixture::new(log.as_bytes());
+        let summary = tauri::ipc::InvokeError::from(file.document().summary("1".into())).0;
+        assert_eq!(summary["profile"], "springClassic");
+        assert_eq!(summary["groups"], 0);
+        assert_eq!(summary["events"], events, "{log}");
+        assert_eq!(summary["missing"], missing, "{log}");
+        assert_eq!(summary["invalid"], invalid, "{log}");
+        assert_eq!(summary["noHeaders"], no_headers, "{log}");
+    }
+}
+
+#[test]
 fn peak_summary_uses_sparse_pages_for_both_severities() {
     let mut log = String::new();
     for minute in (0..34).step_by(2) {

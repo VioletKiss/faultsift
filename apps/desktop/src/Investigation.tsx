@@ -1320,10 +1320,12 @@ export function Investigation({
   doc,
   open,
   busy,
+  profileInfo,
 }: {
   doc: Summary;
   open: () => void;
   busy: boolean;
+  profileInfo: ReactNode;
 }) {
   // App keys this subtree by session ID. A failed replacement keeps this
   // investigation, while a successful one starts with no retired state.
@@ -1374,6 +1376,7 @@ export function Investigation({
                 "文件大小为 0 字节。请选择包含日志内容的文件。"}
             </p>
           </div>
+          {profileInfo}
           <button className="primary" disabled={busy} onClick={open}>
             重新选择文件
           </button>
@@ -1385,7 +1388,7 @@ export function Investigation({
     <main className="workbench">
       <div className="file-heading">
         <div>
-          <p className="file-kicker">当前日志</p>
+          {profileInfo}
           <h1>{doc.name}</h1>
         </div>
         <div className="file-meta">
@@ -1398,6 +1401,11 @@ export function Investigation({
           <span>{number(doc.bytes)} 字节</span>
         </div>
       </div>
+      {doc.noHeaders && (
+        <p className="format-hint" role="note">
+          未识别到日志头。请核对上方的日志格式，选择匹配的格式后重新打开文件。
+        </p>
+      )}
       <div className="columns">
         <TimelinePanel
           doc={doc}
@@ -1459,7 +1467,11 @@ export function Investigation({
       ) : (
         <section className="panel no-source">
           <h2>原文上下文</h2>
-          <p>选择一个故障模式以查看原始日志。</p>
+          <p>
+            {doc.groups
+              ? "选择一个故障模式以查看原始日志。"
+              : "当前日志没有可查看的故障模式样本。"}
+          </p>
         </section>
       )}
     </main>
