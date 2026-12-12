@@ -11,3 +11,7 @@ faultsift-file-access = { path = "../faultsift-file-access" }
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "java_parser"
+harness = false

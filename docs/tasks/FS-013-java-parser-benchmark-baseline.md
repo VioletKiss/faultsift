@@ -1,7 +1,7 @@
 # FS-013: Java Parser Benchmark Baseline
 
-- Status: Proposed
-- Owner: Unassigned
+- Status: In verification
+- Owner: Codex
 - Related ADRs: ADR-0003, ADR-0004, ADR-0005
 - Roadmap stage: M3 — Java Parsing
 
