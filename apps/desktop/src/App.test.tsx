@@ -56,6 +56,7 @@ const evidence = {
   bytes: [65],
   selectedStart: 0,
   selectedEnd: 1,
+  sampleEndPage: 0,
   firstLine: "1",
   lastLine: "1",
   previous: false,
@@ -95,6 +96,109 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe("desktop investigation", () => {
+  it("jumps straight to the last sample page, retries it and distinguishes following bytes", async () => {
+    let fail = true;
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page") {
+        const page = Number(args.page);
+        const base = {
+          ...evidence,
+          previous: true,
+          sampleEndPage: 12,
+          start: String(8192 * (page + 1)),
+        };
+        if (page === 12) {
+          if (fail) {
+            fail = false;
+            throw temporary;
+          }
+          return { ...base, bytes: [255, 66] };
+        }
+        return base;
+      }
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    await screen.findByText("样本第 1 / 13 段");
+    const tail = () =>
+      fireEvent.click(screen.getByRole("button", { name: "样本末尾" }));
+    fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+    tail();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "重试读取原文" }),
+    );
+    const source = await screen.findByLabelText("日志原文");
+    expect(source).toHaveFocus();
+    expect(source).toHaveTextContent("ff 42");
+    expect(source.querySelector("mark")).toHaveTextContent(/^ff$/);
+    expect(screen.getByText("样本第 13 / 13 段")).toBeVisible();
+    tail();
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+    await screen.findByText("样本之后");
+    fireEvent.click(screen.getByRole("button", { name: "回到样本" }));
+    await screen.findByText("样本第 1 / 13 段");
+    fireEvent.click(screen.getByRole("button", { name: /上一段/ }));
+    await screen.findByText("样本之前");
+    tail();
+    await screen.findByText("样本第 13 / 13 段");
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === "source_page")
+        .map(([, args]) => args.page),
+    ).toEqual([0, 12, 12, 13, 0, -1, 12]);
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "pattern_activity"),
+    ).toHaveLength(1);
+  });
+
+  it("does not focus a late tail over another control or publish one after switching samples", async () => {
+    const late = deferred<unknown>(),
+      retired = deferred<void>();
+    let reads = 0;
+    const long = { ...evidence, sampleEndPage: 6 };
+    bridge((cmd, args) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page") {
+        if (args.sample === "last") return { ...evidence, bytes: [66] };
+        if (args.page === 0) return long;
+        return ++reads === 1
+          ? late.promise
+          : retired.promise.then(() => {
+              throw changed;
+            });
+      }
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "样本末尾" }));
+    const last = screen.getByRole("button", { name: "末个样本" });
+    last.focus();
+    await act(async () => late.resolve({ ...long, bytes: [67] }));
+    expect(last).toHaveFocus();
+    expect(screen.getByLabelText("日志原文")).toHaveTextContent("C");
+    fireEvent.click(screen.getByRole("button", { name: "回到样本" }));
+    fireEvent.click(await screen.findByRole("button", { name: "样本末尾" }));
+    fireEvent.click(last);
+    await act(async () => retired.resolve());
+    expect(screen.getByLabelText("日志原文")).toHaveTextContent("B");
+    expect(screen.queryByRole("button", { name: "样本末尾" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("steps through sparse minutes and reveals the same global row without reloading evidence", async () => {
     const middle = deferred<unknown>();
     const row = { ...group, index: 40 };
@@ -943,6 +1047,7 @@ describe("desktop investigation", () => {
             bytes: [65, 0, 255],
             selectedStart: 0,
             selectedEnd: 1,
+            sampleEndPage: 0,
             firstLine: "21",
             lastLine: "23",
             previous: true,

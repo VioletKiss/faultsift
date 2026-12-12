@@ -128,6 +128,7 @@ pub(crate) struct Evidence {
     pub bytes: Vec<u8>,
     pub selected_start: usize,
     pub selected_end: usize,
+    pub sample_end_page: u64,
     pub first_line: String,
     pub last_line: String,
     pub previous: bool,
@@ -373,12 +374,18 @@ impl Document {
             bytes,
             selected_start: (anchor.clamp(start, end) - start) as usize,
             selected_end: (sample.bytes.end().get().clamp(start, end) - start) as usize,
+            sample_end_page: sample_end_page(sample.bytes.length().get()),
             first_line: (sample.lines.start().get() + 1).to_string(),
             last_line: sample.lines.end().get().to_string(),
             previous: start > 0,
             next: end < len,
         })
     }
+}
+
+fn sample_end_page(length: u64) -> u64 {
+    // The last included byte determines the nominal page, even if UTF-8 shifts its start.
+    length.saturating_sub(1) / CHUNK
 }
 
 fn source_window(anchor: u64, page: i64, len: u64) -> Reply<std::ops::Range<u64>> {
@@ -402,6 +409,13 @@ mod tests {
         });
         assert_eq!(peak.page, 1);
         assert_eq!(peak.count, "9007199254740993");
+    }
+
+    #[test]
+    fn sample_end_pages_are_exact_even_for_u64_lengths() {
+        assert_eq!(sample_end_page(2 * CHUNK), 1);
+        assert_eq!(sample_end_page((1_u64 << 53) + 1), 1_u64 << 40);
+        assert_eq!(sample_end_page(u64::MAX), (1_u64 << 51) - 1);
     }
 
     #[test]

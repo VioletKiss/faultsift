@@ -71,6 +71,7 @@ export type Evidence = {
   bytes: number[];
   selectedStart: number;
   selectedEnd: number;
+  sampleEndPage: number;
   firstLine: string;
   lastLine: string;
   previous: boolean;

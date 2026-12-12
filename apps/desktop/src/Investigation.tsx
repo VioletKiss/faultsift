@@ -497,10 +497,23 @@ function bytesText(bytes: number[], hex: boolean) {
         Uint8Array.from(bytes),
       );
 }
-function Original({ data, hex }: { data: Evidence; hex: boolean }) {
+function Original({
+  data,
+  hex,
+  source,
+}: {
+  data: Evidence;
+  hex: boolean;
+  source: Ref<HTMLPreElement>;
+}) {
   const { bytes, selectedStart: a, selectedEnd: b } = data;
   return (
-    <pre className="source-text" tabIndex={0} aria-label="日志原文">
+    <pre
+      ref={source}
+      className="source-text"
+      tabIndex={0}
+      aria-label="日志原文"
+    >
       {bytesText(bytes.slice(0, a), hex)}
       {hex && a > 0 && a < bytes.length ? " " : ""}
       <mark>{bytesText(bytes.slice(a, b), hex)}</mark>
@@ -577,6 +590,20 @@ function Activity({
     </aside>
   );
 }
+function revealTail(source: HTMLPreElement | null, focus: boolean) {
+  const mark = source?.querySelector("mark");
+  if (!source || !mark) return;
+  // The remainder of this page can belong to a different event. Align
+  // the end of the selection, not the bottom of the entire page.
+  source.scrollTop +=
+    mark.getBoundingClientRect().bottom -
+    source.getBoundingClientRect().bottom +
+    8;
+  if (focus) {
+    source.focus({ preventScroll: true });
+    source.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }
+}
 function SourcePanel({
   doc,
   group,
@@ -591,6 +618,9 @@ function SourcePanel({
   const [sample, setSample] = useState<Sample>("first"),
     [page, setPage] = useState(0),
     [hex, setHex] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const source = useRef<HTMLPreElement>(null);
+  const pendingTail = useRef(false);
   const res = useRead(
     useCallback(
       () =>
@@ -600,11 +630,18 @@ function SourcePanel({
     invalidate,
   );
   const data = res.data;
+  useLayoutEffect(() => {
+    if (!data || !pendingTail.current) return;
+    pendingTail.current = false;
+    revealTail(source.current, document.activeElement === heading.current);
+  }, [data]);
   return (
     <section className="panel evidence">
       <header>
         <div>
-          <h2>原文上下文</h2>
+          <h2 ref={heading} tabIndex={-1}>
+            原文上下文
+          </h2>
           <p>{group.logger} · 全文件样本</p>
         </div>
         <div className="segmented" aria-label="全文件样本">
@@ -614,6 +651,7 @@ function SourcePanel({
               aria-pressed={sample === s}
               disabled={s === "last" && group.global === "1"}
               onClick={() => {
+                pendingTail.current = false;
                 setSample(s);
                 setPage(0);
               }}
@@ -636,25 +674,60 @@ function SourcePanel({
               样本行 {data.firstLine}–{data.lastLine} · 字节 [{data.start},{" "}
               {(BigInt(data.start) + BigInt(data.bytes.length)).toString()})
             </span>
+            {data.sampleEndPage > 0 && (
+              <b>
+                {page < 0
+                  ? "样本之前"
+                  : page > data.sampleEndPage
+                    ? "样本之后"
+                    : `样本第 ${page + 1} / ${data.sampleEndPage + 1} 段`}
+              </b>
+            )}
             <button aria-pressed={hex} onClick={() => setHex(!hex)}>
               十六进制
             </button>
           </div>
-          <Original data={data} hex={hex} />
+          <Original data={data} hex={hex} source={source} />
           <div className="source-nav">
             <button disabled={!data.previous} onClick={() => setPage(page - 1)}>
               ← 上一段
             </button>
-            <button disabled={page === 0} onClick={() => setPage(0)}>
-              回到样本
-            </button>
+            <div>
+              <button disabled={page === 0} onClick={() => setPage(0)}>
+                回到样本
+              </button>
+              {data.sampleEndPage > 0 && (
+                <button
+                  title="查看当前样本最后一段的结尾"
+                  onClick={() => {
+                    if (page === data.sampleEndPage) {
+                      revealTail(source.current, true);
+                      return;
+                    }
+                    heading.current?.focus({ preventScroll: true });
+                    pendingTail.current = true;
+                    setPage(data.sampleEndPage);
+                  }}
+                >
+                  样本末尾
+                </button>
+              )}
+            </div>
             <button disabled={!data.next} onClick={() => setPage(page + 1)}>
               下一段 →
             </button>
           </div>
         </>
       ) : (
-        <LoadState label="原文" error={res.error} retry={res.retry} />
+        <LoadState
+          label="原文"
+          error={res.error}
+          retry={() => {
+            if (pendingTail.current)
+              heading.current?.focus({ preventScroll: true });
+            res.retry();
+          }}
+        />
       )}
     </section>
   );

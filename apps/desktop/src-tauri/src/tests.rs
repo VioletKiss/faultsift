@@ -316,6 +316,49 @@ fn peak_summary_uses_sparse_pages_for_both_severities() {
 }
 
 #[test]
+fn evidence_end_page_is_relative_to_each_sample_and_excludes_following_context() {
+    let mut file = b"preamble\n".to_vec();
+    let first_start = file.len();
+    file.extend_from_slice(row(0, "L", "same").as_bytes());
+    file.resize(first_start + 8191, b'a');
+    file.push(b'\n');
+    let last_start = file.len();
+    file.extend_from_slice(row(1, "L", "same").as_bytes());
+    file.resize(last_start + 8191, b'a');
+    file.extend_from_slice(b"\r\n");
+    let following = row(2, "M", "next");
+    file.extend_from_slice(following.as_bytes());
+
+    let f = Fixture::new(&file);
+    let d = f.document();
+    let first = d.evidence(0, Sample::First, 0).unwrap();
+    assert_eq!(first.sample_end_page, 0);
+    assert_eq!(first.selected_end, 8192);
+    assert!(first.next);
+    let last = d.evidence(0, Sample::Last, 0).unwrap();
+    assert_eq!(tauri::ipc::InvokeError::from(last).0["sampleEndPage"], 1);
+    let tail = d.evidence(0, Sample::Last, 1).unwrap();
+    assert_eq!(&tail.bytes[tail.selected_start..tail.selected_end], b"\n");
+    assert_eq!(&tail.bytes[tail.selected_end..], following.as_bytes());
+}
+
+#[test]
+fn evidence_end_page_includes_complete_utf8_scalar_at_eof() {
+    let mut file = row(0, "L", "failed").into_bytes();
+    file.resize(8191, b'a');
+    file.extend_from_slice("界".as_bytes());
+    let f = Fixture::new(&file);
+    let tail = f.document().evidence(0, Sample::First, 1).unwrap();
+    assert_eq!(tail.sample_end_page, 1);
+    assert_eq!(tail.start, "8191");
+    assert_eq!(
+        &tail.bytes[tail.selected_start..tail.selected_end],
+        "界".as_bytes()
+    );
+    assert!(!tail.next);
+}
+
+#[test]
 fn evidence_pages_are_byte_exact_across_unicode_binary_and_long_events() {
     let prefix = b"unheaded\n";
     let mut file = prefix.to_vec();
@@ -331,9 +374,11 @@ fn evidence_pages_are_byte_exact_across_unicode_binary_and_long_events() {
     let d = f.document();
     let before = d.evidence(0, Sample::First, -1).unwrap();
     assert_eq!(&before.bytes, prefix);
+    assert_eq!(before.sample_end_page, 2);
     let mut seen = Vec::new();
     for page in 0..3 {
         let part = d.evidence(0, Sample::First, page).unwrap();
+        assert_eq!(part.sample_end_page, 2);
         assert!(part.bytes.len() <= 8195);
         if page == 0 {
             assert_eq!(part.bytes.len(), 8191);

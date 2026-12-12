@@ -645,6 +645,15 @@ kbd {
 }
 .source-nav {
   justify-content: space-between;
+  flex-wrap: wrap;
+}
+.source-nav div {
+  display: flex;
+  gap: 6px;
+}
+.source-toolbar b {
+  color: #254778;
+  overflow-wrap: anywhere;
 }
 .source-nav button {
   font-size: 0.82rem;
