@@ -19,6 +19,8 @@ const doc: Summary = {
   utc: false,
   missing: "0",
   invalid: "1",
+  errorPeak: null,
+  warnPeak: null,
 };
 const group = {
   index: 0,
@@ -76,6 +78,127 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe("desktop investigation", () => {
+  it("jumps directly to a peak page, reveals its row and keeps evidence on a repeated jump", async () => {
+    const errorPeak = { start: 5700, page: 5, count: "9007199254740993" };
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return { ...doc, utc: true, errorPeak };
+      if (cmd === "timeline_page") {
+        const start = Number(args.page) * 16;
+        return {
+          total: 96,
+          rows: Array.from({ length: 16 }, (_, i) => ({
+            start: (start + i) * 60,
+            warn: "0",
+            error: start + i === 95 ? errorPeak.count : "1",
+            patterns: "1",
+          })),
+        };
+      }
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "source_page") return evidence;
+    });
+    render(<App />);
+    openFile();
+    const jump = await screen.findByRole("button", {
+      name: /定位 ERROR 峰值，9,007,199,254,740,993 次，1970-01-01 01:35 UTC/,
+    });
+    expect(screen.queryByRole("button", { name: /定位 WARN/ })).toBeNull();
+    expect(screen.getByText("整个文件")).toBeVisible();
+    jump.focus();
+    fireEvent.click(jump);
+    const row = (
+      await screen.findByText("1970-01-01 01:35", {
+        selector: ".bucket time",
+      })
+    ).closest("button")!;
+    expect(row).toHaveAttribute("aria-pressed", "true");
+    expect(jump).toHaveFocus();
+    expect(invoke).toHaveBeenCalledWith("pattern_page", {
+      id: doc.id,
+      bucket: 5700,
+      page: 0,
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    expect(await screen.findByLabelText("日志原文")).toBeVisible();
+    Object.defineProperty(row, "offsetTop", { value: 450 });
+    Object.defineProperty(row, "offsetHeight", { value: 30 });
+    Object.defineProperty(row.parentElement!, "clientHeight", { value: 120 });
+    const reveal = vi.fn();
+    Object.defineProperty(row, "scrollIntoView", { value: reveal });
+    jump.focus();
+    fireEvent.click(jump);
+    expect(reveal).toHaveBeenCalledWith({
+      block: "nearest",
+      inline: "nearest",
+    });
+    screen.getByRole("button", { name: "十六进制" }).focus();
+    fireEvent.click(jump);
+    expect(reveal).toHaveBeenCalledTimes(1);
+    expect(row.parentElement!.scrollTop).toBe(360);
+    expect(screen.getByLabelText("日志原文")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "全部时间" }));
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+    expect(await screen.findByText("整个文件")).toBeVisible();
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === "timeline_page")
+        .map(([, args]) => args.page),
+    ).toEqual([0, 5]);
+  });
+
+  it("keeps the latest peak across a late page failure, retry and session replacement", async () => {
+    const late = deferred<void>();
+    const peaks = {
+      errorPeak: { start: 1200, page: 1, count: "4" },
+      warnPeak: { start: 2400, page: 2, count: "9" },
+    };
+    let opens = 0,
+      reads = 0;
+    bridge((cmd, args) => {
+      if (cmd === "open_log")
+        return ++opens === 1 ? { ...doc, ...peaks } : { ...doc, id: "13" };
+      if (cmd === "timeline_page") {
+        if (args.page === 1)
+          return late.promise.then(() => {
+            throw changed;
+          });
+        if (args.page === 2) {
+          if (++reads === 1) throw temporary;
+          return {
+            total: 33,
+            rows: [{ start: 2400, warn: "9", error: "0", patterns: "1" }],
+          };
+        }
+        return { ...timeline, total: 33 };
+      }
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "source_page") return evidence;
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    expect(await screen.findByLabelText("日志原文")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /定位 ERROR 峰值/ }));
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: /定位 WARN 峰值.*日志本地时间/ }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "重试读取时间线" }),
+    );
+    await act(async () => late.resolve());
+    expect(await screen.findByText("33–33 / 33")).toBeVisible();
+    expect(screen.getByText("1970-01-01 00:40:00 起的一分钟")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    openFile();
+    expect(await screen.findByText("整个文件")).toBeVisible();
+    expect(screen.queryByRole("group", { name: "全文件分钟峰值" })).toBeNull();
+  });
+
   it("samples serially, freezes exact counts during cancellation and waits for the worker", async () => {
     vi.useFakeTimers();
     const result = deferred<null>();

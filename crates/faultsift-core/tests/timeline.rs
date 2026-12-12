@@ -199,6 +199,38 @@ fn overlap_and_exact_group_activity_follow_each_logical_event() {
 }
 
 #[test]
+fn severity_peaks_use_earliest_tied_bucket_and_ignore_untimed_counts() {
+    let early = "1969-12-31 23:59:59.000";
+    let late = "1970-01-01 08:00:00.000";
+    let raw = [
+        classic(late, "ERROR", "L", "failed").repeat(2),
+        classic(early, "WARN", "L", "warning"),
+        classic("1970-02-30 00:00:00.000", "ERROR", "L", "failed").repeat(4),
+        classic(early, "ERROR", "L", "failed").repeat(2),
+        classic(late, "WARN", "L", "warning").repeat(3),
+    ]
+    .concat();
+    let f = Fixture::bytes(raw.as_bytes());
+    let t = build_timeline(f.snapshot(), CLASSIC, options(16, 2, 4), &|| false).unwrap();
+    assert_eq!(t.invalid_time().series.error, 4);
+    assert_eq!(
+        t.severity_peaks(),
+        SeverityPeaks {
+            error: Some(SeverityPeak {
+                bucket_index: 0,
+                start_second: -60,
+                count: 2,
+            }),
+            warn: Some(SeverityPeak {
+                bucket_index: 1,
+                start_second: 8 * 3600,
+                count: 3,
+            }),
+        }
+    );
+}
+
+#[test]
 fn explicit_offsets_align_to_utc_with_floor_on_both_sides_of_epoch() {
     let f = Fixture::bytes(
         [
@@ -223,6 +255,8 @@ fn explicit_offsets_align_to_utc_with_floor_on_both_sides_of_epoch() {
         [(-60, 1), (0, 3), (60, 1)]
     );
     assert_eq!(t.invalid_time().series, series(0, 1, 1));
+    assert_eq!(t.severity_peaks().error.unwrap().start_second, 0);
+    assert_eq!(t.severity_peaks().warn, None);
 }
 
 #[test]
@@ -263,6 +297,8 @@ fn fatal_is_only_pattern_activity_and_civil_time_stays_local() {
     assert_eq!(t.axis(), TimeAxis::LocalCivil);
     assert_eq!(t.buckets(-1..0)[0].counts, series(0, 0, 1));
     assert_eq!(t.buckets(0..1)[0].counts, series(0, 1, 1));
+    assert_eq!(t.severity_peaks().error.unwrap().bucket_index, 1);
+    assert_eq!(t.severity_peaks().warn, None);
     let f = Fixture::bytes(b"2000-02-29 00:00:00,000 [main] WARN  L - leap day");
     let t = build_timeline(
         f.snapshot(),
@@ -331,6 +367,7 @@ fn limits_charge_only_new_keys_and_do_not_publish_prefixes() {
         let f = Fixture::bytes(bytes);
         let ready = build_timeline(f.snapshot(), CLASSIC, options(4, 0, 0), &|| false).unwrap();
         assert!(ready.buckets(i64::MIN..i64::MAX).is_empty());
+        assert_eq!(ready.severity_peaks(), SeverityPeaks::default());
     }
 }
 #[test]

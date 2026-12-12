@@ -368,6 +368,43 @@ kbd {
   align-items: center;
   gap: 8px;
 }
+.timeline .rows {
+  position: relative;
+}
+.peaks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 12px 12px;
+}
+.peaks button {
+  flex: 1 1 9rem;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  text-align: left;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.peak-error {
+  color: #9b352d;
+}
+.peak-warn {
+  color: #825409;
+}
+.peaks strong {
+  margin-left: auto;
+  font-size: 0.98rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.peaks time {
+  width: 100%;
+  font: 0.8rem var(--mono);
+  color: var(--muted);
+}
 .bucket-grid {
   grid-template-columns: minmax(115px, 2fr) repeat(3, minmax(36px, 0.72fr));
 }

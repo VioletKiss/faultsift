@@ -78,6 +78,18 @@ pub struct TimeBucket {
     pub start_second: i64,
     pub counts: SeriesCounts,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeverityPeak {
+    /// Zero-based position among all occupied buckets in chronological order.
+    pub bucket_index: usize,
+    pub start_second: i64,
+    pub count: u64,
+}
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SeverityPeaks {
+    pub warn: Option<SeverityPeak>,
+    pub error: Option<SeverityPeak>,
+}
 #[derive(Debug, PartialEq, Eq)]
 pub struct PatternBucket {
     pub start_second: i64,
@@ -153,6 +165,25 @@ impl Timeline {
     }
     pub fn invalid_time(&self) -> UntimedCounts {
         self.invalid
+    }
+    /// Earliest positive maximum per severity, in one pass over sorted, timed buckets.
+    pub fn severity_peaks(&self) -> SeverityPeaks {
+        let mut peaks = SeverityPeaks::default();
+        for (bucket_index, bucket) in self.buckets.iter().enumerate() {
+            for (peak, count) in [
+                (&mut peaks.warn, bucket.counts.warn),
+                (&mut peaks.error, bucket.counts.error),
+            ] {
+                if count > peak.map_or(0, |p| p.count) {
+                    *peak = Some(SeverityPeak {
+                        bucket_index,
+                        start_second: bucket.start_second,
+                        count,
+                    });
+                }
+            }
+        }
+        peaks
     }
     /// All populated buckets intersecting [start, end) on this timeline's axis.
     /// Returns a borrowed empty slice for an empty or reversed window.

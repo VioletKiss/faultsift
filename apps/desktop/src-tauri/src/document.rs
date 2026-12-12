@@ -1,7 +1,10 @@
 use crate::error::Reply;
 use faultsift_core::{
     patterns::{AggregateOptions, PatternBudget, PatternGroup},
-    timeline::{TimeAxis, Timeline, TimelineOptions, build_timeline_with_progress},
+    timeline::{
+        SeverityPeak, SeverityPeaks, TimeAxis, Timeline, TimelineOptions,
+        build_timeline_with_progress,
+    },
 };
 use faultsift_file_access::{
     ByteLength, ByteOffset, ByteRange, FileAccessOptions, FileSnapshot, SnapshotValidation,
@@ -45,6 +48,23 @@ pub(crate) struct Summary {
     utc: bool,
     missing: String,
     invalid: String,
+    error_peak: Option<Peak>,
+    warn_peak: Option<Peak>,
+}
+#[derive(Serialize)]
+struct Peak {
+    start: i64,
+    page: usize,
+    count: String,
+}
+impl From<SeverityPeak> for Peak {
+    fn from(peak: SeverityPeak) -> Self {
+        Self {
+            start: peak.start_second,
+            page: peak.bucket_index / TIME_ROWS,
+            count: peak.count.to_string(),
+        }
+    }
 }
 #[derive(Serialize)]
 pub(crate) struct Page<T> {
@@ -87,6 +107,7 @@ pub(crate) struct Evidence {
 pub(crate) struct Document {
     snapshot: Arc<FileSnapshot>,
     timeline: Timeline,
+    peaks: SeverityPeaks,
     name: String,
 }
 fn bounds(total: usize, page: usize, size: usize) -> Reply<std::ops::Range<usize>> {
@@ -127,6 +148,7 @@ impl Document {
         )?;
         Ok(Self {
             snapshot,
+            peaks: timeline.severity_peaks(),
             timeline,
             name: path
                 .file_name()
@@ -152,6 +174,8 @@ impl Document {
             utc: self.timeline.axis() == TimeAxis::Utc,
             missing: self.timeline.missing_time().events.to_string(),
             invalid: self.timeline.invalid_time().events.to_string(),
+            error_peak: self.peaks.error.map(Peak::from),
+            warn_peak: self.peaks.warn.map(Peak::from),
         }
     }
     pub fn buckets(&self, page: usize) -> Reply<Page<Bucket>> {
@@ -287,6 +311,17 @@ fn source_window(anchor: u64, page: i64, len: u64) -> Reply<std::ops::Range<u64>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn peak_pages_follow_occupied_rows_and_keep_exact_counts() {
+        let peak = Peak::from(SeverityPeak {
+            bucket_index: TIME_ROWS,
+            start_second: 86_400,
+            count: (1_u64 << 53) + 1,
+        });
+        assert_eq!(peak.page, 1);
+        assert_eq!(peak.count, "9007199254740993");
+    }
+
     #[test]
     fn evidence_windows_preserve_offsets_beyond_javascript_integer_precision() {
         let anchor = (1_u64 << 53) + 1;

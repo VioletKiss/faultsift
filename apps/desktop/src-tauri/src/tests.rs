@@ -174,6 +174,11 @@ fn pages_filter_exact_bucket_and_link_to_global_first_last_samples() {
     log.push_str(&row(20, "L", "code=0"));
     let f = Fixture::new(log.as_bytes());
     let d = f.document();
+    let summary = tauri::ipc::InvokeError::from(d.summary("1".into())).0;
+    assert!(summary.get("warnPeak").unwrap().is_null());
+    assert_eq!(summary["errorPeak"]["page"], 1);
+    assert_eq!(summary["errorPeak"]["start"], 1200);
+    assert_eq!(summary["errorPeak"]["count"], "2");
     assert_eq!(d.buckets(0).unwrap().rows.len(), 16);
     assert_eq!(d.buckets(1).unwrap().rows.len(), 5);
     check_error(d.buckets(usize::MAX).err().unwrap(), "other", "页码");
@@ -195,6 +200,24 @@ fn pages_filter_exact_bucket_and_link_to_global_first_last_samples() {
         row(0, "L", "code=0").as_bytes()
     );
     assert!(d.evidence(usize::MAX, Sample::First, 0).is_err());
+}
+
+#[test]
+fn peak_summary_uses_sparse_pages_for_both_severities() {
+    let mut log = String::new();
+    for minute in (0..34).step_by(2) {
+        log.push_str(&row(minute, "L", "failed"));
+    }
+    log.push_str(&row(32, "L", "failed"));
+    log.push_str(&row(30, "L", "warning").replace("ERROR", " WARN"));
+    let file = Fixture::new(log.as_bytes());
+    let summary = tauri::ipc::InvokeError::from(file.document().summary("1".into())).0;
+    assert_eq!(summary["errorPeak"]["page"], 1);
+    assert_eq!(summary["errorPeak"]["start"], 32 * 60);
+    assert_eq!(summary["errorPeak"]["count"], "2");
+    assert_eq!(summary["warnPeak"]["page"], 0);
+    assert_eq!(summary["warnPeak"]["start"], 30 * 60);
+    assert_eq!(summary["warnPeak"]["count"], "1");
 }
 
 #[test]

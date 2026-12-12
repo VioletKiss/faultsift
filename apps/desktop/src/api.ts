@@ -24,6 +24,7 @@ export function desktopFailure(reason: unknown): DesktopFailure {
     return { kind: reason.kind, message: reason.message };
   return { kind: "retryable", message: "未能与桌面应用通信，请重试。" };
 }
+export type Peak = { start: number; page: number; count: string };
 export type Summary = {
   id: string;
   name: string;
@@ -33,6 +34,8 @@ export type Summary = {
   utc: boolean;
   missing: string;
   invalid: string;
+  errorPeak: Peak | null;
+  warnPeak: Peak | null;
 };
 export type Page<T> = { rows: T[]; total: number };
 export type Bucket = {

@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   call,
   desktopFailure,
@@ -6,6 +12,7 @@ import {
   type DesktopFailure,
   type Evidence,
   type Group,
+  type Peak,
   type Sample,
   type Summary,
 } from "./api";
@@ -118,6 +125,21 @@ function LoadState({
     </div>
   );
 }
+// Only a focused peak shortcut may scroll the outer window. A late page
+// must not move a pattern or source the user has already started reading.
+function revealBucket(row: HTMLButtonElement | null) {
+  const list = row?.parentElement;
+  if (!row || !list) return;
+  if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop;
+  else if (
+    row.offsetTop + row.offsetHeight >
+    list.scrollTop + list.clientHeight
+  )
+    list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight;
+  if (list.closest(".timeline")?.querySelector(".peaks button:focus")) {
+    row.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }
+}
 function TimelinePanel({
   doc,
   invalidate,
@@ -138,6 +160,34 @@ function TimelinePanel({
     invalidate,
   );
   const data = res.data;
+  const selectedRow = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    revealBucket(selectedRow.current);
+  }, [selected, data]);
+  const peakButton = (level: "ERROR" | "WARN", peak: Peak | null) => {
+    if (!peak) return null;
+    const time = stamp(peak.start).slice(0, -3);
+    const count = number(peak.count);
+    return (
+      <button
+        className={level === "ERROR" ? "peak-error" : "peak-warn"}
+        aria-label={`定位 ${level} 峰值，${count} 次，${time} ${doc.utc ? "UTC" : "日志本地时间"}`}
+        title="定位到全文件中该级别事件最多的一分钟，并列时取最早一分钟"
+        onClick={() => {
+          if (selected === peak.start) {
+            revealBucket(selectedRow.current);
+            return;
+          }
+          setPage(peak.page);
+          select(peak.start);
+        }}
+      >
+        <span>{level} 峰值</span>
+        <strong>{count}</strong>
+        <time>{time}</time>
+      </button>
+    );
+  };
   const max = Math.max(
     1,
     ...(data?.rows ?? []).flatMap((b) => [
@@ -163,6 +213,12 @@ function TimelinePanel({
           <button onClick={() => select(null)}>全部时间</button>
         )}
       </header>
+      {(doc.errorPeak || doc.warnPeak) && (
+        <div className="peaks" role="group" aria-label="全文件分钟峰值">
+          {peakButton("ERROR", doc.errorPeak)}
+          {peakButton("WARN", doc.warnPeak)}
+        </div>
+      )}
       {data ? (
         <>
           <div className="bucket-grid column-labels">
@@ -178,6 +234,7 @@ function TimelinePanel({
             {data.rows.map((b) => (
               <button
                 className="bucket-grid bucket"
+                ref={b.start === selected ? selectedRow : undefined}
                 aria-pressed={b.start === selected}
                 key={b.start}
                 onClick={() => select(b.start === selected ? null : b.start)}
