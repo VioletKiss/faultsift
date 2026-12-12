@@ -10,7 +10,7 @@ use crate::buffered;
 use crate::identity::CapturedMetadata;
 use crate::lifecycle::SnapshotLifecycle;
 #[cfg(windows)]
-use crate::platform::windows::mapping::{MappedFile, MappingCandidate};
+use crate::platform::windows::mapping::{MappedFile, StableAccess};
 use crate::{
     ByteLength, ByteOffset, ByteRange, FileAccessDiagnostics, FileAccessError, FileAccessOptions,
     FileAccessResult, FileIdentity, MappingFallbackReason, SnapshotState, SnapshotValidation,
@@ -91,21 +91,26 @@ impl FileSnapshot {
 
     #[cfg(windows)]
     fn open_platform(path: PathBuf, options: FileAccessOptions) -> FileAccessResult<Self> {
-        Self::open_windows_with(path, options, crate::platform::windows::mapping::try_create)
+        Self::open_windows_with(
+            path,
+            options,
+            crate::platform::windows::mapping::try_stable_access,
+        )
     }
 
     #[cfg(windows)]
     fn open_windows_with<Attempt>(
         path: PathBuf,
         options: FileAccessOptions,
-        mapping_attempt: Attempt,
+        stable_access: Attempt,
     ) -> FileAccessResult<Self>
     where
         Attempt: FnOnce(
             &Path,
             &FileIdentity,
             CapturedMetadata,
-        ) -> Result<MappingCandidate, MappingFallbackReason>,
+            bool,
+        ) -> Result<StableAccess, MappingFallbackReason>,
     {
         let (buffered_identity, captured_metadata) = Self::open_buffered_identity(&path)?;
 
@@ -120,10 +125,23 @@ impl FileSnapshot {
             );
         }
 
-        match mapping_attempt(&path, &buffered_identity, captured_metadata) {
-            Ok(candidate) => Self::from_parts(
-                candidate.identity,
-                Backend::Mapped(candidate.mapping),
+        match stable_access(
+            &path,
+            &buffered_identity,
+            captured_metadata,
+            options.sequential_scan,
+        ) {
+            Ok(StableAccess::Buffered(identity)) => Self::from_parts(
+                identity,
+                Backend::Buffered,
+                path,
+                captured_metadata,
+                options,
+                FileAccessDiagnostics::buffered(None),
+            ),
+            Ok(StableAccess::Mapped(identity, mapping)) => Self::from_parts(
+                identity,
+                Backend::Mapped(mapping),
                 path,
                 captured_metadata,
                 options,
@@ -691,7 +709,7 @@ mod tests {
         let snapshot = FileSnapshot::open_windows_with(
             path.clone(),
             options,
-            |_path, _identity, _metadata| Err(MappingFallbackReason::MappingCreationFailed),
+            |_path, _identity, _metadata, _scan| Err(MappingFallbackReason::MappingCreationFailed),
         )
         .unwrap();
 

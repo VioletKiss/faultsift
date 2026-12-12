@@ -127,6 +127,72 @@ fn eligible_local_regular_file_selects_mapping_and_preserves_byte_contract() {
 }
 
 #[test]
+fn scan_uses_bounded_reads_and_keeps_stable_sharing_across_reopen() {
+    let fixture = TestFile::from_bytes(b"abc\xffdef").unwrap();
+    let original = FileSnapshot::open(fixture.path(), options(4).for_sequential_scan()).unwrap();
+    let reopened = original.reopen().unwrap();
+    assert_ne!(original.generation(), reopened.generation());
+    assert_eq!(original.identity(), reopened.identity());
+    for snapshot in [&original, &reopened] {
+        assert_eq!(snapshot.diagnostics().backend(), BackendKind::Buffered);
+        assert_eq!(snapshot.diagnostics().mapping_fallback_reason(), None);
+        assert!(!snapshot.diagnostics().used_buffered_fallback());
+        assert_eq!(snapshot.validate().unwrap(), SnapshotValidation::Unchanged);
+        assert!(matches!(
+            snapshot.view(range(0, 5)),
+            Err(FileAccessError::RangeTooLarge { .. })
+        ));
+        let mut bytes = [0; 4];
+        assert_eq!(snapshot.read_at(ByteOffset::new(3), &mut bytes).unwrap(), 4);
+        assert_eq!(&bytes, b"\xffdef");
+    }
+    let view = reopened.view(range(0, 4)).unwrap();
+    drop(original);
+    assert!(OpenOptions::new().write(true).open(fixture.path()).is_err());
+    assert!(fixture.remove().is_err());
+    drop(reopened);
+    // The buffered view owns its bytes independently of the stability handle.
+    fixture.remove().unwrap();
+    assert_eq!(view.as_bytes(), b"abc\xff");
+}
+
+#[test]
+fn scan_preserves_empty_file_and_active_writer_fallbacks() {
+    let fixture = TestFile::from_bytes(b"").unwrap();
+    let access = options(16).for_sequential_scan();
+    let empty = FileSnapshot::open(fixture.path(), access).unwrap();
+    assert_eq!(empty.diagnostics().backend(), BackendKind::Buffered);
+    assert_eq!(
+        empty.diagnostics().mapping_fallback_reason(),
+        Some(MappingFallbackReason::EmptyFile)
+    );
+    let mut writer = OpenOptions::new()
+        .append(true)
+        .open(fixture.path())
+        .unwrap();
+    writer.write_all(b"first").unwrap();
+    let live = empty.reopen().unwrap();
+    assert_eq!(live.diagnostics().backend(), BackendKind::Buffered);
+    assert_eq!(
+        live.diagnostics().mapping_fallback_reason(),
+        Some(MappingFallbackReason::IncompatibleWriter)
+    );
+    assert_eq!(live.view(range(0, 5)).unwrap().as_bytes(), b"first");
+    writer.write_all(b"more").unwrap();
+    drop(writer);
+    assert_eq!(live.len().get(), 5);
+    assert!(matches!(
+        live.validate().unwrap(),
+        SnapshotValidation::Stale(_)
+    ));
+    assert!(live.view(range(0, 1)).is_err());
+    let fresh = live.reopen().unwrap();
+    assert_eq!(fresh.diagnostics().backend(), BackendKind::Buffered);
+    assert_eq!(fresh.diagnostics().mapping_fallback_reason(), None);
+    assert_eq!(fresh.view(range(0, 9)).unwrap().as_bytes(), b"firstmore");
+}
+
+#[test]
 fn empty_file_is_valid_and_never_attempts_mapping() {
     let fixture = TestFile::from_bytes(&[]).unwrap();
     let snapshot = FileSnapshot::open(fixture.path(), options(1)).unwrap();

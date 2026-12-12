@@ -100,9 +100,14 @@ fn bounds(total: usize, page: usize, size: usize) -> Reply<std::ops::Range<usize
     Ok(start..start.saturating_add(size).min(total))
 }
 impl Document {
+    #[cfg(test)]
+    pub fn access_diagnostics(&self) -> faultsift_file_access::FileAccessDiagnostics {
+        self.snapshot.diagnostics()
+    }
+
     pub fn open(path: &Path, profile: Profile, cancel: &dyn Fn() -> bool) -> Reply<Self> {
-        let snapshot =
-            Arc::new(FileSnapshot::open(path, FileAccessOptions::default()).map_err(fail)?);
+        let access = FileAccessOptions::default().for_sequential_scan();
+        let snapshot = Arc::new(FileSnapshot::open(path, access).map_err(fail)?);
         let options = TimelineOptions {
             patterns: AggregateOptions {
                 budget: PatternBudget {
