@@ -1,6 +1,6 @@
 # FS-013: Java Parser Benchmark Baseline
 
-- Status: In verification
+- Status: Completed (2026-12-12)
 - Owner: Codex
 - Related ADRs: ADR-0003, ADR-0004, ADR-0005
 - Roadmap stage: M3 — Java Parsing
@@ -60,16 +60,16 @@ FS-010 through FS-012 complete the M3 parser semantics. [ADR-0005](../adr/0005-j
 
 ## Acceptance Criteria
 
-- [ ] One documented stable-compatible command runs deterministic Java parser benchmarks without checked-in large fixtures or unbounded fixture construction.
-- [ ] Every frozen profile has an independently named representative workload with verified exact event classifications and coordinate checksums.
-- [ ] Results report processed bytes, physical lines, finalized events, elapsed throughput, selected scan chunk, actual File Access backend diagnostics where available, and cache-condition limitations.
-- [ ] Header-dense, continuation-heavy, stacktrace-heavy, malformed-heavy, framing-damaged, huge-line, huge-event, whole-file fallback, and arbitrary-byte workloads are measured and reported separately.
-- [ ] Equivalent cursor-only comparisons consume real bytes and provide a labelled parser-overhead baseline without replacing FS-009 results.
-- [ ] One or more input-size scaling series demonstrate parser-owned logical state remains fixed as file, event, line, and frame counts increase; supplementary process-memory observations are clearly qualified.
-- [ ] Different explicit scan-chunk candidates are compared without introducing a named default or claiming an absolute optimum.
-- [ ] Bounded smoke tests verify deterministic fixtures, expected classifications, coordinates, exception summaries, checksums, and hard workload limits before CI compiles the harness.
-- [ ] Windows and Ubuntu CI compile the benchmark harness without executing noisy full measurements or enforcing timing thresholds.
-- [ ] Benchmark-only dependencies remain outside normal runtime dependencies, and no parser semantics, optimization, persistence, later analysis, UI, or AI capability changes.
+- [x] One documented stable-compatible command runs deterministic Java parser benchmarks without checked-in large fixtures or unbounded fixture construction.
+- [x] Every frozen profile has an independently named representative workload with verified exact event classifications and coordinate checksums.
+- [x] Results report processed bytes, physical lines, finalized events, elapsed throughput, selected scan chunk, actual File Access backend diagnostics where available, and cache-condition limitations.
+- [x] Header-dense, continuation-heavy, stacktrace-heavy, malformed-heavy, framing-damaged, huge-line, huge-event, whole-file fallback, and arbitrary-byte workloads are measured and reported separately.
+- [x] Equivalent cursor-only comparisons consume real bytes and provide a labelled parser-overhead baseline without replacing FS-009 results.
+- [x] One or more input-size scaling series demonstrate parser-owned logical state remains fixed as file, event, line, and frame counts increase; supplementary process-memory observations are clearly qualified.
+- [x] Different explicit scan-chunk candidates are compared without introducing a named default or claiming an absolute optimum.
+- [x] Bounded smoke tests verify deterministic fixtures, expected classifications, coordinates, exception summaries, checksums, and hard workload limits before CI compiles the harness.
+- [x] Windows and Ubuntu CI compile the benchmark harness without executing noisy full measurements or enforcing timing thresholds.
+- [x] Benchmark-only dependencies remain outside normal runtime dependencies, and no parser semantics, optimization, persistence, later analysis, UI, or AI capability changes.
 
 ## Test Cases
 
@@ -104,6 +104,13 @@ git diff --check
 ```
 
 Review `docs/benchmarks/java-parser.md` and harness output for deterministic workload identity, truthful byte/result consumption, actual backend labels, logical versus process-memory distinctions, and explicit absence of defaults and thresholds. Required Windows and Ubuntu CI compilation must be reported separately from local timing results and must pass for the exact pushed commit.
+
+## Completion evidence
+
+- Implementation commit `ae54235d420491fa9506cdcedcaa13cbbaf154d9` on `feature/fs-013-java-parser-benchmark-baseline`. [Benchmark report and reproduction instructions](../benchmarks/java-parser.md).
+- Verified locally with all commands above, including a full optimized Windows run across 30 configurations and the normal dependency tree. The unsafe search returned no matches. No dependency changes.
+- The reviewer independently repeated the full benchmark and all task verification. The pre-push verdict was `PASS_WITH_WARNINGS` pending exact-commit CI. After verifying the three successful jobs and the completion records, final independent verdict: `PASS`.
+- [GitHub Actions run](https://github.com/VioletKiss/faultsift/actions/runs/48912195091) for this implementation commit succeeded. [Rust (ubuntu-22.04)](https://github.com/VioletKiss/faultsift/actions/runs/48912195091/job/150430133206), [Frontend quality](https://github.com/VioletKiss/faultsift/actions/runs/48912195091/job/150430133414), [Rust (windows-2022)](https://github.com/VioletKiss/faultsift/actions/runs/48912195091/job/150430133662). Both Rust jobs compiled the benchmark target and ran the bounded smoke tests. Timing results were collected locally.
 
 ## Expected Files
 
