@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { call, type Profile, type Summary } from "./api";
+import { call, desktopFailure, type Profile, type Summary } from "./api";
 import { Investigation } from "./Investigation";
 import { OpenProgress } from "./OpenProgress";
 import "./App.css";
@@ -7,49 +7,64 @@ import "./App.css";
 export default function App() {
   const [profile, setProfile] = useState<Profile>("springModern");
   const [doc, setDoc] = useState<Summary | null>(null),
-    [pending, setPending] = useState<string | null>(null),
-    [registered, setRegistered] = useState(false),
-    [error, setError] = useState("");
-  const busy = pending !== null;
-  const active = useRef<string | null>(null);
+    [operation, setOperation] = useState<"open" | "close" | null>(null),
+    [registered, setRegistered] = useState<string | null>(null),
+    [error, setError] = useState<{
+      operation: "open" | "close";
+      message: string;
+    } | null>(null);
+  const busy = operation !== null;
+  const active = useRef(false);
+  const openButton = useRef<HTMLButtonElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
   const open = useCallback(async () => {
     if (active.current) return;
     const request = crypto.randomUUID();
-    active.current = request;
-    setPending(request);
-    setError("");
+    active.current = true;
+    setOperation("open");
+    setError(null);
     try {
       await call("begin_open", { request });
-      setRegistered(true);
+      setRegistered(request);
       const next = await call("open_log", { request, profile });
       if (next) setDoc(next);
     } catch (e) {
-      setError(String(e));
+      setError({ operation: "open", message: desktopFailure(e).message });
     } finally {
-      active.current = null;
-      setPending(null);
-      setRegistered(false);
+      active.current = false;
+      setOperation(null);
+      setRegistered(null);
     }
   }, [profile]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") {
         e.preventDefault();
-        void open();
+        if (!e.repeat) void open();
       }
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [open]);
   const close = async () => {
-    if (!doc || busy) return;
+    if (!doc || active.current) return;
+    active.current = true;
+    setOperation("close");
+    setError(null);
     try {
       await call("close_log", { id: doc.id });
-      setDoc((current) => (current?.id === doc.id ? null : current));
-      setError("");
     } catch (e) {
-      setError(String(e));
+      const failure = desktopFailure(e);
+      // An expired session is already closed on the host.
+      if (failure.kind !== "sessionExpired") {
+        setError({ operation: "close", message: failure.message });
+        return;
+      }
+    } finally {
+      active.current = false;
+      setOperation(null);
     }
+    setDoc(null);
   };
   const controls = (
     <div className="open-controls">
@@ -66,7 +81,12 @@ export default function App() {
           <option value="log4j2">Log4j2</option>
         </select>
       </label>
-      <button className="primary" onClick={open} disabled={busy}>
+      <button
+        className="primary"
+        ref={openButton}
+        onClick={open}
+        disabled={busy}
+      >
         打开日志<span aria-hidden="true">↗</span>
       </button>
     </div>
@@ -85,24 +105,38 @@ export default function App() {
         {doc ? (
           <div className="actions">
             {controls}
-            <button onClick={close} disabled={busy}>
-              关闭文件
+            <button ref={closeButton} onClick={close} disabled={busy}>
+              {operation === "close" ? "正在关闭…" : "关闭文件"}
             </button>
           </div>
         ) : (
           <span className="workspace-name">本地日志工作台</span>
         )}
       </header>
-      {pending && registered && (
-        <OpenProgress key={pending} request={pending} />
-      )}
+      {registered && <OpenProgress key={registered} request={registered} />}
       {error && (
-        <p role="alert" className="banner error">
-          {error}
-        </p>
+        <div role="alert" className="banner error">
+          <div>
+            <strong>
+              {error.operation === "open" ? "打开日志失败" : "关闭文件失败"}
+            </strong>
+            <p>{error.message}</p>
+          </div>
+          <button
+            autoFocus
+            onClick={() => {
+              setError(null);
+              const trigger =
+                error.operation === "open" ? openButton : closeButton;
+              trigger.current?.focus();
+            }}
+          >
+            关闭提示
+          </button>
+        </div>
       )}
       {doc ? (
-        <Investigation doc={doc} key={doc.id} />
+        <Investigation doc={doc} key={doc.id} open={open} busy={busy} />
       ) : (
         <main className="landing">
           <section className="open-card">

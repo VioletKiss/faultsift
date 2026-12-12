@@ -27,6 +27,33 @@ const group = {
   count: "1",
   global: "3",
 };
+const timeline = {
+  total: 1,
+  rows: [{ start: 60, warn: "1", error: "0", patterns: "1" }],
+};
+const patterns = { total: 1, rows: [group] };
+const evidence = {
+  start: "0",
+  bytes: [65],
+  selectedStart: 0,
+  selectedEnd: 1,
+  firstLine: "1",
+  lastLine: "1",
+  previous: false,
+  next: true,
+};
+const changed = {
+  kind: "fileChanged",
+  message: "日志文件已变化，请重新打开。",
+};
+const expired = {
+  kind: "sessionExpired",
+  message: "文件会话已关闭或已替换，请重新打开日志。",
+};
+const temporary = { kind: "retryable", message: "读取日志失败，请重试。" };
+function openFile() {
+  fireEvent.click(screen.getByRole("button", { name: /打开日志/ }));
+}
 function bridge(
   handle: (cmd: string, args: Record<string, unknown>) => unknown,
 ) {
@@ -111,7 +138,8 @@ describe("desktop investigation", () => {
         if (++polls === 1) throw Error("sampling");
         return { scanned: "0", total: "0" };
       }
-      if (cmd === "cancel_open" && ++cancels === 1) throw Error("retry");
+      if (cmd === "cancel_open" && ++cancels === 1)
+        throw { kind: "retryable", message: "retry" };
     });
     render(<App />);
     await act(async () =>
@@ -299,12 +327,235 @@ describe("desktop investigation", () => {
   });
   it("reports an open error and allows retry", async () => {
     bridge(() => {
-      throw new Error("日志已变化");
+      throw { kind: "fileChanged", message: "日志已变化" };
     });
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: /打开日志/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent("日志已变化");
     expect(screen.getByRole("button", { name: /打开日志/ })).toBeEnabled();
+  });
+  it("retains the selected evidence on a failed replacement and dismisses its alert", async () => {
+    let opens = 0;
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") {
+        if (++opens === 1) return doc;
+        throw changed;
+      }
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "source_page") return evidence;
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(await screen.findByRole("button", { name: /1970-01-01/ }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "十六进制" }));
+    openFile();
+    expect(await screen.findByRole("alert")).toHaveTextContent("打开日志失败");
+    expect(screen.getByRole("button", { name: "关闭提示" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "关闭提示" }));
+    expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: /1970-01-01/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByLabelText("日志原文")).toHaveTextContent("41");
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
+    ).toHaveLength(1);
+  });
+  it("only retries the failed timeline page on request and hides transport diagnostics", async () => {
+    let reads = 0;
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") {
+        if (args.page === 0) return { ...timeline, total: 17 };
+        if (++reads === 1) throw Error("private/path.log");
+        if (reads === 2) throw temporary;
+        return { ...timeline, total: 17 };
+      }
+      if (cmd === "pattern_page") return patterns;
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "时间线下一页" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "未能与桌面应用通信",
+    );
+    expect(screen.queryByText(/private/)).toBeNull();
+    const retry = () => screen.getByRole("button", { name: "重试读取时间线" });
+    expect(reads).toBe(1);
+    fireEvent.click(retry());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      temporary.message,
+    );
+    fireEvent.click(retry());
+    expect(await screen.findByText("17–17 / 17")).toBeVisible();
+    expect(reads).toBe(3);
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "pattern_page"),
+    ).toHaveLength(1);
+  });
+  it("keeps the bucket and page on retry and ignores a late failure after changing filters", async () => {
+    const late = deferred<void>();
+    let reads = 0;
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") {
+        if (args.bucket === null) return patterns;
+        if (args.page === 0) return { ...patterns, total: 21 };
+        if (++reads === 1) throw temporary;
+        return late.promise.then(() => {
+          throw changed;
+        });
+      }
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(await screen.findByRole("button", { name: /1970-01-01/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "模式下一页" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "重试读取故障模式" }),
+    );
+    expect(invoke).toHaveBeenLastCalledWith("pattern_page", {
+      id: doc.id,
+      bucket: 60,
+      page: 1,
+    });
+    expect(reads).toBe(2);
+    fireEvent.click(screen.getByRole("button", { name: "全部时间" }));
+    expect(await screen.findByText("orders.Service")).toBeVisible();
+    await act(async () => late.resolve());
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("整个文件")).toBeVisible();
+  });
+  it("retries the same sample and source page, then retires all evidence on snapshot change", async () => {
+    let reads = 0,
+      opens = 0;
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log")
+        return ++opens === 1 ? doc : { ...doc, id: "13", name: "fresh.log" };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "source_page") {
+        if (args.page === 0) return evidence;
+        if (++reads === 1) throw temporary;
+        if (reads === 2) return { ...evidence, bytes: [66] };
+        throw changed;
+      }
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "末个样本" }));
+    fireEvent.click(await screen.findByRole("button", { name: "十六进制" }));
+    fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "重试读取原文" }),
+    );
+    expect(invoke).toHaveBeenLastCalledWith("source_page", {
+      id: doc.id,
+      index: 0,
+      sample: "last",
+      page: 1,
+    });
+    expect(await screen.findByLabelText("日志原文")).toHaveTextContent("42");
+    fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(changed.message);
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+    expect(screen.queryByText(/逻辑事件/)).toBeNull();
+    expect(screen.queryByText("orders.Service")).toBeNull();
+    expect(screen.queryByText(/1970-01-01/)).toBeNull();
+    expect(opens).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "重新选择文件" }));
+    expect(await screen.findByText("fresh.log")).toBeVisible();
+    expect(await screen.findByText("orders.Service")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+  it("keeps a valid session when close fails and returns focus for retry", async () => {
+    let closes = 0;
+    bridge((cmd) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "close_log" && ++closes === 1) throw Error("private");
+    });
+    render(<App />);
+    openFile();
+    const close = await screen.findByRole("button", { name: "关闭文件" });
+    fireEvent.click(close);
+    expect(await screen.findByRole("alert")).toHaveTextContent("关闭文件失败");
+    expect(screen.getByRole("button", { name: "关闭提示" })).toHaveFocus();
+    expect(screen.getByText("orders.Service")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "关闭提示" }));
+    expect(close).toHaveFocus();
+    fireEvent.click(close);
+    expect(
+      await screen.findByRole("heading", { name: "打开日志" }),
+    ).toBeVisible();
+  });
+  it("closes an expired session and blocks overlapping picker requests", async () => {
+    const close = deferred<void>();
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") throw expired;
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "close_log")
+        return close.promise.then(() => {
+          throw expired;
+        });
+    });
+    render(<App />);
+    openFile();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "文件会话已失效",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "关闭文件" }));
+    expect(screen.getByRole("button", { name: "正在关闭…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "重新选择文件" })).toBeDisabled();
+    fireEvent.keyDown(window, { ctrlKey: true, key: "o" });
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "begin_open"),
+    ).toHaveLength(1);
+    await act(async () => close.resolve());
+    expect(screen.getByRole("heading", { name: "打开日志" })).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+  it("ignores errors from an old session after opening an empty file via keyboard", async () => {
+    const late = deferred<void>();
+    let opens = 0;
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log")
+        return ++opens === 1
+          ? doc
+          : { ...doc, id: "13", bytes: "0", name: "empty.log" };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page")
+        return late.promise.then(() => {
+          throw expired;
+        });
+    });
+    render(<App />);
+    openFile();
+    expect(await screen.findByText(/1970-01-01/)).toBeVisible();
+    fireEvent.keyDown(window, { ctrlKey: true, key: "o", repeat: true });
+    expect(opens).toBe(1);
+    fireEvent.keyDown(window, { ctrlKey: true, key: "o" });
+    expect(
+      await screen.findByRole("heading", { name: "日志文件为空" }),
+    ).toBeVisible();
+    await act(async () => late.resolve());
+    expect(screen.getByRole("status")).toHaveTextContent("0 字节");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(invoke.mock.calls.some(([, args]) => args.id === "13")).toBe(false);
   });
   it("registers a request before offering cancellation", async () => {
     const registration = deferred<void>(),

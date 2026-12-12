@@ -1,6 +1,7 @@
+use crate::error::Reply;
 use faultsift_core::{
-    patterns::{AggregateOptions, PatternBudget, PatternError, PatternGroup},
-    timeline::{TimeAxis, Timeline, TimelineError, TimelineOptions, build_timeline_with_progress},
+    patterns::{AggregateOptions, PatternBudget, PatternGroup},
+    timeline::{TimeAxis, Timeline, TimelineOptions, build_timeline_with_progress},
 };
 use faultsift_file_access::{
     ByteLength, ByteOffset, ByteRange, FileAccessOptions, FileSnapshot, SnapshotValidation,
@@ -10,7 +11,6 @@ use faultsift_line_access::ScanOptions;
 use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Arc};
 
-pub(crate) type Reply<T> = Result<T, String>;
 const TIME_ROWS: usize = 16;
 const GROUP_ROWS: usize = 20;
 const CHUNK: u64 = 8192;
@@ -89,9 +89,6 @@ pub(crate) struct Document {
     timeline: Timeline,
     name: String,
 }
-fn fail(e: impl std::fmt::Display) -> String {
-    e.to_string()
-}
 fn bounds(total: usize, page: usize, size: usize) -> Reply<std::ops::Range<usize>> {
     let start = page.checked_mul(size).ok_or("页码超出范围")?;
     if start > total || (start == total && page != 0) {
@@ -107,14 +104,14 @@ impl Document {
 
     pub fn open(path: &Path, profile: Profile, job: &crate::session::OpenJob) -> Reply<Self> {
         let access = FileAccessOptions::default().for_sequential_scan();
-        let snapshot = Arc::new(FileSnapshot::open(path, access).map_err(fail)?);
+        let snapshot = Arc::new(FileSnapshot::open(path, access)?);
         let options = TimelineOptions {
             patterns: AggregateOptions {
                 budget: PatternBudget {
                     max_patterns: 16_384,
                     max_table_bytes: 32 * 1024 * 1024,
                 },
-                scan: ScanOptions::new(ByteLength::new(64 * 1024)).map_err(fail)?,
+                scan: ScanOptions::new(ByteLength::new(64 * 1024))?,
                 read_window: 65536.try_into().expect("positive window"),
             },
             width_seconds: 60.try_into().expect("positive width"),
@@ -127,14 +124,7 @@ impl Document {
             options,
             &|| job.cancelled(),
             |scanned| job.record(scanned, snapshot.len().get()),
-        )
-        .map_err(|e| match e {
-            TimelineError::Capacity { .. }
-            | TimelineError::Patterns(PatternError::BudgetExceeded(_)) => {
-                format!("已达到桌面分析容量上限，请选择较小的日志分片。{e}")
-            }
-            _ => fail(e),
-        })?;
+        )?;
         Ok(Self {
             snapshot,
             timeline,
@@ -146,9 +136,9 @@ impl Document {
         })
     }
     pub fn fresh(&self) -> Reply<()> {
-        match self.snapshot.validate().map_err(fail)? {
+        match self.snapshot.validate()? {
             SnapshotValidation::Unchanged => Ok(()),
-            SnapshotValidation::Stale(_) => Err("日志文件已变化，请重新打开。".into()),
+            SnapshotValidation::Stale(reason) => Err(reason.into()),
         }
     }
     pub fn summary(&self, id: String) -> Summary {
@@ -198,7 +188,7 @@ impl Document {
             r.length().get() as usize
         };
         let mut buf = vec![0; n];
-        self.snapshot.read_at(r.offset(), &mut buf).map_err(fail)?;
+        self.snapshot.read_at(r.offset(), &mut buf)?;
         let mut text = String::from_utf8_lossy(&buf).into_owned();
         if truncated {
             text.push('…');
@@ -241,10 +231,7 @@ impl Document {
         }
         let start = at.saturating_sub(3);
         let mut buf = [0u8; 7];
-        let n = self
-            .snapshot
-            .read_at(ByteOffset::new(start), &mut buf)
-            .map_err(fail)?;
+        let n = self.snapshot.read_at(ByteOffset::new(start), &mut buf)?;
         let split = (at - start) as usize;
         for i in 0..split {
             let width = match buf[i] {
@@ -274,9 +261,7 @@ impl Document {
         let start = self.boundary(window.start)?;
         let end = self.boundary(window.end)?;
         let mut bytes = vec![0; (end - start) as usize];
-        self.snapshot
-            .read_at(ByteOffset::new(start), &mut bytes)
-            .map_err(fail)?;
+        self.snapshot.read_at(ByteOffset::new(start), &mut bytes)?;
         Ok(Evidence {
             start: start.to_string(),
             bytes,

@@ -193,6 +193,22 @@ button.primary:enabled:hover {
   background: #fff0eb;
   overflow-wrap: anywhere;
 }
+.banner.error,
+.read-failure {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.banner.error button,
+.read-failure button {
+  flex: none;
+}
+.banner.error p,
+.read-failure p {
+  margin-top: 4px;
+  line-height: 1.5;
+}
 .landing {
   display: grid;
   place-items: center;
@@ -312,6 +328,26 @@ kbd {
   background: white;
   overflow: hidden;
 }
+.recovery {
+  max-width: 490px;
+  margin: 8vh auto 0;
+  padding: 28px;
+  border-top: 4px solid var(--accent);
+  overflow-wrap: anywhere;
+}
+.recovery.invalid {
+  border-top-color: #b54c36;
+}
+.recovery h1 {
+  margin: 6px 0 10px;
+}
+.recovery p {
+  color: var(--muted);
+  line-height: 1.65;
+}
+.recovery button {
+  margin-top: 20px;
+}
 .panel header {
   display: flex;
   align-items: center;
@@ -321,6 +357,10 @@ kbd {
 }
 .panel header p {
   margin-top: 4px;
+}
+.evidence header > div:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .bucket-grid,
 .pattern-grid {
@@ -460,6 +500,7 @@ kbd {
 }
 .segmented {
   display: flex;
+  flex-shrink: 0;
   gap: 3px;
 }
 .source-toolbar {

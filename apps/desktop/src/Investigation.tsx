@@ -1,34 +1,52 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   call,
+  desktopFailure,
   type Bucket,
+  type DesktopFailure,
   type Evidence,
   type Group,
   type Sample,
   type Summary,
 } from "./api";
 
-function useRead<T>(read: () => Promise<T>) {
+type Invalidate = (failure: DesktopFailure) => void;
+
+function useRead<T>(read: () => Promise<T>, invalidate: Invalidate) {
+  const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{
     read: typeof read;
+    attempt: number;
     data?: T;
-    error?: string;
+    error?: DesktopFailure;
   }>();
   useEffect(() => {
     let current = true;
     read().then(
       (data) => {
-        if (current) setResult({ read, data });
+        if (current) setResult({ read, attempt, data });
       },
       (reason) => {
-        if (current) setResult({ read, error: String(reason) });
+        if (!current) return;
+        const error = desktopFailure(reason);
+        if (error.kind === "fileChanged" || error.kind === "sessionExpired") {
+          invalidate(error);
+        } else {
+          setResult({ read, attempt, error });
+        }
       },
     );
     return () => {
       current = false;
     };
-  }, [read]);
-  return result?.read === read ? result : undefined;
+  }, [read, attempt, invalidate]);
+  const visible =
+    result?.read === read && result.attempt === attempt ? result : undefined;
+  return {
+    data: visible?.data,
+    error: visible?.error,
+    retry: () => setAttempt(attempt + 1),
+  };
 }
 function Pager({
   page,
@@ -71,19 +89,43 @@ function Pager({
 const stamp = (seconds: number) =>
   new Date(seconds * 1000).toISOString().split(".")[0].replace("T", " ");
 const number = (v: string) => BigInt(v).toLocaleString("zh-CN");
-function LoadState({ error }: { error?: string }) {
+function LoadState({
+  label,
+  error,
+  retry,
+}: {
+  label: string;
+  error?: DesktopFailure;
+  retry: () => void;
+}) {
+  if (!error)
+    return (
+      <p className="notice" role="status">
+        正在读取{label}…
+      </p>
+    );
   return (
-    <p className="notice" role={error ? "alert" : "status"}>
-      {error ?? "正在读取…"}
-    </p>
+    <div className="notice read-failure" role="alert">
+      <div>
+        <strong>{label}读取失败</strong>
+        <p>{error.message}</p>
+      </div>
+      {error.kind === "retryable" && (
+        <button aria-label={`重试读取${label}`} onClick={retry}>
+          重试
+        </button>
+      )}
+    </div>
   );
 }
 function TimelinePanel({
   doc,
+  invalidate,
   selected,
   select,
 }: {
   doc: Summary;
+  invalidate: Invalidate;
   selected: number | null;
   select: (b: number | null) => void;
 }) {
@@ -93,8 +135,9 @@ function TimelinePanel({
       () => call("timeline_page", { id: doc.id, page }),
       [doc.id, page],
     ),
+    invalidate,
   );
-  const data = res?.data;
+  const data = res.data;
   const max = Math.max(
     1,
     ...(data?.rows ?? []).flatMap((b) => [
@@ -158,7 +201,7 @@ function TimelinePanel({
           />
         </>
       ) : (
-        <LoadState error={res?.error} />
+        <LoadState label="时间线" error={res.error} retry={res.retry} />
       )}
       <footer>
         缺失时间 {number(doc.missing)} <span>·</span> 无效时间{" "}
@@ -169,11 +212,13 @@ function TimelinePanel({
 }
 function PatternPanel({
   doc,
+  invalidate,
   bucket,
   group,
   choose,
 }: {
   doc: Summary;
+  invalidate: Invalidate;
   bucket: number | null;
   group: Group | null;
   choose: (g: Group | null) => void;
@@ -184,8 +229,9 @@ function PatternPanel({
       () => call("pattern_page", { id: doc.id, bucket, page }),
       [doc.id, bucket, page],
     ),
+    invalidate,
   );
-  const data = res?.data;
+  const data = res.data;
   return (
     <section className="panel patterns">
       <header>
@@ -234,7 +280,7 @@ function PatternPanel({
           />
         </>
       ) : (
-        <LoadState error={res?.error} />
+        <LoadState label="故障模式" error={res.error} retry={res.retry} />
       )}
     </section>
   );
@@ -258,7 +304,15 @@ function Original({ data, hex }: { data: Evidence; hex: boolean }) {
     </pre>
   );
 }
-function SourcePanel({ doc, group }: { doc: Summary; group: Group }) {
+function SourcePanel({
+  doc,
+  group,
+  invalidate,
+}: {
+  doc: Summary;
+  group: Group;
+  invalidate: Invalidate;
+}) {
   const [sample, setSample] = useState<Sample>("first"),
     [page, setPage] = useState(0),
     [hex, setHex] = useState(false);
@@ -268,8 +322,9 @@ function SourcePanel({ doc, group }: { doc: Summary; group: Group }) {
         call("source_page", { id: doc.id, index: group.index, sample, page }),
       [doc.id, group.index, sample, page],
     ),
+    invalidate,
   );
-  const data = res?.data;
+  const data = res.data;
   return (
     <section className="panel evidence">
       <header>
@@ -318,14 +373,49 @@ function SourcePanel({ doc, group }: { doc: Summary; group: Group }) {
           </div>
         </>
       ) : (
-        <LoadState error={res?.error} />
+        <LoadState label="原文" error={res.error} retry={res.retry} />
       )}
     </section>
   );
 }
-export function Investigation({ doc }: { doc: Summary }) {
+export function Investigation({
+  doc,
+  open,
+  busy,
+}: {
+  doc: Summary;
+  open: () => void;
+  busy: boolean;
+}) {
+  // App keys this subtree by session ID. A failed replacement keeps this
+  // investigation, while a successful one starts with no retired state.
+  const [invalid, setInvalid] = useState<DesktopFailure | null>(null);
   const [bucket, setBucket] = useState<number | null>(null),
     [group, setGroup] = useState<Group | null>(null);
+  if (invalid || doc.bytes === "0") {
+    const title = !invalid
+      ? "日志文件为空"
+      : invalid.kind === "sessionExpired"
+        ? "文件会话已失效"
+        : "无法继续使用当前日志";
+    return (
+      <main className="workbench">
+        <section className={`panel recovery${invalid ? " invalid" : ""}`}>
+          <div role={invalid ? "alert" : "status"}>
+            <p className="file-kicker">{doc.name}</p>
+            <h1>{title}</h1>
+            <p>
+              {invalid?.message ??
+                "文件大小为 0 字节。请选择包含日志内容的文件。"}
+            </p>
+          </div>
+          <button className="primary" disabled={busy} onClick={open}>
+            重新选择文件
+          </button>
+        </section>
+      </main>
+    );
+  }
   return (
     <main className="workbench">
       <div className="file-heading">
@@ -346,6 +436,7 @@ export function Investigation({ doc }: { doc: Summary }) {
       <div className="columns">
         <TimelinePanel
           doc={doc}
+          invalidate={setInvalid}
           selected={bucket}
           select={(b) => {
             setBucket(b);
@@ -355,13 +446,19 @@ export function Investigation({ doc }: { doc: Summary }) {
         <PatternPanel
           key={bucket ?? "all"}
           doc={doc}
+          invalidate={setInvalid}
           bucket={bucket}
           group={group}
           choose={setGroup}
         />
       </div>
       {group ? (
-        <SourcePanel doc={doc} group={group} key={group.index} />
+        <SourcePanel
+          doc={doc}
+          group={group}
+          key={group.index}
+          invalidate={setInvalid}
+        />
       ) : (
         <section className="panel no-source">
           <h2>原文上下文</h2>

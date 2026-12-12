@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { call, type Progress } from "./api";
+import { call, desktopFailure, type Progress } from "./api";
 
 const pollMs = 200;
 
@@ -41,7 +41,7 @@ export function OpenProgress({ request }: { request: string }) {
     } catch (e) {
       cancelPending.current = false;
       setStopping(false);
-      setError(String(e));
+      setError(desktopFailure(e).message);
     }
   }
 

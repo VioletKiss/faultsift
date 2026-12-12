@@ -1,8 +1,10 @@
 mod document;
+mod error;
 mod session;
 #[cfg(test)]
 mod tests;
-use document::{Bucket, Document, Evidence, Group, Page, Profile, Reply, Sample, Summary};
+use document::{Bucket, Document, Evidence, Group, Page, Profile, Sample, Summary};
+use error::{CommandError, Reply};
 use session::{Progress, Sessions};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
@@ -36,11 +38,11 @@ async fn open_log(
         if job.cancelled() {
             return Ok(None);
         }
-        let path = file.into_path().map_err(|e| e.to_string())?;
+        let path = file.into_path().map_err(|_| "请选择本地日志文件。")?;
         Document::open(&path, profile, &job).map(Some)
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|_| CommandError::Other("打开日志时发生错误，请重新选择文件。"))
     .and_then(|r| r);
     state.finish(result)
 }
@@ -72,7 +74,7 @@ async fn query<T: Send + 'static>(
         Ok(result)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|_| "读取任务意外中止，请重新打开日志。")?
 }
 #[tauri::command]
 async fn timeline_page(app: AppHandle, id: String, page: usize) -> Reply<Page<Bucket>> {

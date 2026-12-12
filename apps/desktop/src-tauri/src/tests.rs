@@ -1,10 +1,15 @@
 use crate::{
     document::{Document, Profile, Sample},
+    error::CommandError,
     session::{OpenJob, Progress, Sessions},
 };
+use faultsift_core::{patterns::PatternError, timeline::TimelineError};
+use faultsift_file_access::{ByteOffset, FileAccessError, StaleReason, ValidationTarget};
+use faultsift_java_parser::JavaParserError;
+use faultsift_line_access::LineAccessError;
 use std::{
     fs::{File, OpenOptions},
-    io::Write,
+    io::{self, Write},
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -32,6 +37,81 @@ impl Drop for Fixture {
 }
 fn row(minute: usize, logger: &str, message: &str) -> String {
     format!("1970-01-01 00:{minute:02}:00.000 ERROR 1 --- [main] {logger:40} : {message}\n")
+}
+
+fn check_error(error: CommandError, kind: &str, hint: &str) {
+    let value = tauri::ipc::InvokeError::from(error).0;
+    assert_eq!(value.as_object().unwrap().len(), 2);
+    assert_eq!(value["kind"], kind);
+    let message = value["message"].as_str().unwrap();
+    assert!(message.contains(hint), "{message}");
+    assert!(!message.contains("private"));
+}
+
+#[test]
+fn command_errors_distinguish_failed_reads_and_invalid_snapshots_without_leaking_details() {
+    for (kind, hint) in [
+        (io::ErrorKind::NotFound, "找不到"),
+        (io::ErrorKind::PermissionDenied, "权限"),
+    ] {
+        let error = FileAccessError::OpenFailed {
+            path: "private.log".into(),
+            source: io::Error::new(kind, "private diagnostic"),
+        };
+        check_error(error.into(), "other", hint);
+    }
+    let read = FileAccessError::ReadFailed {
+        offset: ByteOffset::new(0),
+        source: io::Error::other("private diagnostic"),
+    };
+    check_error(read.into(), "retryable", "重试");
+    let validation = FileAccessError::ValidationFailed {
+        path: "private.log".into(),
+        target: ValidationTarget::CurrentPath,
+        source: io::Error::other("private diagnostic"),
+    };
+    check_error(validation.into(), "fileChanged", "重新打开");
+    let stale = FileAccessError::StaleSnapshot {
+        reason: StaleReason::Replaced,
+    };
+    let parser = JavaParserError::LineAccess(LineAccessError::FileAccess(stale));
+    let nested = TimelineError::Patterns(PatternError::Parser(parser));
+    check_error(nested.into(), "fileChanged", "重新打开");
+}
+
+#[test]
+fn capacity_errors_suggest_a_smaller_log_without_core_diagnostics() {
+    use faultsift_core::timeline::CapacityResource;
+    use faultsift_file_access::{ByteRange, FileSnapshot};
+    use faultsift_line_access::{LineNumber, LineRange};
+
+    let file = Fixture::new(row(0, "L", "limit").as_bytes());
+    let snapshot = FileSnapshot::open(&file.0, Default::default()).unwrap();
+    let error = TimelineError::Capacity {
+        resource: CapacityResource::Buckets,
+        limit: 0,
+        generation: snapshot.generation(),
+        event_bytes: ByteRange::new(ByteOffset::new(0), snapshot.len()).unwrap(),
+        event_lines: LineRange::new(LineNumber::new(0), LineNumber::new(1)).unwrap(),
+    };
+    let value = tauri::ipc::InvokeError::from(CommandError::from(error)).0;
+    assert_eq!(value["kind"], "other");
+    assert_eq!(
+        value["message"],
+        "已达到桌面分析容量上限，请选择较小的日志分片。"
+    );
+}
+
+#[test]
+fn truncation_during_a_source_read_permanently_invalidates_the_snapshot() {
+    let file = Fixture::new(row(0, "L", "original").as_bytes());
+    let writer = OpenOptions::new().write(true).open(&file.0).unwrap();
+    let doc = file.document();
+    doc.fresh().unwrap();
+    writer.set_len(0).unwrap();
+    let error = doc.evidence(0, Sample::First, 0).err().unwrap();
+    check_error(error, "fileChanged", "重新打开");
+    check_error(doc.fresh().unwrap_err(), "fileChanged", "重新打开");
 }
 
 #[test]
@@ -96,7 +176,7 @@ fn pages_filter_exact_bucket_and_link_to_global_first_last_samples() {
     let d = f.document();
     assert_eq!(d.buckets(0).unwrap().rows.len(), 16);
     assert_eq!(d.buckets(1).unwrap().rows.len(), 5);
-    assert!(d.buckets(usize::MAX).is_err());
+    check_error(d.buckets(usize::MAX).err().unwrap(), "other", "页码");
     let p = d.groups(None, 0).unwrap();
     assert_eq!(p.rows.len(), 20);
     assert_eq!(p.total, 21);
@@ -169,13 +249,29 @@ fn cancel_failure_replacement_and_stale_handles_do_not_mix_sessions() {
     assert!(sessions.current(&a.id).is_ok());
     sessions.begin("e").unwrap();
     let b = sessions.finish(Ok(Some(f.document()))).unwrap().unwrap();
-    assert!(sessions.current(&a.id).is_err());
-    assert!(sessions.close(&a.id).is_err());
+    check_error(
+        sessions.current(&a.id).err().unwrap(),
+        "sessionExpired",
+        "重新打开",
+    );
+    check_error(
+        sessions.close(&a.id).unwrap_err(),
+        "sessionExpired",
+        "重新打开",
+    );
     let mut writer = writer;
     writer.write_all(b"growth").unwrap();
-    assert!(sessions.current(&b.id).unwrap().fresh().is_err());
+    check_error(
+        sessions.current(&b.id).unwrap().fresh().unwrap_err(),
+        "fileChanged",
+        "重新打开",
+    );
     sessions.close(&b.id).unwrap();
-    assert!(sessions.current(&b.id).is_err());
+    check_error(
+        sessions.current(&b.id).err().unwrap(),
+        "sessionExpired",
+        "重新打开",
+    );
 }
 #[test]
 fn cancellation_before_worker_start_and_stale_publication_preserve_ready_file() {
@@ -197,7 +293,11 @@ fn cancellation_before_worker_start_and_stale_publication_preserve_ready_file() 
     sessions.begin("changed").unwrap();
     let candidate = changed.document();
     writer.write_all(b"extra").unwrap();
-    assert!(sessions.finish(Ok(Some(candidate))).is_err());
+    check_error(
+        sessions.finish(Ok(Some(candidate))).err().unwrap(),
+        "fileChanged",
+        "重新打开",
+    );
     assert!(sessions.current(&id).unwrap().fresh().is_ok());
     sessions.close(&id).unwrap();
 }
