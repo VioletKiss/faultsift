@@ -171,8 +171,9 @@ async function main() {
   const acceptanceMode = process.argv[6] ?? "standard";
   const lowMemory = acceptanceMode === "low-memory";
   // One independently calibrated open/cancel pair per process for interleaving.
-  const comparison = process.argv[7];
-  const calibrated = lowMemory || !!comparison;
+  const progress = process.argv[7] === "progress";
+  const comparison = progress ? undefined : process.argv[7];
+  const calibrated = lowMemory || !!comparison || progress;
   if (
     !exePath ||
     !inputDir ||
@@ -185,7 +186,7 @@ async function main() {
     process.argv.length > 8
   )
     throw Error(
-      "Usage: node run_desktop.cjs EXE FIXTURES NEW_RUN_DIR [closed-writer|idle-writer] [standard|low-memory] [25|50|70]",
+      "Usage: node run_desktop.cjs EXE FIXTURES NEW_RUN_DIR [closed-writer|idle-writer] [standard|low-memory] [25|50|70|progress]",
     );
   const oracle = JSON.parse(
     fs.readFileSync(path.join(inputDir, "oracle.json"), "utf8"),
@@ -312,7 +313,24 @@ async function main() {
         window.rcObserver?.disconnect();
         window.rcReadyMs = null;
         window.rcScanError = null;
+        window.rcProgress = {updates:0, last:0, stopping:false};
         window.rcObserver = new MutationObserver(() => {
+          if (${progress && name === "rc-desktop.log"}) {
+            const bar = document.querySelector('.scan progress');
+            if (bar) {
+              const label = document.querySelector('.scan-label span').textContent.replaceAll(',', '');
+              const [done, total] = (label.match(/[0-9]+/g) ?? []).map(Number);
+              const p = window.rcProgress;
+              if (total !== ${fixtureBytes} || !(done >= p.last && done <= total) ||
+                  bar.value !== Math.floor(done * 1000 / total) / 10 ||
+                  (p.stopping && done !== p.last)) window.rcScanError = label;
+              if (done > p.last) {
+                p.last = done;
+                p.updates++;
+              }
+              if (document.querySelector('.open-progress button').disabled) p.stopping = true;
+            }
+          }
           const alert = document.querySelector('[role=alert]');
           if(alert) window.rcScanError = alert.textContent;
           if (document.querySelector('.file-heading h1')?.textContent === ${JSON.stringify(name)} &&
@@ -381,6 +399,12 @@ async function main() {
     const { verifyDesktop } = require("./verify_desktop.cjs");
     const verifyCurrentLog = () =>
       verifyDesktop({ evaluate, until, oracle, logPath });
+    async function readProgress(cancelled) {
+      if (!progress) return;
+      const p = await evaluate("window.rcProgress");
+      assert(p.updates > 1 && p.stopping === cancelled, JSON.stringify(p));
+      return p;
+    }
     // Take the state and, only when the old document still has an active
     // replacement, issue the click in the same WebView event-loop turn.
     const inspect = `(() => {
@@ -416,7 +440,18 @@ async function main() {
       );
       const { startMs, pickerMemory } = await pick("rc-desktop.log");
       const targetMs = startMs + targetDelayMs;
-      await sleep(Math.max(0, targetMs - Date.now()));
+      if (progress) {
+        await until(
+          "quarter of file scanned",
+          () =>
+            evaluate(
+              `window.rcProgress.last >= ${fixtureBytes / 4} || window.rcReadyMs || window.rcScanError`,
+            ),
+          30 * 60000,
+        );
+      } else {
+        await sleep(Math.max(0, targetMs - Date.now()));
+      }
       const action = await evaluate(`(() => {
         const state = ${inspect};
         const cancel = document.querySelector('.banner[role=status] button');
@@ -547,6 +582,7 @@ async function main() {
       await evaluate("document.querySelector('.bucket').click()");
       report.trials.push({
         kind: "cancel",
+        progress: await readProgress(true),
         startMs,
         clickedMs,
         delayMs: calibrated ? clickedMs - startMs : targetDelayMs,
@@ -591,6 +627,7 @@ async function main() {
       assert(endMs > startMs);
       report.trials.push({
         kind: "open",
+        progress: await readProgress(false),
         startMs,
         endMs,
         openMs: endMs - startMs,
@@ -607,16 +644,18 @@ async function main() {
     await sentinel();
     if (calibrated) {
       const openTimes = [await openTrial(1)];
-      for (let index = 2; index <= (comparison ? 1 : 3); index++) {
+      for (let index = 2; index <= (comparison || progress ? 1 : 3); index++) {
         await sentinel();
         openTimes.push(await openTrial(index));
       }
       const calibrationMs = Math.min(...openTimes);
       console.log("Calibrated open:", calibrationMs, "ms");
       await sentinel();
-      const fractions = comparison
-        ? [Number(comparison) / 100]
-        : [0.1, 0.5, 0.7];
+      const fractions = progress
+        ? [0.25]
+        : comparison
+          ? [Number(comparison) / 100]
+          : [0.1, 0.5, 0.7];
       for (const fraction of fractions) {
         let delay = Math.round(calibrationMs * fraction);
         for (let attempt = 1; attempt <= 3; attempt++) {

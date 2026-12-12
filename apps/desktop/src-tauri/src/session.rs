@@ -1,7 +1,7 @@
 use super::document::{Document, Reply, Summary};
 use std::sync::{
-    Arc, Mutex, MutexGuard,
-    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, MutexGuard, OnceLock, TryLockError,
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 #[derive(Default)]
@@ -14,9 +14,35 @@ struct Slot {
 }
 struct Pending {
     id: String,
-    stop: Arc<AtomicBool>,
+    job: Arc<OpenJob>,
     started: bool,
 }
+
+#[derive(Default)]
+pub(crate) struct OpenJob {
+    stop: AtomicBool,
+    total: OnceLock<u64>,
+    scanned: AtomicU64,
+}
+
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub(crate) struct Progress {
+    pub scanned: String,
+    pub total: String,
+}
+
+impl OpenJob {
+    pub fn cancelled(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+
+    pub fn record(&self, scanned: u64, total: u64) {
+        // One worker per request. No session lock or IPC on the scan path.
+        self.total.get_or_init(|| total);
+        self.scanned.store(scanned, Ordering::Relaxed);
+    }
+}
+
 impl Sessions {
     fn lock(&self) -> Reply<MutexGuard<'_, Slot>> {
         self.0.lock().map_err(|_| "会话不可用，请重启应用。".into())
@@ -31,12 +57,12 @@ impl Sessions {
         }
         slot.pending = Some(Pending {
             id: request.to_owned(),
-            stop: Arc::new(AtomicBool::new(false)),
+            job: Arc::default(),
             started: false,
         });
         Ok(())
     }
-    pub fn start(&self, request: &str) -> Reply<Arc<AtomicBool>> {
+    pub fn start(&self, request: &str) -> Reply<Arc<OpenJob>> {
         let mut slot = self.lock()?;
         let pending = slot
             .pending
@@ -44,20 +70,39 @@ impl Sessions {
             .filter(|p| p.id == request && !p.started)
             .ok_or("打开请求已失效")?;
         pending.started = true;
-        Ok(pending.stop.clone())
+        Ok(pending.job.clone())
+    }
+    pub fn progress(&self, request: &str) -> Reply<Option<Progress>> {
+        // A synchronous sample must never wait for the final freshness check.
+        let slot = match self.0.try_lock() {
+            Ok(slot) => slot,
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Poisoned(_)) => return Err("会话不可用，请重启应用。".into()),
+        };
+        let Some(pending) = slot
+            .pending
+            .as_ref()
+            .filter(|p| p.id == request && !p.job.cancelled())
+        else {
+            return Ok(None);
+        };
+        Ok(pending.job.total.get().map(|total| Progress {
+            scanned: pending.job.scanned.load(Ordering::Relaxed).to_string(),
+            total: total.to_string(),
+        }))
     }
     pub fn cancel(&self, request: &str) -> Reply<()> {
         if let Some(pending) = &self.lock()?.pending
             && pending.id == request
         {
-            pending.stop.store(true, Ordering::Release);
+            pending.job.stop.store(true, Ordering::Release);
         }
         Ok(())
     }
     pub fn finish(&self, result: Reply<Option<Document>>) -> Reply<Option<Summary>> {
         let mut slot = self.lock()?;
         let pending = slot.pending.take().ok_or("没有正在打开的文件")?;
-        if pending.stop.load(Ordering::Acquire) {
+        if pending.job.cancelled() {
             return Ok(None);
         }
         let Some(doc) = result? else {
@@ -85,5 +130,21 @@ impl Sessions {
         }
         slot.ready = None;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sampling_skips_a_busy_session_without_losing_progress() {
+        let sessions = Sessions::default();
+        sessions.begin("a").unwrap();
+        sessions.start("a").unwrap().record(16, 32);
+        let guard = sessions.lock().unwrap();
+        assert_eq!(sessions.progress("a").unwrap(), None);
+        drop(guard);
+        assert_eq!(sessions.progress("a").unwrap().unwrap().scanned, "16");
     }
 }

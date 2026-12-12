@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -7,7 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
-import type { Summary } from "./api";
+import type { Progress, Summary } from "./api";
 
 const doc: Summary = {
   id: "12",
@@ -44,9 +45,132 @@ function deferred<T>() {
 }
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 describe("desktop investigation", () => {
+  it("samples serially, freezes exact counts during cancellation and waits for the worker", async () => {
+    vi.useFakeTimers();
+    const result = deferred<null>();
+    const first = deferred<Progress>();
+    const late = deferred<Progress>();
+    let polls = 0;
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return result.promise;
+      if (cmd === "open_progress")
+        return ++polls === 1 ? first.promise : late.promise;
+    });
+    render(<App />);
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name: /打开日志/ })),
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("正在准备");
+    await act(() => vi.advanceTimersByTimeAsync(199));
+    expect(polls).toBe(0);
+    await act(() => vi.advanceTimersByTimeAsync(1001));
+    expect(polls).toBe(1);
+    await act(async () =>
+      first.resolve({ scanned: "9007199254740992", total: "9007199254740993" }),
+    );
+    expect(screen.getByRole("progressbar")).toHaveAttribute("value", "99.9");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "9,007,199,254,740,992 / 9,007,199,254,740,993 字节",
+    );
+    await act(() => vi.advanceTimersByTimeAsync(199));
+    expect(polls).toBe(1);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(polls).toBe(2);
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.keyDown(window, { ctrlKey: true, key: "o" });
+    await act(async () =>
+      late.resolve({ scanned: doc.bytes, total: doc.bytes }),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(polls).toBe(2);
+    expect(screen.getByRole("progressbar")).toHaveAttribute("value", "99.9");
+    expect(screen.getByRole("button", { name: "取消中…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /打开日志/ })).toBeDisabled();
+    expect(
+      invoke.mock.calls.filter(([name]) => name === "begin_open"),
+    ).toHaveLength(1);
+    await act(async () => result.resolve(null));
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByRole("button", { name: /打开日志/ })).toBeEnabled();
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    expect(polls).toBe(2);
+  });
+
+  it("retries failed sampling and cancellation, distinguishes empty input and EOF from publication", async () => {
+    vi.useFakeTimers();
+    const result = deferred<null>();
+    let polls = 0,
+      cancels = 0;
+    bridge((cmd) => {
+      if (cmd === "open_log") return result.promise;
+      if (cmd === "open_progress") {
+        if (++polls === 1) throw Error("sampling");
+        return { scanned: "0", total: "0" };
+      }
+      if (cmd === "cancel_open" && ++cancels === 1) throw Error("retry");
+    });
+    render(<App />);
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name: /打开日志/ })),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(400));
+    expect(screen.getByRole("status")).toHaveTextContent("正在整理");
+    expect(screen.getByRole("status")).toHaveTextContent("0 / 0 字节");
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name: "取消" })),
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("retry");
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(cancels).toBe(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(async () => result.resolve(null));
+  });
+
+  it("honors a winning publication and isolates late progress and cancel errors from the next open", async () => {
+    vi.useFakeTimers();
+    const first = deferred<Summary>(),
+      second = deferred<null>();
+    const progress = deferred<Progress>(),
+      cancel = deferred<void>();
+    let opens = 0;
+    bridge((cmd) => {
+      if (cmd === "open_log")
+        return ++opens === 1 ? first.promise : second.promise;
+      if (cmd === "open_progress")
+        return opens === 1 ? progress.promise : { scanned: "7", total: "7" };
+      if (cmd === "cancel_open")
+        return cancel.promise.then(() => {
+          throw Error("obsolete");
+        });
+      if (cmd === "pattern_page" || cmd === "timeline_page")
+        return { total: 0, rows: [] };
+    });
+    render(<App />);
+    const open = () =>
+      fireEvent.click(screen.getByRole("button", { name: /打开日志/ }));
+    await act(async () => open());
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    await act(async () => first.resolve(doc));
+    expect(screen.getByText("service.log")).toBeVisible();
+    await act(async () => open());
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    await act(async () => {
+      progress.resolve({ scanned: "2", total: "10" });
+      cancel.resolve();
+    });
+    expect(screen.getByRole("progressbar")).toHaveAttribute("value", "100");
+    expect(screen.getByText(/正在整理/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "关闭文件" })).toBeDisabled();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(async () => second.resolve(null));
+    expect(screen.getByRole("button", { name: "关闭文件" })).toBeEnabled();
+  });
   it("opens a profile, selects a bucket and reads the global last sample in bounded pages", async () => {
     const invoke = bridge((cmd, args) => {
       switch (cmd) {

@@ -1,32 +1,34 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call, type Profile, type Summary } from "./api";
 import { Investigation } from "./Investigation";
+import { OpenProgress } from "./OpenProgress";
 import "./App.css";
 
 export default function App() {
   const [profile, setProfile] = useState<Profile>("springModern");
   const [doc, setDoc] = useState<Summary | null>(null),
-    [busy, setBusy] = useState(false),
-    [stopping, setStopping] = useState(false),
+    [pending, setPending] = useState<string | null>(null),
+    [registered, setRegistered] = useState(false),
     [error, setError] = useState("");
+  const busy = pending !== null;
   const active = useRef<string | null>(null);
   const open = useCallback(async () => {
     if (active.current) return;
     const request = crypto.randomUUID();
     active.current = request;
-    setStopping(false);
+    setPending(request);
     setError("");
     try {
       await call("begin_open", { request });
-      setBusy(true);
+      setRegistered(true);
       const next = await call("open_log", { request, profile });
       if (next) setDoc(next);
     } catch (e) {
       setError(String(e));
     } finally {
       active.current = null;
-      setBusy(false);
-      setStopping(false);
+      setPending(null);
+      setRegistered(false);
     }
   }, [profile]);
   useEffect(() => {
@@ -39,17 +41,6 @@ export default function App() {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [open]);
-  const cancel = async () => {
-    const request = active.current;
-    if (!request) return;
-    setStopping(true);
-    try {
-      await call("cancel_open", { request });
-    } catch (e) {
-      setError(String(e));
-      setStopping(false);
-    }
-  };
   const close = async () => {
     if (!doc || busy) return;
     try {
@@ -102,13 +93,8 @@ export default function App() {
           <span className="workspace-name">本地日志工作台</span>
         )}
       </header>
-      {busy && (
-        <div className="banner" role="status">
-          正在打开并分析日志…{" "}
-          <button disabled={stopping} onClick={cancel}>
-            {stopping ? "取消中…" : "取消"}
-          </button>
-        </div>
+      {pending && registered && (
+        <OpenProgress key={pending} request={pending} />
       )}
       {error && (
         <p role="alert" className="banner error">

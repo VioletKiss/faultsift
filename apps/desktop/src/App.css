@@ -156,6 +156,37 @@ button.primary:enabled:hover {
   background: #e0edfd;
   color: #183e71;
 }
+.open-progress {
+  gap: 20px;
+}
+.scan {
+  flex: 1;
+  min-width: 0;
+}
+.scan-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.scan-label span {
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+.scan-label b {
+  display: inline-block;
+  min-width: 5em;
+  text-align: right;
+}
+.scan progress {
+  display: block;
+  width: 100%;
+  height: 7px;
+  margin-top: 5px;
+  accent-color: var(--accent);
+}
 .error,
 .notice[role="alert"] {
   color: #872e26;

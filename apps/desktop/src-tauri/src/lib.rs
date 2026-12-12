@@ -3,8 +3,7 @@ mod session;
 #[cfg(test)]
 mod tests;
 use document::{Bucket, Document, Evidence, Group, Page, Profile, Reply, Sample, Summary};
-use session::Sessions;
-use std::sync::atomic::Ordering;
+use session::{Progress, Sessions};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
@@ -20,9 +19,9 @@ async fn open_log(
     request: String,
     profile: Profile,
 ) -> Reply<Option<Summary>> {
-    let cancel = state.start(&request)?;
+    let job = state.start(&request)?;
     let result = tauri::async_runtime::spawn_blocking(move || {
-        if cancel.load(Ordering::Acquire) {
+        if job.cancelled() {
             return Ok(None);
         }
         let Some(file) = window
@@ -34,16 +33,20 @@ async fn open_log(
         else {
             return Ok(None);
         };
-        if cancel.load(Ordering::Acquire) {
+        if job.cancelled() {
             return Ok(None);
         }
         let path = file.into_path().map_err(|e| e.to_string())?;
-        Document::open(&path, profile, &|| cancel.load(Ordering::Acquire)).map(Some)
+        Document::open(&path, profile, &job).map(Some)
     })
     .await
     .map_err(|e| e.to_string())
     .and_then(|r| r);
     state.finish(result)
+}
+#[tauri::command]
+fn open_progress(state: State<'_, Sessions>, request: String) -> Reply<Option<Progress>> {
+    state.progress(&request)
 }
 #[tauri::command]
 fn cancel_open(state: State<'_, Sessions>, request: String) -> Reply<()> {
@@ -103,6 +106,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             begin_open,
             open_log,
+            open_progress,
             cancel_open,
             close_log,
             timeline_page,

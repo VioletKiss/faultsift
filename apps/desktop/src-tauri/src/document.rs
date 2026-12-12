@@ -1,6 +1,6 @@
 use faultsift_core::{
     patterns::{AggregateOptions, PatternBudget, PatternError, PatternGroup},
-    timeline::{TimeAxis, Timeline, TimelineError, TimelineOptions, build_timeline},
+    timeline::{TimeAxis, Timeline, TimelineError, TimelineOptions, build_timeline_with_progress},
 };
 use faultsift_file_access::{
     ByteLength, ByteOffset, ByteRange, FileAccessOptions, FileSnapshot, SnapshotValidation,
@@ -105,7 +105,7 @@ impl Document {
         self.snapshot.diagnostics()
     }
 
-    pub fn open(path: &Path, profile: Profile, cancel: &dyn Fn() -> bool) -> Reply<Self> {
+    pub fn open(path: &Path, profile: Profile, job: &crate::session::OpenJob) -> Reply<Self> {
         let access = FileAccessOptions::default().for_sequential_scan();
         let snapshot = Arc::new(FileSnapshot::open(path, access).map_err(fail)?);
         let options = TimelineOptions {
@@ -121,15 +121,20 @@ impl Document {
             max_buckets: 100_000,
             max_pattern_buckets: 500_000,
         };
-        let timeline = build_timeline(snapshot.clone(), profile.into(), options, cancel).map_err(
-            |e| match e {
-                TimelineError::Capacity { .. }
-                | TimelineError::Patterns(PatternError::BudgetExceeded(_)) => {
-                    format!("已达到桌面分析容量上限，请选择较小的日志分片。{e}")
-                }
-                _ => fail(e),
-            },
-        )?;
+        let timeline = build_timeline_with_progress(
+            snapshot.clone(),
+            profile.into(),
+            options,
+            &|| job.cancelled(),
+            |scanned| job.record(scanned, snapshot.len().get()),
+        )
+        .map_err(|e| match e {
+            TimelineError::Capacity { .. }
+            | TimelineError::Patterns(PatternError::BudgetExceeded(_)) => {
+                format!("已达到桌面分析容量上限，请选择较小的日志分片。{e}")
+            }
+            _ => fail(e),
+        })?;
         Ok(Self {
             snapshot,
             timeline,
