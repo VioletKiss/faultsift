@@ -79,16 +79,24 @@ pub struct TimeBucket {
     pub counts: SeriesCounts,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SeverityPeak {
+pub struct SeriesPeak {
     /// Zero-based position among all occupied buckets in chronological order.
     pub bucket_index: usize,
     pub start_second: i64,
     pub count: u64,
 }
+/// Original name used by the severity-only query.
+pub use SeriesPeak as SeverityPeak;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct SeverityPeaks {
     pub warn: Option<SeverityPeak>,
     pub error: Option<SeverityPeak>,
+}
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct TimelinePeaks {
+    pub severity: SeverityPeaks,
+    /// Maximum grouped event count, including repeated occurrences of a group.
+    pub pattern_events: Option<SeriesPeak>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub struct PatternBucket {
@@ -231,14 +239,19 @@ impl Timeline {
     }
     /// Earliest positive maximum per severity, in one pass over sorted, timed buckets.
     pub fn severity_peaks(&self) -> SeverityPeaks {
-        let mut peaks = SeverityPeaks::default();
+        self.peaks().severity
+    }
+    /// Earliest positive maximum per series, in one pass over sorted, timed buckets.
+    pub fn peaks(&self) -> TimelinePeaks {
+        let mut peaks = TimelinePeaks::default();
         for (bucket_index, bucket) in self.buckets.iter().enumerate() {
             for (peak, count) in [
-                (&mut peaks.warn, bucket.counts.warn),
-                (&mut peaks.error, bucket.counts.error),
+                (&mut peaks.severity.warn, bucket.counts.warn),
+                (&mut peaks.severity.error, bucket.counts.error),
+                (&mut peaks.pattern_events, bucket.counts.pattern_events),
             ] {
                 if count > peak.map_or(0, |p| p.count) {
-                    *peak = Some(SeverityPeak {
+                    *peak = Some(SeriesPeak {
                         bucket_index,
                         start_second: bucket.start_second,
                         count,

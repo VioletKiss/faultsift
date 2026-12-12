@@ -2,7 +2,7 @@ use crate::error::Reply;
 use faultsift_core::{
     patterns::{AggregateCounts, AggregateOptions, PatternBudget, PatternGroup, PatternSample},
     timeline::{
-        FrequentPattern, SeverityPeak, SeverityPeaks, TimeAxis, Timeline, TimelineOptions,
+        FrequentPattern, SeriesPeak, TimeAxis, Timeline, TimelineOptions, TimelinePeaks,
         build_timeline_with_progress,
     },
 };
@@ -64,6 +64,7 @@ pub(crate) struct Summary {
     invalid: String,
     error_peak: Option<Peak>,
     warn_peak: Option<Peak>,
+    pattern_peak: Option<Peak>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,8 +94,8 @@ struct Peak {
     page: usize,
     count: String,
 }
-impl From<SeverityPeak> for Peak {
-    fn from(peak: SeverityPeak) -> Self {
+impl From<SeriesPeak> for Peak {
+    fn from(peak: SeriesPeak) -> Self {
         Self {
             start: peak.start_second,
             page: peak.bucket_index / TIME_ROWS,
@@ -266,7 +267,7 @@ pub(crate) struct Evidence {
 pub(crate) struct Document {
     snapshot: Arc<FileSnapshot>,
     timeline: Timeline,
-    peaks: SeverityPeaks,
+    peaks: TimelinePeaks,
     name: String,
 }
 fn bounds(total: usize, page: usize, size: usize) -> Reply<std::ops::Range<usize>> {
@@ -307,7 +308,7 @@ impl Document {
         )?;
         Ok(Self {
             snapshot,
-            peaks: timeline.severity_peaks(),
+            peaks: timeline.peaks(),
             timeline,
             name: path
                 .file_name()
@@ -337,8 +338,9 @@ impl Document {
             utc: self.timeline.axis() == TimeAxis::Utc,
             missing: self.timeline.missing_time().events.to_string(),
             invalid: self.timeline.invalid_time().events.to_string(),
-            error_peak: self.peaks.error.map(Peak::from),
-            warn_peak: self.peaks.warn.map(Peak::from),
+            error_peak: self.peaks.severity.error.map(Peak::from),
+            warn_peak: self.peaks.severity.warn.map(Peak::from),
+            pattern_peak: self.peaks.pattern_events.map(Peak::from),
         }
     }
     pub fn buckets(&self, page: usize) -> Reply<Page<Bucket>> {
@@ -711,7 +713,7 @@ mod tests {
 
     #[test]
     fn peak_pages_follow_occupied_rows_and_keep_exact_counts() {
-        let peak = Peak::from(SeverityPeak {
+        let peak = Peak::from(SeriesPeak {
             bucket_index: TIME_ROWS,
             start_second: 86_400,
             count: (1_u64 << 53) + 1,

@@ -52,6 +52,7 @@ export type Summary = {
   invalid: string;
   errorPeak: Peak | null;
   warnPeak: Peak | null;
+  patternPeak: Peak | null;
 };
 export type Page<T> = { rows: T[]; total: number };
 type FrequentPattern = {

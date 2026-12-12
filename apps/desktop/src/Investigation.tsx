@@ -335,15 +335,24 @@ function TimelinePanel({
   useLayoutEffect(() => {
     revealRow(selectedRow.current);
   }, [position, data]);
-  const peakButton = (level: "ERROR" | "WARN", peak: Peak | null) => {
+  const peakButton = (
+    series: "error" | "warn" | "pattern",
+    peak: Peak | null,
+  ) => {
     if (!peak) return null;
+    const label =
+      series === "pattern" ? "模式次数峰值" : `${series.toUpperCase()} 峰值`;
     const time = stamp(peak.start).slice(0, -3);
     const count = number(peak.count);
     return (
       <button
-        className={level === "ERROR" ? "peak-error" : "peak-warn"}
-        aria-label={`定位 ${level} 峰值，${count} 次，${time} ${doc.utc ? "UTC" : "日志本地时间"}`}
-        title="定位到全文件中该级别事件最多的一分钟，并列时取最早一分钟"
+        className={`peak-${series}`}
+        aria-label={`定位 ${label}，${count} 次，${time} ${doc.utc ? "UTC" : "日志本地时间"}`}
+        title={
+          series === "pattern"
+            ? "定位到全文件中故障模式匹配次数最多的一分钟，并列时取最早一分钟"
+            : "定位到全文件中该级别事件最多的一分钟，并列时取最早一分钟"
+        }
         onClick={() => {
           if (selected === peak.start) {
             revealRow(selectedRow.current);
@@ -352,7 +361,7 @@ function TimelinePanel({
           select(peak.start, peak.page);
         }}
       >
-        <span>{level} 峰值</span>
+        <span>{label}</span>
         <strong>{count}</strong>
         <time>{time}</time>
       </button>
@@ -401,10 +410,11 @@ function TimelinePanel({
           }}
         />
       )}
-      {(doc.errorPeak || doc.warnPeak) && (
+      {(doc.errorPeak || doc.warnPeak || doc.patternPeak) && (
         <div className="peaks" role="group" aria-label="全文件分钟峰值">
-          {peakButton("ERROR", doc.errorPeak)}
-          {peakButton("WARN", doc.warnPeak)}
+          {peakButton("error", doc.errorPeak)}
+          {peakButton("warn", doc.warnPeak)}
+          {peakButton("pattern", doc.patternPeak)}
         </div>
       )}
       {selected !== null &&

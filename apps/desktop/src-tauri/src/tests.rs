@@ -451,6 +451,7 @@ fn summary_flags_only_nonempty_all_fallback_results() {
         assert_eq!(summary["groups"], 0);
         assert_eq!(summary["grouping"]["eligible"], "0", "{log}");
         assert_eq!(summary["grouping"]["fallback"], missing, "{log}");
+        assert!(summary.get("patternPeak").unwrap().is_null());
         assert_eq!(summary["events"], events, "{log}");
         assert_eq!(summary["missing"], missing, "{log}");
         assert_eq!(summary["invalid"], invalid, "{log}");
@@ -508,13 +509,18 @@ fn grouping_preserves_exact_decimal_counts_including_missing_logger() {
 }
 
 #[test]
-fn peak_summary_uses_sparse_pages_for_both_severities() {
+fn peak_summary_uses_sparse_pages_for_severities_and_pattern_occurrences() {
     let mut log = String::new();
     for minute in (0..34).step_by(2) {
         log.push_str(&row(minute, "L", "failed"));
     }
     log.push_str(&row(32, "L", "failed"));
     log.push_str(&row(30, "L", "warning").replace("ERROR", " WARN"));
+    log.push_str(
+        &row(51, "L", "failure\njava.lang.IllegalStateException")
+            .replace("ERROR", " INFO")
+            .repeat(3),
+    );
     let file = Fixture::new(log.as_bytes());
     let summary = tauri::ipc::InvokeError::from(file.document().summary("1".into())).0;
     assert_eq!(summary["errorPeak"]["page"], 1);
@@ -523,6 +529,9 @@ fn peak_summary_uses_sparse_pages_for_both_severities() {
     assert_eq!(summary["warnPeak"]["page"], 0);
     assert_eq!(summary["warnPeak"]["start"], 30 * 60);
     assert_eq!(summary["warnPeak"]["count"], "1");
+    assert_eq!(summary["patternPeak"]["page"], 1);
+    assert_eq!(summary["patternPeak"]["start"], 51 * 60);
+    assert_eq!(summary["patternPeak"]["count"], "3");
 }
 
 #[test]

@@ -335,6 +335,53 @@ fn pattern_neighbors_require_an_exact_pair_and_skip_other_groups_and_gaps() {
 }
 
 #[test]
+fn pattern_peak_counts_occurrences_independently_and_keeps_the_earliest_tie() {
+    let repeated = |time| classic(time, "INFO", "L", "failure\njava.lang.Exception");
+    let start = "1970-01-01 00:00:00.000";
+    let raw = [
+        repeated("1970-01-02 00:00:00.000").repeat(3),
+        classic(start, "WARN", "L", "warning"),
+        classic(start, "ERROR", "L", "error"),
+        classic(start, "ERROR", "", "empty logger").repeat(4),
+        repeated("1970-02-30 00:00:00.000").repeat(5),
+        repeated("1970-01-01 00:02:00.000").repeat(3),
+    ]
+    .concat();
+    let f = Fixture::bytes(raw.as_bytes());
+    let t = build_timeline(f.snapshot(), CLASSIC, options(16, 3, 4), &|| false).unwrap();
+    assert_eq!(t.invalid_time().series.pattern_events, 5);
+    assert_eq!(t.pattern_buckets(0..60).len(), 2);
+    assert_eq!(t.pattern_buckets(120..180).len(), 1);
+    let peaks = t.peaks();
+    assert_eq!(peaks.severity, t.severity_peaks());
+    assert_eq!(peaks.severity.error.unwrap().count, 5);
+    assert_eq!(peaks.severity.warn.unwrap().count, 1);
+    assert_eq!(
+        peaks.pattern_events,
+        Some(SeriesPeak {
+            bucket_index: 1,
+            start_second: 120,
+            count: 3,
+        })
+    );
+}
+
+#[test]
+fn pattern_peak_is_absent_when_only_severity_has_a_timed_count() {
+    let raw = [
+        classic("1970-01-01 00:00:00.000", "WARN", "", "empty logger"),
+        classic("1970-02-30 00:00:00.000", "ERROR", "L", "untimed"),
+    ]
+    .concat();
+    let f = Fixture::bytes(raw.as_bytes());
+    let t = build_timeline(f.snapshot(), CLASSIC, options(16, 1, 0), &|| false).unwrap();
+    assert_eq!(t.invalid_time().series.pattern_events, 1);
+    let peaks = t.peaks();
+    assert_eq!(peaks.severity.warn.unwrap().count, 1);
+    assert_eq!(peaks.pattern_events, None);
+}
+
+#[test]
 fn severity_peaks_use_earliest_tied_bucket_and_ignore_untimed_counts() {
     let early = "1969-12-31 23:59:59.000";
     let late = "1970-01-01 08:00:00.000";
@@ -527,6 +574,7 @@ fn limits_charge_only_new_keys_and_do_not_publish_prefixes() {
         let ready = build_timeline(f.snapshot(), CLASSIC, options(4, 0, 0), &|| false).unwrap();
         assert!(ready.buckets(i64::MIN..i64::MAX).is_empty());
         assert_eq!(ready.severity_peaks(), SeverityPeaks::default());
+        assert_eq!(ready.peaks(), TimelinePeaks::default());
     }
 }
 #[test]

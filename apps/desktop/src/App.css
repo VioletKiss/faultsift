@@ -457,6 +457,9 @@ html:has(.patterns) {
 .peak-warn {
   color: #825409;
 }
+.peak-pattern {
+  color: #174587;
+}
 .peaks strong {
   margin-left: auto;
   font-size: 0.98rem;
