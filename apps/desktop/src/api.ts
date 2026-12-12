@@ -43,6 +43,7 @@ export type Bucket = {
   warn: string;
   error: string;
   patterns: string;
+  groups: number;
 };
 export type ExceptionClass = { name: string; page: number };
 export type ClassKind = "primary" | "cause";

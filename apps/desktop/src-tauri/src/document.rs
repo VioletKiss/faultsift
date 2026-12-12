@@ -78,6 +78,7 @@ pub(crate) struct Bucket {
     warn: String,
     error: String,
     patterns: String,
+    groups: usize,
 }
 #[derive(Serialize)]
 pub(crate) struct Group {
@@ -250,6 +251,10 @@ impl Document {
                     warn: b.counts.warn.to_string(),
                     error: b.counts.error.to_string(),
                     patterns: b.counts.pattern_events.to_string(),
+                    groups: self
+                        .timeline
+                        .pattern_buckets(b.start_second..b.start_second.saturating_add(WIDTH))
+                        .len(),
                 })
                 .collect(),
         })

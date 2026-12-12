@@ -203,6 +203,28 @@ fn pages_filter_exact_bucket_and_link_to_global_first_last_samples() {
 }
 
 #[test]
+fn adjacent_minutes_distinguish_pattern_occurrences_from_distinct_groups() {
+    let log = [
+        row(0, "A", "failed").repeat(2),
+        row(1, "", "missing logger"),
+        row(2, "A", "failed"),
+        row(2, "B", "failed"),
+    ]
+    .concat();
+    let f = Fixture::new(log.as_bytes());
+    let d = f.document();
+    let page = tauri::ipc::InvokeError::from(d.buckets(0).unwrap()).0;
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["rows"][1]["error"], "1");
+    for (index, occurrences, groups) in [(0, "2", 1), (1, "0", 0), (2, "2", 2)] {
+        let bucket = &page["rows"][index];
+        assert_eq!(bucket["patterns"], occurrences);
+        assert_eq!(bucket["groups"], groups);
+        assert_eq!(d.groups(Some(index as i64 * 60), 0).unwrap().total, groups);
+    }
+}
+
+#[test]
 fn activity_uses_global_group_identity_and_preserves_file_order_samples() {
     let invalid = row(0, "A", "same").replace("1970-01-01", "1970-02-30");
     let log = [
@@ -280,24 +302,26 @@ fn activity_targets_resolve_sparse_pages_and_minute_local_group_positions() {
         "other",
         "没有此模式",
     );
-    for (key, start, timeline_page, pattern_page) in [
-        ("first", -60, 0, 0),
-        ("peak", 46 * 60, 1, 1),
-        ("last", 59 * 60, 1, 0),
+    for (key, start, timeline_page, pattern_page, occurrences, distinct) in [
+        ("first", -60, 0, 0, "1", 1),
+        ("peak", 46 * 60, 1, 1, "23", 21),
+        ("last", 59 * 60, 1, 0, "1", 1),
     ] {
         let target = &activity["range"][key];
         assert_eq!(target["start"], start);
         assert_eq!(target["timelinePage"], timeline_page);
         assert_eq!(target["patternPage"], pattern_page);
         let buckets = tauri::ipc::InvokeError::from(d.buckets(timeline_page).unwrap()).0;
-        assert!(
-            buckets["rows"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|b| b["start"] == start)
-        );
+        let bucket = buckets["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["start"] == start)
+            .unwrap();
         let groups = d.groups(Some(start), pattern_page).unwrap();
+        assert_eq!(bucket["groups"], groups.total);
+        assert_eq!(bucket["groups"], distinct);
+        assert_eq!(bucket["patterns"], occurrences);
         assert_eq!(groups.rows[0].index, index);
     }
 }

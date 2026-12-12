@@ -33,7 +33,7 @@ const group = {
 };
 const timeline = {
   total: 1,
-  rows: [{ start: 60, warn: "1", error: "0", patterns: "1" }],
+  rows: [{ start: 60, warn: "1", error: "0", patterns: "1", groups: 1 }],
 };
 const patterns = { total: 1, rows: [group] };
 const minute = (start: number, timelinePage = 0, patternPage = 0) => ({
@@ -1572,6 +1572,65 @@ describe("desktop investigation", () => {
     ]);
   });
 
+  it("distinguishes matching events from distinct groups without requesting pattern previews per minute", async () => {
+    const rows = [
+      { start: -60, warn: "1", error: "0", patterns: "0", groups: 0 },
+      { start: 0, warn: "0", error: "2", patterns: "2", groups: 1 },
+      {
+        start: 60,
+        warn: "0",
+        error: "0",
+        patterns: "9007199254740993",
+        groups: 16384,
+      },
+    ];
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return { ...doc, groups: 16384 };
+      if (cmd === "timeline_page") return { total: rows.length, rows };
+      if (cmd === "pattern_page")
+        return { total: args.bucket === 0 ? 1 : 16384, rows: [group] };
+    });
+    render(<App />);
+    openFile();
+    expect(await screen.findByText("模式次数")).toHaveAccessibleDescription(
+      "匹配故障模式的事件次数，可与 WARN 和 ERROR 重叠",
+    );
+    expect(screen.getByText("模式种数")).toBeVisible();
+    expect(
+      screen.getByRole("button", {
+        name: "1969-12-31 23:59，WARN 1 次，ERROR 0 次，模式匹配 0 次，共 0 种",
+      }),
+    ).toBeVisible();
+    const repeated = screen.getByRole("button", {
+      name: "1970-01-01 00:00，WARN 0 次，ERROR 2 次，模式匹配 2 次，共 1 种",
+    });
+    expect(
+      within(repeated).getByText("2", { selector: ".metric.patterns" }),
+    ).toBeVisible();
+    expect(
+      within(repeated).getByText("1", { selector: ".distinct-groups" }),
+    ).toBeVisible();
+    const many = screen.getByRole("button", {
+      name: /模式匹配 9,007,199,254,740,993 次，共 16,384 种/,
+    });
+    expect(within(many).getByText("9,007,199,254,740,993")).toBeVisible();
+    expect(within(many).getByText("16,384")).toBeVisible();
+    expect(many.querySelectorAll(".metric i")).toHaveLength(3);
+    fireEvent.click(repeated);
+    await screen.findByText("1–1 / 1");
+    expect(repeated).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(repeated);
+    await screen.findByText("1–20 / 16384");
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "timeline_page"),
+    ).toHaveLength(1);
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === "pattern_page")
+        .map(([, args]) => args.bucket),
+    ).toEqual([null, 0, null]);
+  });
+
   it("jumps directly to a peak page, reveals its row and keeps evidence on a repeated jump", async () => {
     const errorPeak = { start: 5700, page: 5, count: "9007199254740993" };
     const invoke = bridge((cmd, args) => {
@@ -1585,6 +1644,7 @@ describe("desktop investigation", () => {
             warn: "0",
             error: start + i === 95 ? errorPeak.count : "1",
             patterns: "1",
+            groups: 1,
           })),
         };
       }
@@ -1664,7 +1724,9 @@ describe("desktop investigation", () => {
           if (++reads === 1) throw temporary;
           return {
             total: 33,
-            rows: [{ start: 2400, warn: "9", error: "0", patterns: "1" }],
+            rows: [
+              { start: 2400, warn: "9", error: "0", patterns: "1", groups: 1 },
+            ],
           };
         }
         return { ...timeline, total: 33 };
@@ -1830,7 +1892,9 @@ describe("desktop investigation", () => {
         case "timeline_page":
           return {
             total: 1,
-            rows: [{ start: 60, warn: "1", error: "0", patterns: "1" }],
+            rows: [
+              { start: 60, warn: "1", error: "0", patterns: "1", groups: 1 },
+            ],
           };
         case "pattern_page":
           return {
@@ -1948,7 +2012,9 @@ describe("desktop investigation", () => {
         case "timeline_page":
           return {
             total: 1,
-            rows: [{ start: 0, warn: "1", error: "0", patterns: "1" }],
+            rows: [
+              { start: 0, warn: "1", error: "0", patterns: "1", groups: 1 },
+            ],
           };
         case "pattern_page":
           return args.bucket === null

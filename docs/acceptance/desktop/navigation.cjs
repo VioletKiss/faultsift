@@ -94,6 +94,10 @@ function readEvidence() {
     sample: $(".segmented [aria-pressed=true]").textContent,
     cue: $(".sample-minute").textContent,
     minute: $(".bucket[aria-pressed=true] time")?.textContent ?? null,
+    totals: [...document.querySelectorAll(".bucket")].map((row) => [
+      row.querySelector(".patterns").textContent,
+      row.querySelector(".distinct-groups").textContent,
+    ]),
     count: $(".pattern[aria-pressed=true] b").textContent,
     fits:
       innerWidth === 660 &&
@@ -158,6 +162,14 @@ async function verifyNavigation({ socket, evaluate }, pick, checks) {
       assert.equal(state.control.disabled, String(disabled), name);
     }
     assert.equal(state.minute, stamp);
+    assert.deepEqual(
+      state.totals,
+      [
+        ["2", "1"],
+        ["1", "1"],
+      ],
+      name,
+    );
     assert.equal(state.count, count);
     assert.equal(state.sample, last ? "末个样本" : "首个样本");
     const sampleMinute = last ? "03" : "17";

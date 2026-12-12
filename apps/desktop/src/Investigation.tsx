@@ -391,26 +391,35 @@ function TimelinePanel({
             <span>时间桶</span>
             <span>WARN</span>
             <span>ERROR</span>
-            <span>模式</span>
+            <span title="匹配故障模式的事件次数，可与 WARN 和 ERROR 重叠">
+              模式次数
+            </span>
+            <span title="这一分钟内出现的不同故障模式数">模式种数</span>
           </div>
           {data.rows.length === 0 && (
             <p className="notice">没有可定位到时间桶的事件。</p>
           )}
           <div className="rows">
-            {data.rows.map((b) => (
-              <button
-                className="bucket-grid bucket"
-                ref={b.start === selected ? selectedRow : undefined}
-                aria-pressed={b.start === selected}
-                key={b.start}
-                onClick={() => select(b.start === selected ? null : b.start)}
-              >
-                <time>{stamp(b.start).slice(0, -3)}</time>
-                {signal(b, "warn")}
-                {signal(b, "error")}
-                {signal(b, "patterns")}
-              </button>
-            ))}
+            {data.rows.map((b) => {
+              const time = stamp(b.start).slice(0, -3);
+              const groups = b.groups.toLocaleString("zh-CN");
+              return (
+                <button
+                  className="bucket-grid bucket"
+                  aria-label={`${time}，WARN ${number(b.warn)} 次，ERROR ${number(b.error)} 次，模式匹配 ${number(b.patterns)} 次，共 ${groups} 种`}
+                  ref={b.start === selected ? selectedRow : undefined}
+                  aria-pressed={b.start === selected}
+                  key={b.start}
+                  onClick={() => select(b.start === selected ? null : b.start)}
+                >
+                  <time>{time}</time>
+                  {signal(b, "warn")}
+                  {signal(b, "error")}
+                  {signal(b, "patterns")}
+                  <span className="distinct-groups">{groups}</span>
+                </button>
+              );
+            })}
           </div>
           <Pager
             key={selected ?? "all"}

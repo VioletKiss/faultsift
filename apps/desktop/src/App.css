@@ -431,7 +431,14 @@ kbd {
   margin-left: auto;
 }
 .bucket-grid {
-  grid-template-columns: minmax(115px, 2fr) repeat(3, minmax(36px, 0.72fr));
+  grid-template-columns:
+    minmax(84px, 1.9fr) repeat(2, minmax(36px, 0.7fr))
+    repeat(2, minmax(46px, 0.85fr));
+  gap: 5px;
+}
+.bucket-grid.column-labels {
+  overflow: auto;
+  scrollbar-gutter: stable;
 }
 .pattern-grid {
   grid-template-columns: minmax(0, 1fr) max-content;
@@ -445,6 +452,7 @@ kbd {
   font-weight: 650;
 }
 .metric,
+.distinct-groups,
 .column-labels span:not(:first-child) {
   text-align: right;
 }
@@ -467,6 +475,7 @@ kbd {
 }
 .bucket time,
 .metric,
+.distinct-groups,
 .pattern b,
 .pager,
 .page-jump,
@@ -477,11 +486,15 @@ kbd {
 .bucket time {
   font-size: 0.84rem;
 }
-.metric {
+.metric,
+.distinct-groups {
   font-size: 0.83rem;
+  overflow-wrap: anywhere;
+  padding-right: 3px;
+}
+.metric {
   position: relative;
   z-index: 0;
-  padding-right: 3px;
 }
 .metric i {
   position: absolute;
@@ -778,7 +791,6 @@ kbd {
     flex-direction: column;
   }
   .bucket-grid {
-    grid-template-columns: minmax(100px, 1.6fr) repeat(3, minmax(28px, 0.55fr));
     gap: 3px;
   }
   .topbar .open-controls label {
