@@ -370,9 +370,6 @@ kbd {
   align-items: center;
   gap: 8px;
 }
-.timeline .rows {
-  position: relative;
-}
 .peaks {
   display: flex;
   flex-wrap: wrap;
@@ -426,6 +423,7 @@ kbd {
   text-align: right;
 }
 .rows {
+  position: relative;
   max-height: 265px;
   overflow: auto;
   scrollbar-gutter: stable;
@@ -585,12 +583,17 @@ kbd {
 .activity > div + div {
   margin-top: 6px;
 }
-.activity strong,
-.activity time {
+.activity strong {
   color: #20324a;
 }
-.activity b {
+.activity button {
   color: #174587;
+  border-color: #c6d5ea;
+  padding: 5px 8px;
+  overflow-wrap: anywhere;
+}
+.activity time {
+  white-space: nowrap;
 }
 .source-toolbar {
   justify-content: space-between;

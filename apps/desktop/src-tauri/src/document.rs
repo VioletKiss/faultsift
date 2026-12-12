@@ -95,10 +95,17 @@ pub(crate) struct Activity {
 }
 #[derive(Serialize)]
 struct ActivityRange {
-    first: i64,
-    last: i64,
-    peak: i64,
+    first: MinuteTarget,
+    last: MinuteTarget,
+    peak: MinuteTarget,
     count: String,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MinuteTarget {
+    start: i64,
+    timeline_page: usize,
+    pattern_page: usize,
 }
 #[derive(Copy, Clone, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -261,20 +268,44 @@ impl Document {
         }
         Ok(Page { rows, total })
     }
+    fn minute_target(&self, start: i64, index: usize) -> Reply<MinuteTarget> {
+        let end = start.checked_add(WIDTH).ok_or("时间桶超出范围")?;
+        let bucket = self
+            .timeline
+            .buckets(i64::MIN..i64::MAX)
+            .binary_search_by_key(&start, |b| b.start_second)
+            .map_err(|_| "时间桶不存在")?;
+        // The global group index is a key, not its position in this minute.
+        let position = self
+            .timeline
+            .pattern_buckets(start..end)
+            .binary_search_by_key(&index, |row| row.group_index)
+            .map_err(|_| "该时间桶中没有此模式")?;
+        Ok(MinuteTarget {
+            start,
+            timeline_page: bucket / TIME_ROWS,
+            pattern_page: position / GROUP_ROWS,
+        })
+    }
     pub fn pattern_activity(&self, index: usize) -> Reply<Activity> {
         let activity = self
             .timeline
             .pattern_activity(index)
             .ok_or("模式编号超出范围")?;
+        let range = if let Some(r) = activity.range {
+            Some(ActivityRange {
+                first: self.minute_target(r.first_second, index)?,
+                last: self.minute_target(r.last_second, index)?,
+                peak: self.minute_target(r.peak_second, index)?,
+                count: r.peak_count.to_string(),
+            })
+        } else {
+            None
+        };
         Ok(Activity {
             active_minutes: activity.active_buckets,
             untimed: activity.untimed.to_string(),
-            range: activity.range.map(|r| ActivityRange {
-                first: r.first_second,
-                last: r.last_second,
-                peak: r.peak_second,
-                count: r.peak_count.to_string(),
-            }),
+            range,
         })
     }
     // Shift only a boundary lying strictly inside a valid UTF-8 scalar.

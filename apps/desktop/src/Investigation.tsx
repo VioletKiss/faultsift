@@ -1,4 +1,5 @@
 import {
+  type Ref,
   useCallback,
   useEffect,
   useId,
@@ -9,6 +10,7 @@ import {
 import {
   call,
   desktopFailure,
+  type ActivityMinute,
   type Bucket,
   type DesktopFailure,
   type Evidence,
@@ -19,6 +21,8 @@ import {
 } from "./api";
 
 type Invalidate = (failure: DesktopFailure) => void;
+type Locate = (minute: ActivityMinute) => void;
+type TimelinePosition = { page: number; bucket: number | null };
 
 function useRead<T>(read: () => Promise<T>, invalidate: Invalidate) {
   const [attempt, setAttempt] = useState(0);
@@ -189,9 +193,9 @@ function LoadState({
     </div>
   );
 }
-// Only a focused peak shortcut may scroll the outer window. A late page
-// must not move a pattern or source the user has already started reading.
-function revealBucket(row: HTMLButtonElement | null) {
+// Align each list independently. Only scroll the window while focus
+// remains at the timeline jump target or severity shortcut.
+function revealRow(row: HTMLButtonElement | null) {
   const list = row?.parentElement;
   if (!row || !list) return;
   if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop;
@@ -200,22 +204,26 @@ function revealBucket(row: HTMLButtonElement | null) {
     list.scrollTop + list.clientHeight
   )
     list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight;
-  if (list.closest(".timeline")?.querySelector(".peaks button:focus")) {
+  if (
+    list.closest(".timeline")?.querySelector(".peaks button:focus, h2:focus")
+  ) {
     row.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }
 }
 function TimelinePanel({
   doc,
   invalidate,
-  selected,
+  position,
+  heading,
   select,
 }: {
   doc: Summary;
   invalidate: Invalidate;
-  selected: number | null;
-  select: (b: number | null) => void;
+  position: TimelinePosition;
+  heading: Ref<HTMLHeadingElement>;
+  select: (b: number | null, page?: number) => void;
 }) {
-  const [page, setPage] = useState(0);
+  const { page, bucket: selected } = position;
   const res = useRead(
     useCallback(
       () => call("timeline_page", { id: doc.id, page }),
@@ -226,8 +234,8 @@ function TimelinePanel({
   const data = res.data;
   const selectedRow = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    revealBucket(selectedRow.current);
-  }, [selected, data]);
+    revealRow(selectedRow.current);
+  }, [position, data]);
   const peakButton = (level: "ERROR" | "WARN", peak: Peak | null) => {
     if (!peak) return null;
     const time = stamp(peak.start).slice(0, -3);
@@ -239,11 +247,10 @@ function TimelinePanel({
         title="定位到全文件中该级别事件最多的一分钟，并列时取最早一分钟"
         onClick={() => {
           if (selected === peak.start) {
-            revealBucket(selectedRow.current);
+            revealRow(selectedRow.current);
             return;
           }
-          setPage(peak.page);
-          select(peak.start);
+          select(peak.start, peak.page);
         }}
       >
         <span>{level} 峰值</span>
@@ -270,7 +277,9 @@ function TimelinePanel({
     <section className="panel timeline">
       <header>
         <div>
-          <h2 tabIndex={-1}>事件时间线</h2>
+          <h2 tabIndex={-1} ref={heading}>
+            事件时间线
+          </h2>
           <p>每分钟 · {doc.utc ? "UTC" : "日志本地时间"}</p>
         </div>
         {selected !== null && (
@@ -316,10 +325,7 @@ function TimelinePanel({
             size={16}
             page={page}
             total={data.total}
-            change={(p) => {
-              setPage(p);
-              select(null);
-            }}
+            change={(p) => select(null, p)}
           />
         </>
       ) : (
@@ -335,17 +341,21 @@ function TimelinePanel({
 function PatternPanel({
   doc,
   invalidate,
-  bucket,
+  position,
+  page,
+  setPage,
   group,
   choose,
 }: {
   doc: Summary;
   invalidate: Invalidate;
-  bucket: number | null;
+  position: TimelinePosition;
+  page: number;
+  setPage: (page: number) => void;
   group: Group | null;
   choose: (g: Group | null) => void;
 }) {
-  const [page, setPage] = useState(0);
+  const { bucket } = position;
   const res = useRead(
     useCallback(
       () => call("pattern_page", { id: doc.id, bucket, page }),
@@ -354,6 +364,10 @@ function PatternPanel({
     invalidate,
   );
   const data = res.data;
+  const selectedRow = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    revealRow(selectedRow.current);
+  }, [position, data]);
   return (
     <section className="panel patterns">
       <header>
@@ -375,6 +389,7 @@ function PatternPanel({
             {data.rows.map((g) => (
               <button
                 key={g.index}
+                ref={group?.index === g.index ? selectedRow : undefined}
                 aria-pressed={group?.index === g.index}
                 className="pattern-grid pattern"
                 onClick={() => choose(g)}
@@ -430,10 +445,12 @@ function Activity({
   doc,
   index,
   invalidate,
+  locate,
 }: {
   doc: Summary;
   index: number;
   invalidate: Invalidate;
+  locate: Locate;
 }) {
   const { data, error, retry } = useRead(
     useCallback(
@@ -444,11 +461,34 @@ function Activity({
   );
   if (!data) return <LoadState label="模式活动" error={error} retry={retry} />;
   const { range } = data;
-  const minute = (seconds: number) => stamp(seconds).slice(0, -3);
+  const zone = doc.utc ? "UTC" : "日志本地时间";
+  let peakLabel = "峰值";
+  if (range && range.first.start !== range.last.start) {
+    if (range.peak.start === range.first.start) peakLabel = "最早 · 峰值";
+    if (range.peak.start === range.last.start) peakLabel = "最晚 · 峰值";
+  }
+  function action(label: string, target: ActivityMinute, peakCount?: string) {
+    const time = stamp(target.start).slice(0, -3);
+    return (
+      <button
+        aria-label={`定位此模式${label}，${time} ${zone}${peakCount ? "，" + number(peakCount) + " 次" : ""}`}
+        title="在时间线中查看这一分钟，保留全文件样本"
+        onClick={() => locate(target)}
+      >
+        {label} <time>{time}</time>
+        {peakCount && (
+          <>
+            {" "}
+            · <b>{number(peakCount)} 次</b>
+          </>
+        )}
+      </button>
+    );
+  }
   return (
     <aside className="activity" aria-label="模式活动">
       <div>
-        <strong>此模式 · 全文件 · {doc.utc ? "UTC" : "日志本地时间"}</strong>
+        <strong>此模式 · 全文件 · {zone}</strong>
         {range ? (
           <span>活跃 {data.activeMinutes.toLocaleString("zh-CN")} 分钟</span>
         ) : (
@@ -460,20 +500,10 @@ function Activity({
       </div>
       {range && (
         <div>
-          {range.first !== range.last && (
-            <>
-              <span>
-                最早 <time>{minute(range.first)}</time>
-              </span>
-              <span>
-                最晚 <time>{minute(range.last)}</time>
-              </span>
-            </>
-          )}
-          <span>
-            峰值 <time>{minute(range.peak)}</time> ·{" "}
-            <b>{number(range.count)} 次</b>
-          </span>
+          {range.first.start !== range.peak.start &&
+            action("最早", range.first)}
+          {action(peakLabel, range.peak, range.count)}
+          {range.last.start !== range.peak.start && action("最晚", range.last)}
         </div>
       )}
     </aside>
@@ -483,10 +513,12 @@ function SourcePanel({
   doc,
   group,
   invalidate,
+  locate,
 }: {
   doc: Summary;
   group: Group;
   invalidate: Invalidate;
+  locate: Locate;
 }) {
   const [sample, setSample] = useState<Sample>("first"),
     [page, setPage] = useState(0),
@@ -523,7 +555,12 @@ function SourcePanel({
           ))}
         </div>
       </header>
-      <Activity doc={doc} index={group.index} invalidate={invalidate} />
+      <Activity
+        doc={doc}
+        index={group.index}
+        invalidate={invalidate}
+        locate={locate}
+      />
       {data ? (
         <>
           <div className="source-toolbar">
@@ -566,7 +603,12 @@ export function Investigation({
   // App keys this subtree by session ID. A failed replacement keeps this
   // investigation, while a successful one starts with no retired state.
   const [invalid, setInvalid] = useState<DesktopFailure | null>(null);
-  const [bucket, setBucket] = useState<number | null>(null),
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [position, setPosition] = useState<TimelinePosition>({
+      page: 0,
+      bucket: null,
+    }),
+    [patternPage, setPatternPage] = useState(0),
     [group, setGroup] = useState<Group | null>(null);
   if (invalid || doc.bytes === "0") {
     const title = !invalid
@@ -613,17 +655,21 @@ export function Investigation({
         <TimelinePanel
           doc={doc}
           invalidate={setInvalid}
-          selected={bucket}
-          select={(b) => {
-            setBucket(b);
+          heading={heading}
+          position={position}
+          select={(bucket, page = position.page) => {
+            setPosition({ bucket, page });
+            if (bucket !== position.bucket) setPatternPage(0);
             setGroup(null);
           }}
         />
         <PatternPanel
-          key={bucket ?? "all"}
+          key={position.bucket ?? "all"}
           doc={doc}
           invalidate={setInvalid}
-          bucket={bucket}
+          position={position}
+          page={patternPage}
+          setPage={setPatternPage}
           group={group}
           choose={setGroup}
         />
@@ -634,6 +680,11 @@ export function Investigation({
           group={group}
           key={group.index}
           invalidate={setInvalid}
+          locate={({ start, timelinePage, patternPage }) => {
+            heading.current?.focus();
+            setPosition({ bucket: start, page: timelinePage });
+            setPatternPage(patternPage);
+          }}
         />
       ) : (
         <section className="panel no-source">

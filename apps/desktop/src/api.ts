@@ -51,10 +51,20 @@ export type Group = {
   count: string;
   global: string;
 };
+export type ActivityMinute = {
+  start: number;
+  timelinePage: number;
+  patternPage: number;
+};
 export type PatternActivity = {
   activeMinutes: number;
   untimed: string;
-  range: { first: number; last: number; peak: number; count: string } | null;
+  range: {
+    first: ActivityMinute;
+    last: ActivityMinute;
+    peak: ActivityMinute;
+    count: string;
+  } | null;
 };
 export type Evidence = {
   start: string;

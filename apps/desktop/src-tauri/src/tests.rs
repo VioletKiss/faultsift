@@ -220,9 +220,9 @@ fn activity_uses_global_group_identity_and_preserves_file_order_samples() {
     let activity = tauri::ipc::InvokeError::from(d.pattern_activity(index).unwrap()).0;
     assert_eq!(activity["activeMinutes"], 2);
     assert_eq!(activity["untimed"], "1");
-    assert_eq!(activity["range"]["first"], 0);
-    assert_eq!(activity["range"]["last"], 540);
-    assert_eq!(activity["range"]["peak"], 0);
+    assert_eq!(activity["range"]["first"]["start"], 0);
+    assert_eq!(activity["range"]["last"]["start"], 540);
+    assert_eq!(activity["range"]["peak"], activity["range"]["first"]);
     assert_eq!(activity["range"]["count"], "2");
     assert_eq!(d.evidence(index, Sample::First, 0).unwrap().first_line, "2");
     assert_eq!(d.evidence(index, Sample::Last, 0).unwrap().first_line, "5");
@@ -235,6 +235,47 @@ fn activity_uses_global_group_identity_and_preserves_file_order_samples() {
         "other",
         "模式编号超出范围",
     );
+}
+
+#[test]
+fn activity_targets_resolve_sparse_pages_and_minute_local_group_positions() {
+    let mut log = String::new();
+    for n in 0..20 {
+        log.push_str(&row(1, &format!("other{n}"), "failed"));
+        log.push_str(&row(46, &format!("active{n}"), "failed"));
+    }
+    for minute in (2..=28).step_by(2) {
+        log.push_str(&row(minute, "other0", "failed"));
+    }
+    log.push_str(&row(59, "target", "failed"));
+    log.push_str(&row(46, "target", "failed").repeat(3));
+    log.push_str(&row(59, "target", "failed").replace("1970-01-01 00", "1969-12-31 23"));
+    let f = Fixture::new(log.as_bytes());
+    let d = f.document();
+    let index = d.groups(None, 2).unwrap().rows[0].index;
+    assert_eq!(index, 40);
+    let activity = tauri::ipc::InvokeError::from(d.pattern_activity(index).unwrap()).0;
+    assert_eq!(activity["range"]["count"], "3");
+    for (key, start, timeline_page, pattern_page) in [
+        ("first", -60, 0, 0),
+        ("peak", 46 * 60, 1, 1),
+        ("last", 59 * 60, 1, 0),
+    ] {
+        let target = &activity["range"][key];
+        assert_eq!(target["start"], start);
+        assert_eq!(target["timelinePage"], timeline_page);
+        assert_eq!(target["patternPage"], pattern_page);
+        let buckets = tauri::ipc::InvokeError::from(d.buckets(timeline_page).unwrap()).0;
+        assert!(
+            buckets["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|b| b["start"] == start)
+        );
+        let groups = d.groups(Some(start), pattern_page).unwrap();
+        assert_eq!(groups.rows[0].index, index);
+    }
 }
 
 #[test]

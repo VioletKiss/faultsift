@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
@@ -34,10 +35,20 @@ const timeline = {
   rows: [{ start: 60, warn: "1", error: "0", patterns: "1" }],
 };
 const patterns = { total: 1, rows: [group] };
+const minute = (start: number, timelinePage = 0, patternPage = 0) => ({
+  start,
+  timelinePage,
+  patternPage,
+});
 const activity = {
   activeMinutes: 2,
   untimed: "1",
-  range: { first: -60, last: 60, peak: -60, count: "1" },
+  range: {
+    first: minute(-60),
+    last: minute(60),
+    peak: minute(-60),
+    count: "1",
+  },
 };
 const evidence = {
   start: "0",
@@ -83,6 +94,184 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe("desktop investigation", () => {
+  it("locates the peak on both pages and retries just the scoped patterns, preserving the evidence page", async () => {
+    let fail = true;
+    const row = { ...group, index: 40, global: "4" };
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return { ...doc, groups: 41 };
+      if (cmd === "timeline_page")
+        return {
+          total: 17,
+          rows: [{ ...timeline.rows[0], start: args.page ? 0 : -3600 }],
+        };
+      if (cmd === "pattern_page") {
+        if (args.bucket === 0 && fail) {
+          fail = false;
+          throw temporary;
+        }
+        return args.bucket === null
+          ? {
+              total: 41,
+              rows: args.page === 2 ? [{ ...row, count: "4" }] : [group],
+            }
+          : { total: 21, rows: [{ ...row, count: "3" }] };
+      }
+      if (cmd === "pattern_activity")
+        return {
+          activeMinutes: 2,
+          untimed: "0",
+          range: {
+            first: minute(-3600),
+            last: minute(0, 1, 1),
+            peak: minute(0, 1, 1),
+            count: "3",
+          },
+        };
+      if (cmd === "source_page")
+        return args.page
+          ? { ...evidence, start: "8192", bytes: [255] }
+          : evidence;
+    });
+    render(<App />);
+    openFile();
+    const input = await screen.findByRole("textbox", { name: "模式页码" });
+    fireEvent.change(input, { target: { value: "3" } });
+    fireEvent.submit(input.closest("form")!);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "末个样本" }));
+    fireEvent.click(await screen.findByRole("button", { name: /下一段/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "十六进制" }));
+    const source = screen.getByLabelText("日志原文");
+    expect(source).toHaveTextContent("ff");
+    const peak = screen.getByRole("button", {
+      name: /定位此模式最晚 · 峰值，1970-01-01 00:00 日志本地时间，3 次/,
+    });
+    fireEvent.click(peak);
+    expect(screen.getByRole("heading", { name: "事件时间线" })).toHaveFocus();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "重试读取故障模式" }),
+    );
+    const selected = await screen.findByRole("button", {
+      name: /orders.Service/,
+      pressed: true,
+    });
+    expect(selected).toHaveTextContent("3 / 4");
+    expect(screen.getByRole("textbox", { name: "时间线页码" })).toHaveValue(
+      "2",
+    );
+    expect(screen.getByRole("textbox", { name: "模式页码" })).toHaveValue("2");
+    expect(
+      screen.getByRole("button", { name: /^1970-01-01 00:00/, pressed: true }),
+    ).toBeVisible();
+    const calls = invoke.mock.calls.length;
+    fireEvent.click(peak);
+    expect(invoke).toHaveBeenCalledTimes(calls);
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    expect(screen.getByRole("button", { name: "末个样本" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByRole("button", { name: "十六进制" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "pattern_activity"),
+    ).toHaveLength(1);
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
+    ).toHaveLength(3);
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === "pattern_page")
+        .map(([, args]) => [args.bucket, args.page]),
+    ).toEqual([
+      [null, 0],
+      [null, 2],
+      [0, 1],
+      [0, 1],
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "全部时间" }));
+    expect(
+      await screen.findByRole("textbox", { name: "模式页码" }),
+    ).toHaveValue("1");
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+  });
+
+  it("keeps the latest activity jump and user focus across out-of-order replies", async () => {
+    const obsolete = deferred<void>(),
+      current = deferred<void>();
+    const huge = "9007199254740993";
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return { ...doc, utc: true };
+      if (cmd === "timeline_page") {
+        if (args.page === 1)
+          return obsolete.promise.then(() => {
+            throw expired;
+          });
+        if (args.page === 2)
+          return current.promise.then(() => ({
+            total: 33,
+            rows: [{ ...timeline.rows[0], start: 7200 }],
+          }));
+        return timeline;
+      }
+      if (cmd === "pattern_page") {
+        if (args.bucket === 3600)
+          return obsolete.promise.then(() => ({ total: 0, rows: [] }));
+        return patterns;
+      }
+      if (cmd === "pattern_activity")
+        return {
+          activeMinutes: 3,
+          untimed: "0",
+          range: {
+            first: minute(60),
+            last: minute(7200, 2),
+            peak: minute(3600, 1),
+            count: huge,
+          },
+        };
+      if (cmd === "source_page") return evidence;
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    const summary = within(await screen.findByLabelText("模式活动"));
+    expect(summary.getAllByRole("button")).toHaveLength(3);
+    fireEvent.click(
+      summary.getByRole("button", {
+        name: /峰值.*UTC，9,007,199,254,740,993 次/,
+      }),
+    );
+    fireEvent.click(summary.getByRole("button", { name: /最晚/ }));
+    const source = screen.getByLabelText("日志原文");
+    source.focus();
+    await act(async () => current.resolve());
+    await act(async () => obsolete.resolve());
+    expect(source).toHaveFocus();
+    expect(
+      screen.getByRole("button", { name: /^1970-01-01 02:00/, pressed: true }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: /orders.Service/, pressed: true }),
+    ).toBeVisible();
+    fireEvent.click(summary.getByRole("button", { name: /最早/ }));
+    await screen.findByRole("button", {
+      name: /^1970-01-01 00:01/,
+      pressed: true,
+    });
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === "timeline_page")
+        .map(([, args]) => args.page),
+    ).toEqual([0, 1, 2, 0]);
+  });
+
   it("retries all-untimed activity without replacing evidence or rounding counts", async () => {
     let fail = true;
     const total = "9007199254740993";
@@ -116,6 +305,7 @@ describe("desktop investigation", () => {
     expect(summary).toHaveTextContent("没有可定位的分钟");
     expect(summary).toHaveTextContent("无有效时间 9,007,199,254,740,993 次");
     expect(summary).not.toHaveTextContent("峰值");
+    expect(within(summary).queryByRole("button")).toBeNull();
     expect(screen.getByLabelText("日志原文")).toBe(source);
     expect(
       invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
@@ -139,7 +329,12 @@ describe("desktop investigation", () => {
           return {
             activeMinutes: 1,
             untimed: "0",
-            range: { first: 0, last: 0, peak: 0, count: "3" },
+            range: {
+              first: minute(0),
+              last: minute(0),
+              peak: minute(0),
+              count: "3",
+            },
           };
         if (!first) throw changed;
         first = false;
@@ -162,6 +357,7 @@ describe("desktop investigation", () => {
     expect(summary).toHaveTextContent("此模式 · 全文件 · UTC");
     expect(summary).toHaveTextContent("峰值 1970-01-01 00:00 · 3 次");
     expect(summary).not.toHaveTextContent(/最早|最晚|无有效时间/);
+    expect(within(summary).getAllByRole("button")).toHaveLength(1);
     fireEvent.click(orders);
     expect(await screen.findByRole("alert")).toHaveTextContent(changed.message);
     expect(screen.queryByLabelText("日志原文")).toBeNull();
@@ -211,6 +407,24 @@ describe("desktop investigation", () => {
         .filter(([cmd]) => cmd === "timeline_page")
         .map(([, args]) => args.page),
     ).toEqual([0, 6249]);
+  });
+
+  it("keeps the global pattern page when browsing unfiltered timeline pages", async () => {
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return { ...doc, groups: 21 };
+      if (cmd === "timeline_page") return { ...timeline, total: 17 };
+      if (cmd === "pattern_page") return { ...patterns, total: 21 };
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(await screen.findByRole("button", { name: "模式下一页" }));
+    await screen.findByText("21–21 / 21");
+    fireEvent.click(screen.getByRole("button", { name: "时间线下一页" }));
+    await screen.findByText("17–17 / 17");
+    expect(screen.getByRole("textbox", { name: "模式页码" })).toHaveValue("2");
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "pattern_page"),
+    ).toHaveLength(2);
   });
 
   it("retains the minute when jumping pattern pages and clears scope on a timeline jump", async () => {
@@ -586,7 +800,8 @@ describe("desktop investigation", () => {
     const summary = await screen.findByLabelText("模式活动");
     expect(summary).toHaveTextContent("此模式 · 全文件 · 日志本地时间");
     expect(summary).toHaveTextContent("活跃 2 分钟");
-    expect(summary).toHaveTextContent("最早 1969-12-31 23:59");
+    expect(summary).toHaveTextContent("最早 · 峰值 1969-12-31 23:59");
+    expect(within(summary).getAllByRole("button")).toHaveLength(2);
     expect(summary).toHaveTextContent("最晚 1970-01-01 00:01");
     expect(summary).toHaveTextContent("峰值 1969-12-31 23:59 · 1 次");
     expect(summary).toHaveTextContent("无有效时间 1 次");
@@ -700,10 +915,9 @@ describe("desktop investigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "关闭提示" }));
     expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByRole("button", { name: /1970-01-01/ })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    expect(
+      screen.getByRole("button", { name: /^1970-01-01 00:01/ }),
+    ).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByLabelText("日志原文")).toHaveTextContent("41");
     expect(
       invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
