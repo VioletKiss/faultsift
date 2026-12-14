@@ -208,10 +208,12 @@ function LoadState({
   label,
   error,
   retry,
+  retryButton,
 }: {
   label: string;
   error?: DesktopFailure;
   retry: () => void;
+  retryButton?: Ref<HTMLButtonElement>;
 }) {
   if (!error)
     return (
@@ -226,7 +228,11 @@ function LoadState({
         <p>{error.message}</p>
       </div>
       {error.kind === "retryable" && (
-        <button aria-label={`重试读取${label}`} onClick={retry}>
+        <button
+          ref={retryButton}
+          aria-label={`重试读取${label}`}
+          onClick={retry}
+        >
           重试
         </button>
       )}
@@ -1158,7 +1164,8 @@ function SourcePanel({
   const source = useRef<HTMLPreElement>(null);
   const reader = useRef<HTMLDivElement>(null);
   const navigation = useRef<HTMLElement>(null);
-  const pending = useRef<SourceTarget | null>(null);
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const pending = useRef<SourceTarget | "retry" | null>(null);
   const res = useRead(
     useCallback(async () => {
       const args = { id: doc.id, index: group.index, sample };
@@ -1184,15 +1191,20 @@ function SourcePanel({
     }
   }, [data, res.error]);
   useLayoutEffect(() => {
-    if (!data || !pending.current) return;
+    if (!pending.current) return;
+    const focused = document.activeElement === heading.current;
+    if (!data) {
+      if (res.error && focused) focusAndReveal(retryButton.current);
+      return;
+    }
     const target = pending.current;
     pending.current = null;
-    revealSource(
-      source.current,
-      target,
-      document.activeElement === heading.current,
-    );
-  }, [data, hex, heading, address]);
+    if (target === "retry") {
+      if (focused) focusAndReveal(source.current);
+    } else {
+      revealSource(source.current, target, focused);
+    }
+  }, [data, res.error, hex, heading, address]);
   function locateByte(offset: string) {
     if (!data) return;
     if (address === offset) {
@@ -1372,9 +1384,11 @@ function SourcePanel({
           <LoadState
             label="原文"
             error={res.error}
+            retryButton={retryButton}
             retry={() => {
-              if (pending.current)
-                heading.current?.focus({ preventScroll: true });
+              // A retried jump still owns its exact byte or token destination.
+              pending.current ??= "retry";
+              focusAndReveal(heading.current);
               res.retry();
             }}
           />

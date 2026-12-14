@@ -3486,7 +3486,50 @@ describe("desktop investigation", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByText("整个文件")).toBeVisible();
   });
+  it.each(["success", "failure", "other sample"])(
+    "does not reclaim focus from a control used during manual source retry (%s)",
+    async (outcome) => {
+      const pending = deferred<void>();
+      let reads = 0;
+      const invoke = await openScopedSample(({ sample }) => {
+        if (sample === "first") return evidence;
+        if (++reads === 1) throw temporary;
+        return pending.promise.then(() => {
+          if (outcome === "failure") throw temporary;
+          return { ...evidence, bytes: [66] };
+        });
+      });
+      const first = screen.getByRole("button", { name: "首个样本" });
+      const last = screen.getByRole("button", { name: "末个样本" });
+      last.focus();
+      fireEvent.click(last);
+      const retry = await screen.findByRole("button", { name: "重试读取原文" });
+      expect(last).toHaveFocus();
+      retry.focus();
+      fireEvent.click(retry);
+      expect(screen.getByRole("heading", { name: "原文上下文" })).toHaveFocus();
+      first.focus();
+      if (outcome === "other sample") fireEvent.click(first);
+      await act(async () => pending.resolve());
+      expect(first).toHaveFocus();
+      if (outcome === "failure") {
+        expect(
+          screen.getByRole("button", { name: "重试读取原文" }),
+        ).toBeEnabled();
+      } else {
+        expect(screen.getByLabelText("日志原文").textContent).toBe(
+          outcome === "success" ? "B" : "A",
+        );
+      }
+      expect(reads).toBe(2);
+      expect(
+        invoke.mock.calls.filter(([cmd]) => cmd === "pattern_page"),
+      ).toHaveLength(2);
+    },
+  );
+
   it("retries the same sample and source page, then retires all evidence on snapshot change", async () => {
+    const failedAgain = deferred<void>();
     let reads = 0,
       opens = 0;
     const invoke = bridge((cmd, args) => {
@@ -3499,7 +3542,11 @@ describe("desktop investigation", () => {
       if (cmd === "source_page") {
         if (args.page === 0) return evidence;
         if (++reads === 1) throw temporary;
-        if (reads === 2) return { ...evidence, bytes: [66] };
+        if (reads === 2)
+          return failedAgain.promise.then(() => {
+            throw temporary;
+          });
+        if (reads === 3) return { ...evidence, bytes: [66] };
         throw changed;
       }
     });
@@ -3520,14 +3567,42 @@ describe("desktop investigation", () => {
       fireEvent.click(button);
     }
     expect(invoke).toHaveBeenCalledTimes(failedReads);
+    retry.focus();
     fireEvent.click(retry);
-    expect(invoke).toHaveBeenLastCalledWith("source_page", {
+    const title = screen.getByRole("heading", { name: "原文上下文" });
+    expect(title).toHaveFocus();
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+    await act(async () => failedAgain.resolve());
+    const again = screen.getByRole("button", { name: "重试读取原文" });
+    expect(again).toHaveFocus();
+    expect(reads).toBe(2);
+    fireEvent.click(again);
+    expect(title).toHaveFocus();
+    const reveal = vi.fn();
+    title.closest("section")!.addEventListener(
+      "focusin",
+      ({ target }) => {
+        if (target instanceof HTMLPreElement) target.scrollIntoView = reveal;
+      },
+      { once: true },
+    );
+    const request = {
       id: doc.id,
       index: 0,
       sample: "last",
       page: 1,
+    };
+    const restored = await screen.findByLabelText("日志原文");
+    expect(restored).toHaveFocus();
+    expect(reveal).toHaveBeenCalledWith({
+      block: "nearest",
+      inline: "nearest",
     });
-    expect(await screen.findByLabelText("日志原文")).toHaveTextContent("42");
+    expect(restored).toHaveTextContent("42");
+    expect(invoke.mock.calls.slice(failedReads)).toEqual([
+      ["source_page", request],
+      ["source_page", request],
+    ]);
     fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent(changed.message);
     expect(screen.queryByLabelText("日志原文")).toBeNull();
