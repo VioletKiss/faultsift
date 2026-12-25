@@ -53,8 +53,8 @@ function handleScopeKey(
     event.nativeEvent.isComposing
   )
     return;
-  // The native Enter keydown on a link moves focus before keyup. Its
-  // repeats must not click the destination row or the opposite link.
+  // A link or retry can move focus before keyup. Its repeats must
+  // not click the destination row or the opposite link.
   preventRepeatedEnter(event);
   if (!link || event.key !== link.key) return;
   event.preventDefault();
@@ -198,9 +198,12 @@ function usePageTurn(
   const next = useRef<HTMLButtonElement>(null);
   const range = useRef<HTMLSpanElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
-  const pending = useRef<(TimelinePosition & { direction: -1 | 1 }) | null>(
-    null,
-  );
+  const pending = useRef<
+    | (TimelinePosition & {
+        destination: -1 | 1 | "entry" | "frequent";
+      })
+    | null
+  >(null);
   const { data, error } = result;
   useLayoutEffect(() => {
     const target = pending.current;
@@ -220,7 +223,17 @@ function usePageTurn(
     }
     pending.current = null;
     if (!data || !focused) return;
-    const button = target.direction === 1 ? next.current : previous.current;
+    // The highest-frequency jump selects its own row once this page arrives.
+    if (target.destination === "frequent") return;
+    if (target.destination === "entry") {
+      // ResultRows has exactly one tab stop, preferring the selected row.
+      const entry = panel?.querySelector<HTMLButtonElement>(
+        '.rows button[tabindex="0"]',
+      );
+      focusAndReveal(entry ?? range.current);
+      return;
+    }
+    const button = target.destination === 1 ? next.current : previous.current;
     // Holding Enter at the edge must not turn the page in reverse.
     focusAndReveal(button?.disabled ? range.current : button);
   }, [heading, page, bucket, data, error]);
@@ -237,12 +250,13 @@ function usePageTurn(
       pending.current = {
         page: page + direction,
         bucket: destinationBucket,
-        direction,
+        destination: direction,
       };
       heading.current?.focus({ preventScroll: true });
     },
-    retry() {
-      if (pending.current) heading.current?.focus({ preventScroll: true });
+    retry(destination: "entry" | "frequent") {
+      pending.current ??= { page, bucket, destination };
+      heading.current?.focus({ preventScroll: true });
       result.retry();
     },
   };
@@ -717,7 +731,10 @@ function TimelinePanel({
                     b.start === selected ? "ArrowRight" : undefined
                   }
                   onKeyDown={(event) => {
-                    if (b.start === selected) handleScopeKey(event, patterns);
+                    handleScopeKey(
+                      event,
+                      b.start === selected ? patterns : undefined,
+                    );
                   }}
                   key={b.start}
                   onClick={() => select(b.start === selected ? null : b.start)}
@@ -751,7 +768,7 @@ function TimelinePanel({
         <LoadState
           label="时间线"
           error={res.error}
-          retry={turn.retry}
+          retry={() => turn.retry("entry")}
           retryButton={turn.retryButton}
         />
       )}
@@ -1017,7 +1034,7 @@ function PatternPanel({
                 onClick={() => choose(g)}
                 onDoubleClick={() => viewSource(g)}
                 onKeyDown={(event) => {
-                  if (bucket !== null) handleScopeKey(event, minute);
+                  handleScopeKey(event, bucket !== null ? minute : undefined);
                   if (
                     event.key !== "Enter" ||
                     !event.ctrlKey ||
@@ -1080,11 +1097,7 @@ function PatternPanel({
           label="故障模式"
           error={res.error}
           retryButton={turn.retryButton}
-          retry={() => {
-            if (pending.current)
-              heading.current?.focus({ preventScroll: true });
-            turn.retry();
-          }}
+          retry={() => turn.retry(pending.current ? "frequent" : "entry")}
         />
       )}
       <GroupingDetails doc={doc} />

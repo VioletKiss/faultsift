@@ -2304,7 +2304,13 @@ describe("desktop investigation", () => {
               total: 41,
               rows: args.page === 2 ? [{ ...row, count: "4" }] : [group],
             }
-          : { total: 21, rows: [{ ...row, count: "3" }] };
+          : {
+              total: 22,
+              rows: [
+                { ...group, index: 39, logger: "other.Service" },
+                { ...row, count: "3" },
+              ],
+            };
       }
       if (cmd === "pattern_neighbors") return neighbors;
       if (cmd === "pattern_activity")
@@ -2354,6 +2360,8 @@ describe("desktop investigation", () => {
       pressed: true,
     });
     expect(selected).toHaveTextContent("3 / 4");
+    expect(selected).toHaveFocus();
+    expect(tabStops(resultRows("故障模式列表"))).toEqual([-1, 0]);
     expect(screen.getByRole("textbox", { name: "时间线页码" })).toHaveValue(
       "2",
     );
@@ -3073,6 +3081,7 @@ describe("desktop investigation", () => {
       await screen.findByRole("button", { name: "重试读取故障模式" }),
     );
     expect(await screen.findByText("41–41 / 41")).toBeVisible();
+    expect(resultRows("故障模式列表")[0]).toHaveFocus();
     rejectNumber(screen.getByLabelText("模式页码"), "3", "beforeinput");
     expect(invoke).toHaveBeenLastCalledWith("pattern_page", {
       id: doc.id,
@@ -3504,6 +3513,30 @@ describe("desktop investigation", () => {
     expect(screen.getByLabelText("日志原文")).toBe(source);
     expect(source.textContent).toBe("4c");
     expect(invoke).toHaveBeenCalledTimes(calls);
+  });
+
+  it("leaves the retry destination to the scoped leader even after another failure", async () => {
+    let attempts = 0;
+    const invoke = await openFrequencyFixture(async () => {
+      if (++attempts < 3) throw temporary;
+    });
+    fireEvent.click(resultRows("时间线分钟")[1]);
+    fireEvent.click(await screen.findByRole("button", { name: /定位最高频/ }));
+    const retry = () =>
+      screen.findByRole("button", { name: "重试读取故障模式" });
+    fireEvent.click(await retry());
+    expect(await retry()).toHaveFocus();
+    fireEvent.click(await retry());
+    await screen.findByLabelText("日志原文");
+    const leader = screen.getByRole("button", {
+      name: /payments.Worker/,
+      pressed: true,
+    });
+    expect(leader).toHaveFocus();
+    expectFreshEnter(leader);
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
+    ).toHaveLength(1);
   });
 
   it("retries the exact scoped leader page and respects focus moved during the read", async () => {
@@ -4595,6 +4628,115 @@ describe("desktop investigation", () => {
       } else expect(screen.queryByText(/未识别到日志头/)).toBeNull();
     },
   );
+  it.each([
+    ["timeline_page", "时间线", "事件时间线", "时间线分钟"],
+    ["pattern_page", "故障模式", "故障模式", "故障模式列表"],
+  ])(
+    "restores the entry after repeated initial %s failures without selecting it",
+    async (command, label, heading, toolbar) => {
+      let attempts = 0;
+      const invoke = bridge((cmd) => {
+        if (cmd === "open_log") return doc;
+        if (cmd === command && ++attempts < 3) throw temporary;
+        if (cmd === "timeline_page") return timeline;
+        if (cmd === "pattern_page") return patterns;
+      });
+      render(<App />);
+      openFile();
+      const retry = () =>
+        screen.findByRole("button", { name: "重试读取" + label });
+      const first = await retry();
+      expect(screen.getByRole("heading", { name: doc.name })).toHaveFocus();
+      first.focus();
+      fireEvent.click(first);
+      expect(screen.getByRole("heading", { name: heading })).toHaveFocus();
+      const next = await retry();
+      expect(next).toHaveFocus();
+      expectFreshEnter(next);
+      fireEvent.click(next);
+      await screen.findByRole("toolbar", { name: toolbar });
+      const [entry] = resultRows(toolbar);
+      expect(entry).toHaveFocus();
+      expectFreshEnter(entry);
+      expect(entry).toHaveAttribute("aria-pressed", "false");
+      expect(attempts).toBe(3);
+      expect(
+        invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
+      ).toHaveLength(0);
+    },
+  );
+
+  it("stops at the range on recovery of an empty scoped pattern page", async () => {
+    let attempts = 0;
+    bridge((cmd, args) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") {
+        if (args.bucket === null) return patterns;
+        if (++attempts === 1) throw temporary;
+        return { total: 0, rows: [] };
+      }
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(await screen.findByRole("button", { name: /00:01，WARN/ }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "重试读取故障模式" }),
+    );
+    const range = await screen.findByText("0 / 0");
+    expect(range).toHaveFocus();
+    expect(range.tabIndex).toBe(-1);
+    expect(attempts).toBe(2);
+  });
+
+  it.each(["success", "error", "scope", "replacement"])(
+    "retires list retry focus when the user moves on (%s)",
+    async (outcome) => {
+      const late = deferred<void>();
+      let reads = 0,
+        opens = 0;
+      bridge((cmd, args) => {
+        if (cmd === "open_log")
+          return ++opens === 1 ? doc : { ...doc, id: "13", name: "other.log" };
+        if (cmd === "timeline_page") return timeline;
+        if (cmd === "pattern_page") {
+          if (args.id === "13" || args.bucket !== null)
+            return {
+              total: 1,
+              rows: [{ ...group, logger: "current.Service" }],
+            };
+          if (++reads === 1) throw temporary;
+          return late.promise.then(() => {
+            if (outcome === "error") throw temporary;
+            return patterns;
+          });
+        }
+      });
+      render(<App />);
+      openFile();
+      fireEvent.click(
+        await screen.findByRole("button", { name: "重试读取故障模式" }),
+      );
+      const minute = screen.getByRole("button", { name: /00:01，WARN/ });
+      minute.focus();
+      if (outcome === "scope") fireEvent.click(minute);
+      if (outcome === "replacement") openFile();
+      const changed = outcome === "scope" || outcome === "replacement";
+      if (changed) await screen.findByText("current.Service");
+      await act(async () => late.resolve());
+      expect(
+        outcome === "replacement"
+          ? screen.getByRole("heading", { name: "other.log" })
+          : minute,
+      ).toHaveFocus();
+      expect(Boolean(screen.queryByText("orders.Service"))).toBe(
+        outcome === "success",
+      );
+      expect(Boolean(screen.queryByRole("alert"))).toBe(outcome === "error");
+      expect(reads).toBe(2);
+    },
+  );
+
   it("only retries the failed timeline page on request and hides transport diagnostics", async () => {
     let reads = 0;
     const invoke = bridge((cmd, args) => {
