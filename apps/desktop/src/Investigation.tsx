@@ -40,7 +40,12 @@ import {
 
 type Invalidate = (failure: DesktopFailure) => void;
 type Locate = (minute: ActivityMinute) => void;
-type TimelinePosition = { page: number; bucket: number | null };
+type StepControl = RefObject<HTMLButtonElement | null>;
+type TimelinePosition = {
+  page: number;
+  bucket: number | null;
+  stepControl?: StepControl;
+};
 type ScopeLink = {
   control: Ref<HTMLButtonElement>;
   key: "ArrowRight" | "ArrowLeft";
@@ -428,11 +433,19 @@ function bucketGap({ start, previous }: Bucket, utc: boolean) {
     description: `上一时间桶 ${time} ${utc ? "UTC" : "日志本地时间"}，起点相隔 ${distance}`,
   };
 }
+function ownsStep(control: StepControl) {
+  const button = control.current;
+  if (!button || document.activeElement !== button) return false;
+  const box = button.getBoundingClientRect();
+  return box.bottom > 0 && box.top < window.innerHeight;
+}
+
 function Neighbors({
   id,
   index,
   bucket,
   utc,
+  selectedMinute,
   invalidate,
   step,
   showGlobal,
@@ -441,8 +454,9 @@ function Neighbors({
   index: number;
   bucket: number;
   utc: boolean;
+  selectedMinute: RefObject<HTMLButtonElement | null>;
   invalidate: Invalidate;
-  step: Locate;
+  step: (target: ActivityMinute, control: StepControl) => void;
   showGlobal: (page: number) => void;
 }) {
   const description = useId();
@@ -453,6 +467,24 @@ function Neighbors({
     ),
     invalidate,
   );
+  // Either the timeline or the hints may settle last. Both use the same
+  // control until blur permanently relinquishes this step's window scroll.
+  const stepping = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    if (!data || !ownsStep(stepping)) return;
+    // A wrapping hint can push the already aligned minute below the window.
+    // If the page arrives later, TimelinePanel handles the initial reveal.
+    const row = selectedMinute.current;
+    const list = row?.parentElement;
+    if (!row || !list) return;
+    const target = row.getBoundingClientRect();
+    if (target.bottom <= window.innerHeight) return;
+    // Leave manual scrolling inside the list alone.
+    const bounds = list.getBoundingClientRect();
+    if (target.top < bounds.top - 1 || target.bottom > bounds.bottom + 1)
+      return;
+    row.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [data, selectedMinute]);
   function direction(key: "previous" | "next") {
     const previous = key === "previous";
     const label = previous ? "上一活跃分钟" : "下一活跃分钟";
@@ -474,8 +506,13 @@ function Neighbors({
           target ? `${hintId} ${hintId}-count ${hintId}-time` : hintId
         }
         title={time}
-        onClick={() => {
-          if (target) step(target);
+        onBlur={() => {
+          stepping.current = null;
+        }}
+        onClick={(event) => {
+          if (!target) return;
+          stepping.current = event.currentTarget;
+          step(target, stepping);
         }}
       >
         {label}
@@ -524,7 +561,7 @@ function Neighbors({
 
 // Align each list independently. Only scroll the window while focus
 // remains at the jump target or the controls that initiated the step.
-function revealRow(row: HTMLButtonElement | null) {
+function revealRow(row: HTMLButtonElement | null, stepControl?: StepControl) {
   const list = row?.parentElement;
   if (!row || !list) return;
   if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop;
@@ -534,9 +571,9 @@ function revealRow(row: HTMLButtonElement | null) {
   )
     list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight;
   if (
-    list
-      .closest(".panel")
-      ?.querySelector(".peaks button:focus, .neighbors button:focus, h2:focus")
+    stepControl
+      ? ownsStep(stepControl)
+      : list.closest(".panel")?.querySelector(".peaks button:focus, h2:focus")
   ) {
     row.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }
@@ -630,7 +667,7 @@ function TimelinePanel({
   const data = res.data;
   const turn = usePageTurn(heading, page, selected, res);
   useLayoutEffect(() => {
-    revealRow(selectedRow.current);
+    revealRow(selectedRow.current, position.stepControl);
   }, [position, data, selectedRow]);
   const peakButton = (
     series: "error" | "warn" | "pattern",
@@ -2420,10 +2457,13 @@ export function Investigation({
       focusAndReveal(readerHeading.current, "start");
     requestedPattern.current = null;
   }, [group, fileError]);
-  const step: Locate = ({ start, timelinePage, patternPage }) => {
-    setPosition({ bucket: start, page: timelinePage });
+  function step(
+    { start, timelinePage, patternPage }: ActivityMinute,
+    stepControl?: StepControl,
+  ) {
+    setPosition({ bucket: start, page: timelinePage, stepControl });
     setPatternPage(patternPage);
-  };
+  }
   if (invalid || doc.bytes === "0") {
     const title = !invalid
       ? "日志文件为空"
@@ -2515,6 +2555,7 @@ export function Investigation({
                 utc={doc.utc}
                 index={group.index}
                 bucket={position.bucket}
+                selectedMinute={selectedMinute}
                 invalidate={setInvalid}
                 step={step}
                 showGlobal={(page) => {

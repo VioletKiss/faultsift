@@ -4093,6 +4093,140 @@ describe("desktop investigation", () => {
     },
   );
 
+  it.each(["clipped", "fits", "moved", "returned", "scrolled", "browsing"])(
+    "keeps the stepped minute in view when a late neighbor hint wraps (%s)",
+    async (position) => {
+      const late = deferred<void>();
+      const invoke = bridge((cmd, args) => {
+        if (cmd === "open_log") return doc;
+        if (cmd === "timeline_page")
+          return {
+            total: 2,
+            rows: [timeline.rows[0], { ...timeline.rows[0], start: 93780 }],
+          };
+        if (cmd === "pattern_page") return patterns;
+        if (cmd === "source_page") return evidence;
+        if (cmd === "pattern_activity") return activity;
+        if (cmd === "pattern_neighbors")
+          return args.bucket === 60
+            ? { ...neighbors, next: neighbor(minute(93780)) }
+            : late.promise.then(() => ({
+                ...neighbors,
+                previous: neighbor(minute(60)),
+              }));
+      });
+      render(<App />);
+      openFile();
+      fireEvent.click(
+        await screen.findByRole("button", { name: /^1970-01-01/ }),
+      );
+      fireEvent.click(await screen.findByText("orders.Service"));
+      const source = await screen.findByLabelText("日志原文");
+      const next = screen.getByRole("button", { name: "下一活跃分钟" });
+      next.focus();
+      fireEvent.click(next);
+      const row = await screen.findByRole("button", {
+        name: /^1970-01-02 02:03/,
+        pressed: true,
+      });
+      await screen.findByText("orders.Service");
+      if (position === "moved" || position === "returned") source.focus();
+      if (position === "returned") next.focus();
+      const edge = window.innerHeight;
+      next.getBoundingClientRect = () =>
+        new DOMRect(0, position === "scrolled" ? -100 : edge - 340, 100, 70);
+      row.parentElement!.getBoundingClientRect = () =>
+        new DOMRect(0, edge - 228, 300, 260);
+      const bottom =
+        position === "fits"
+          ? edge
+          : edge + (position === "browsing" ? 100 : 31);
+      row.getBoundingClientRect = () => new DOMRect(0, bottom - 65, 300, 65);
+      const reveal = vi.fn();
+      row.scrollIntoView = reveal;
+      const before = invoke.mock.calls.length;
+      await act(async () => late.resolve());
+      expect(screen.getByText("早 1 天 2 小时 2 分钟")).toBeVisible();
+      if (position === "clipped")
+        expect(reveal).toHaveBeenCalledExactlyOnceWith({
+          block: "nearest",
+          inline: "nearest",
+        });
+      else expect(reveal).not.toHaveBeenCalled();
+      expect(position === "moved" ? source : next).toHaveFocus();
+      expect(invoke).toHaveBeenCalledTimes(before);
+    },
+  );
+
+  it.each(["active", "scrolled", "opposite", "returned", "reader"])(
+    "respects the initiating step when the timeline page arrives last (%s)",
+    async (position) => {
+      const late = deferred<void>();
+      bridge((cmd, args) => {
+        if (cmd === "open_log") return doc;
+        if (cmd === "timeline_page")
+          return args.page === 0
+            ? { ...timeline, total: 17 }
+            : late.promise.then(() => ({
+                total: 17,
+                rows: [{ ...timeline.rows[0], start: 93780 }],
+              }));
+        if (cmd === "pattern_page") return patterns;
+        if (cmd === "source_page") return evidence;
+        if (cmd === "pattern_activity") return activity;
+        if (cmd === "pattern_neighbors")
+          return args.bucket === 60
+            ? { ...neighbors, next: neighbor(minute(93780, 1)) }
+            : { ...neighbors, previous: neighbor(minute(60)) };
+      });
+      render(<App />);
+      openFile();
+      fireEvent.click(
+        await screen.findByRole("button", { name: /^1970-01-01/ }),
+      );
+      fireEvent.click(await screen.findByText("orders.Service"));
+      const source = await screen.findByLabelText("日志原文");
+      const next = screen.getByRole("button", { name: "下一活跃分钟" });
+      next.focus();
+      fireEvent.click(next);
+      await screen.findByText("早 1 天 2 小时 2 分钟");
+      next.getBoundingClientRect = () =>
+        new DOMRect(0, position === "scrolled" ? -100 : 50, 100, 70);
+      const previous = screen.getByRole("button", { name: "上一活跃分钟" });
+      previous.getBoundingClientRect = () => new DOMRect(0, 50, 100, 70);
+      if (position === "opposite" || position === "returned") previous.focus();
+      if (position === "returned") next.focus();
+      if (position === "reader") source.focus();
+      const owner = document.activeElement;
+      const reveal = vi.fn();
+      // The new minute button mounts and aligns in the same commit.
+      const buttons = HTMLButtonElement.prototype;
+      const original = Object.getOwnPropertyDescriptor(
+        buttons,
+        "scrollIntoView",
+      );
+      Object.defineProperty(buttons, "scrollIntoView", {
+        configurable: true,
+        value: reveal,
+      });
+      try {
+        await act(async () => late.resolve());
+        const row = screen.getByRole("button", {
+          name: /^1970-01-02 02:03/,
+          pressed: true,
+        });
+        expect(owner).toHaveFocus();
+        expect(reveal.mock.contexts).toEqual(
+          position === "active" ? [row] : [],
+        );
+      } finally {
+        if (original)
+          Object.defineProperty(buttons, "scrollIntoView", original);
+        else Reflect.deleteProperty(buttons, "scrollIntoView");
+      }
+    },
+  );
+
   it.each(["recover", "fail", "terminal"])(
     "keeps ownership when a focused neighbor step fails and retries (%s)",
     async (result) => {
