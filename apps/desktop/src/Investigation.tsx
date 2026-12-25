@@ -1,5 +1,6 @@
 import {
   Fragment,
+  type KeyboardEvent,
   type MouseEventHandler,
   type ReactNode,
   type Ref,
@@ -33,6 +34,32 @@ import { stamp } from "./minute";
 type Invalidate = (failure: DesktopFailure) => void;
 type Locate = (minute: ActivityMinute) => void;
 type TimelinePosition = { page: number; bucket: number | null };
+type ScopeLink = {
+  control: Ref<HTMLButtonElement>;
+  key: "ArrowRight" | "ArrowLeft";
+  follow: () => void;
+};
+
+function handleScopeKey(
+  event: KeyboardEvent<HTMLButtonElement>,
+  link?: ScopeLink,
+) {
+  if (
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    event.defaultPrevented ||
+    event.nativeEvent.isComposing
+  )
+    return;
+  // The native Enter keydown on a link moves focus before keyup. Its
+  // repeats must not click the destination row or the opposite link.
+  if (event.key === "Enter" && event.repeat) event.preventDefault();
+  if (!link || event.key !== link.key) return;
+  event.preventDefault();
+  if (!event.repeat) link.follow();
+}
 
 function useRead<T>(read: () => Promise<T>, invalidate: Invalidate) {
   const [attempt, setAttempt] = useState(0);
@@ -427,6 +454,8 @@ function TimelinePanel({
   invalidate,
   position,
   heading,
+  selectedRow,
+  patterns,
   navigation,
   select,
 }: {
@@ -434,6 +463,8 @@ function TimelinePanel({
   invalidate: Invalidate;
   position: TimelinePosition;
   heading: RefObject<HTMLHeadingElement | null>;
+  selectedRow: RefObject<HTMLButtonElement | null>;
+  patterns: ScopeLink;
   navigation: ReactNode;
   select: (b: number | null, page?: number) => void;
 }) {
@@ -447,10 +478,9 @@ function TimelinePanel({
   );
   const data = res.data;
   const turn = usePageTurn(heading, page, selected, res);
-  const selectedRow = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     revealRow(selectedRow.current);
-  }, [position, data]);
+  }, [position, data, selectedRow]);
   const peakButton = (
     series: "error" | "warn" | "pattern",
     peak: Peak | null,
@@ -507,9 +537,27 @@ function TimelinePanel({
           <p>每分钟 · {doc.utc ? "UTC" : "日志本地时间"}</p>
         </div>
         {selected !== null && (
-          <button title="清除分钟筛选和模式选择" onClick={() => select(null)}>
-            全部时间
-          </button>
+          <div className="scope-actions">
+            <button
+              className="scope-link"
+              ref={patterns.control}
+              onKeyDown={handleScopeKey}
+              title="在所选分钟上按右方向键，查看该分钟的故障模式"
+              onClick={patterns.follow}
+            >
+              查看模式 <span aria-hidden="true">→</span>
+            </button>
+            <button
+              title="清除分钟筛选和模式选择"
+              onClick={(event) => {
+                if (document.activeElement === event.currentTarget)
+                  focusAndReveal(heading.current);
+                select(null);
+              }}
+            >
+              全部时间
+            </button>
+          </div>
         )}
       </header>
       {data && data.total > 0 && (
@@ -577,6 +625,12 @@ function TimelinePanel({
                   aria-label={`${time}，WARN ${number(b.warn)} 次，ERROR ${number(b.error)} 次，模式匹配 ${number(b.patterns)} 次，共 ${groups} 种`}
                   ref={b.start === selected ? selectedRow : undefined}
                   aria-pressed={b.start === selected}
+                  aria-keyshortcuts={
+                    b.start === selected ? "ArrowRight" : undefined
+                  }
+                  onKeyDown={(event) => {
+                    if (b.start === selected) handleScopeKey(event, patterns);
+                  }}
                   key={b.start}
                   onClick={() => select(b.start === selected ? null : b.start)}
                 >
@@ -684,6 +738,8 @@ function PatternPanel({
   group,
   choose,
   selectedRow,
+  firstRow,
+  minute,
   viewSource,
 }: {
   doc: Summary;
@@ -695,6 +751,8 @@ function PatternPanel({
   group: Group | null;
   choose: (g: Group | null) => void;
   selectedRow: RefObject<HTMLButtonElement | null>;
+  firstRow: Ref<HTMLButtonElement>;
+  minute: ScopeLink;
   viewSource: (g: Group) => void;
 }) {
   const { bucket } = position;
@@ -764,6 +822,17 @@ function PatternPanel({
           </h2>
           <p>{bucket === null ? "整个文件" : stamp(bucket) + " 起的一分钟"}</p>
         </div>
+        {bucket !== null && (
+          <button
+            className="scope-link"
+            ref={minute.control}
+            onKeyDown={handleScopeKey}
+            title="在模式上按左方向键，返回时间线中的所选分钟"
+            onClick={minute.follow}
+          >
+            <span aria-hidden="true">←</span> 返回分钟
+          </button>
+        )}
         {bucket !== null && frequent && (
           <button
             className="frequent-pattern"
@@ -797,13 +866,22 @@ function PatternPanel({
               <button
                 {...focus}
                 key={g.index}
-                ref={group?.index === g.index ? selectedRow : undefined}
+                ref={
+                  group?.index === g.index
+                    ? selectedRow
+                    : !group && g === data.rows[0]
+                      ? firstRow
+                      : undefined
+                }
                 aria-pressed={group?.index === g.index}
-                aria-keyshortcuts="Control+Enter"
+                aria-keyshortcuts={
+                  bucket === null ? "Control+Enter" : "Control+Enter ArrowLeft"
+                }
                 className="pattern-grid pattern"
                 onClick={() => choose(g)}
                 onDoubleClick={() => viewSource(g)}
                 onKeyDown={(event) => {
+                  if (bucket !== null) handleScopeKey(event, minute);
                   if (
                     event.key !== "Enter" ||
                     !event.ctrlKey ||
@@ -1519,8 +1597,12 @@ export function Investigation({
   // investigation, while a successful one starts with no retired state.
   const [invalid, setInvalid] = useState<DesktopFailure | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const selectedMinute = useRef<HTMLButtonElement>(null);
   const patternHeading = useRef<HTMLHeadingElement>(null);
   const selectedPattern = useRef<HTMLButtonElement>(null);
+  const firstPattern = useRef<HTMLButtonElement>(null);
+  const toPatterns = useRef<HTMLButtonElement>(null);
+  const toMinute = useRef<HTMLButtonElement>(null);
   const readerHeading = useRef<HTMLHeadingElement>(null);
   const requestedPattern = useRef<number | null>(null);
   const [position, setPosition] = useState<TimelinePosition>({
@@ -1603,6 +1685,17 @@ export function Investigation({
           doc={doc}
           invalidate={setInvalid}
           heading={heading}
+          selectedRow={selectedMinute}
+          patterns={{
+            control: toPatterns,
+            key: "ArrowRight",
+            follow: () =>
+              focusAndReveal(
+                selectedPattern.current ??
+                  firstPattern.current ??
+                  toMinute.current,
+              ),
+          }}
           position={position}
           navigation={
             group &&
@@ -1630,6 +1723,13 @@ export function Investigation({
         <PatternPanel
           heading={patternHeading}
           selectedRow={selectedPattern}
+          firstRow={firstPattern}
+          minute={{
+            control: toMinute,
+            key: "ArrowLeft",
+            follow: () =>
+              focusAndReveal(selectedMinute.current ?? toPatterns.current),
+          }}
           viewSource={viewSource}
           doc={doc}
           invalidate={setInvalid}

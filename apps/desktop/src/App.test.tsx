@@ -2529,6 +2529,163 @@ describe("desktop investigation", () => {
   }
   const tabStops = (rows: HTMLElement[]) => rows.map((row) => row.tabIndex);
 
+  it("moves only between the selected minute and its current pattern page without reading or selecting", async () => {
+    const invoke = await openFrequencyFixture();
+    const [other, minute] = resultRows("时间线分钟");
+    const right = { key: "ArrowRight" };
+    const left = { key: "ArrowLeft" };
+    expect(fireEvent.keyDown(minute, right)).toBe(true);
+    expect(fireEvent.keyDown(resultRows("故障模式列表")[0], left)).toBe(true);
+    expect(screen.queryByRole("button", { name: "查看模式" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "返回分钟" })).toBeNull();
+    fireEvent.click(minute);
+    const page = await screen.findByRole("textbox", { name: "模式页码" });
+    fireEvent.change(page, { target: { value: "3" } });
+    fireEvent.submit(page.closest("form")!);
+    await screen.findByText("events.Queue");
+    const [first, last] = resultRows("故障模式列表");
+    const reads = invoke.mock.calls.length;
+    expect(minute).toHaveAttribute("aria-keyshortcuts", "ArrowRight");
+    expect(first).toHaveAttribute(
+      "aria-keyshortcuts",
+      "Control+Enter ArrowLeft",
+    );
+    expect(fireEvent.keyDown(other, right)).toBe(true);
+    act(() => minute.focus());
+    for (const key of [
+      "altKey",
+      "ctrlKey",
+      "shiftKey",
+      "metaKey",
+      "isComposing",
+    ]) {
+      expect(fireEvent.keyDown(minute, { ...right, [key]: true })).toBe(true);
+    }
+    fireEvent.keyDown(minute, { ...right, repeat: true });
+    expect(minute).toHaveFocus();
+    fireEvent.keyDown(minute, right);
+    expect(first).toHaveFocus();
+    const heldEnter = { key: "Enter", repeat: true };
+    expect(fireEvent.keyDown(first, heldEnter)).toBe(false);
+    expect(fireEvent.keyDown(first, { key: "Enter" })).toBe(true);
+    expect(first).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+    fireEvent.keyDown(first, left);
+    expect(minute).toHaveFocus();
+    expect(fireEvent.keyDown(minute, heldEnter)).toBe(false);
+    expect(fireEvent.keyDown(minute, { key: "Enter" })).toBe(true);
+    expect(invoke).toHaveBeenCalledTimes(reads);
+
+    fireEvent.click(last);
+    await screen.findByLabelText("日志原文");
+    fireEvent.click(screen.getByRole("button", { name: "末个样本" }));
+    fireEvent.click(await screen.findByRole("button", { name: "十六进制" }));
+    const source = screen.getByLabelText("日志原文");
+    source.scrollTop = 47;
+    const calls = invoke.mock.calls.length;
+    act(() => first.focus());
+    fireEvent.keyDown(first, left);
+    expect(minute).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "查看模式" }));
+    expect(last).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "返回分钟" }));
+    expect(minute).toHaveFocus();
+    expect(last).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByLabelText("模式页码")).toHaveValue("3");
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    expect(source.textContent).toBe("4c");
+    expect(source.scrollTop).toBe(47);
+    expect(invoke).toHaveBeenCalledTimes(calls);
+    const clear = screen.getByRole("button", { name: "全部时间" });
+    clear.focus();
+    fireEvent.click(clear);
+    await screen.findByText("orders.Service");
+    expect(screen.getByRole("heading", { name: "事件时间线" })).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "返回分钟" })).toBeNull();
+    expect(minute).not.toHaveAttribute("aria-keyshortcuts");
+  });
+
+  it("keeps the timeline link focused when the scoped minute arrives after its patterns", async () => {
+    const incoming = deferred<void>();
+    const invoke = bridge(async (cmd, args) => {
+      if (cmd === "open_log")
+        return { ...doc, errorPeak: { start: 0, page: 1, count: "1" } };
+      if (cmd === "timeline_page") {
+        if (args.page === 0) return { ...timeline, total: 17 };
+        await incoming.promise;
+        return { total: 17, rows: [{ ...timeline.rows[0], start: 0 }] };
+      }
+      if (cmd === "pattern_page") return patterns;
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /定位 ERROR 峰值/ }),
+    );
+    const pattern = await screen.findByRole("button", {
+      name: /orders.Service/,
+    });
+    const forward = screen.getByRole("button", { name: "查看模式" });
+    act(() => pattern.focus());
+    fireEvent.keyDown(pattern, { key: "ArrowLeft" });
+    expect(forward).toHaveFocus();
+    expect(fireEvent.keyDown(forward, { key: "Enter", repeat: true })).toBe(
+      false,
+    );
+    const calls = invoke.mock.calls.length;
+    await act(async () => incoming.resolve());
+    expect(forward).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "返回分钟" }));
+    expect(resultRows("时间线分钟")[0]).toHaveFocus();
+    expect(invoke).toHaveBeenCalledTimes(calls);
+  });
+
+  it.each(["empty", "failure", "success"])(
+    "uses the scoped return control without waiting for pattern results (%s)",
+    async (result) => {
+      const incoming = deferred<void>();
+      const invoke = bridge(async (cmd, args) => {
+        if (cmd === "open_log") return doc;
+        if (cmd === "timeline_page")
+          return {
+            total: 1,
+            rows: [{ ...timeline.rows[0], start: 0 }],
+          };
+        if (cmd === "pattern_page") {
+          if (args.bucket === null) return patterns;
+          await incoming.promise;
+          if (result === "failure") throw temporary;
+          return result === "empty" ? { total: 0, rows: [] } : patterns;
+        }
+      });
+      render(<App />);
+      openFile();
+      await screen.findByText("orders.Service");
+      const minute = resultRows("时间线分钟")[0];
+      fireEvent.click(minute);
+      const back = screen.getByRole("button", { name: "返回分钟" });
+      fireEvent.click(screen.getByRole("button", { name: "查看模式" }));
+      expect(back).toHaveFocus();
+      expect(fireEvent.keyDown(back, { key: "Enter", repeat: true })).toBe(
+        false,
+      );
+      if (result === "success") fireEvent.click(back);
+      await act(async () => incoming.resolve());
+      expect(result === "success" ? minute : back).toHaveFocus();
+      if (result === "failure")
+        expect(
+          screen.getByRole("button", { name: "重试读取故障模式" }),
+        ).toBeEnabled();
+      if (result === "empty")
+        expect(screen.getByText("此范围没有符合条件的模式。")).toBeVisible();
+      fireEvent.click(back);
+      expect(minute).toHaveFocus();
+      expect(
+        invoke.mock.calls.filter(([cmd]) => cmd === "pattern_page"),
+      ).toHaveLength(2);
+    },
+  );
+
   it("moves a single tab stop without selecting rows, paging or rereading evidence", async () => {
     const invoke = await openFrequencyFixture();
     const minutes = resultRows("时间线分钟");
