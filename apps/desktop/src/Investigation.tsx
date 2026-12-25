@@ -28,7 +28,7 @@ import {
 import { MinuteLocator } from "./MinuteLocator";
 import { ByteJump, type ByteTarget, ByteValue } from "./ByteJump";
 import { ResultRows } from "./ResultRows";
-import { useNavigationInput } from "./useNavigationInput";
+import { preventRepeatedEnter, useNavigationInput } from "./useNavigationInput";
 import { stamp } from "./minute";
 
 type Invalidate = (failure: DesktopFailure) => void;
@@ -55,7 +55,7 @@ function handleScopeKey(
     return;
   // The native Enter keydown on a link moves focus before keyup. Its
   // repeats must not click the destination row or the opposite link.
-  if (event.key === "Enter" && event.repeat) event.preventDefault();
+  preventRepeatedEnter(event);
   if (!link || event.key !== link.key) return;
   event.preventDefault();
   if (!event.repeat) link.follow();
@@ -327,6 +327,7 @@ function LoadState({
         <button
           ref={retryButton}
           aria-label={`重试读取${label}`}
+          onKeyDown={preventRepeatedEnter}
           onClick={retry}
         >
           重试

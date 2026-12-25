@@ -98,6 +98,13 @@ const temporary = { kind: "retryable", message: "读取日志失败，请重试�
 function openFile() {
   fireEvent.click(screen.getByRole("button", { name: /打开日志/ }));
 }
+function expectFreshEnter(control: HTMLElement) {
+  const held = { key: "Enter", repeat: true };
+  expect(fireEvent.keyDown(control, held)).toBe(false);
+  expect(fireEvent.keyDown(control, { ...held, isComposing: true })).toBe(true);
+  expect(fireEvent.keyDown(control, { key: " ", repeat: true })).toBe(true);
+  expect(fireEvent.keyDown(control, { key: "Enter" })).toBe(true);
+}
 function bridge(
   handle: (cmd: string, args: Record<string, unknown>) => unknown,
 ) {
@@ -1881,6 +1888,7 @@ describe("desktop investigation", () => {
       name: "重试读取相邻活跃分钟",
     });
     expect(screen.queryByRole("button", { name: "下一活跃分钟" })).toBeNull();
+    expectFreshEnter(retry);
     const source = screen.getByLabelText("日志原文");
     const before = invoke.mock.calls.length;
     fireEvent.click(retry);
@@ -2256,9 +2264,11 @@ describe("desktop investigation", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: /orders.Service/ }));
     const source = await screen.findByLabelText("日志原文");
-    fireEvent.click(
-      await screen.findByRole("button", { name: "重试读取模式活动" }),
-    );
+    const retry = await screen.findByRole("button", {
+      name: "重试读取模式活动",
+    });
+    expectFreshEnter(retry);
+    fireEvent.click(retry);
     const summary = await screen.findByLabelText("模式活动");
     expect(summary).toHaveTextContent("没有可定位的分钟");
     expect(summary).toHaveTextContent("无有效时间 9,007,199,254,740,993 次");
@@ -2475,16 +2485,39 @@ describe("desktop investigation", () => {
     expect(screen.getByRole("heading", { name: "事件时间线" })).toHaveFocus();
   });
 
+  it("guards a completed minute lookup and its gap options against held Enter", async () => {
+    const { field, submit, requests } = await openLocator(() => ({
+      exact: null,
+      previous: earlier,
+      next: later,
+    }));
+    submit("1970-01-01 00:00");
+    const option = await screen.findByRole("button", { name: /^后一个/ });
+    expect(field()).toHaveFocus();
+    expectFreshEnter(field());
+    expectFreshEnter(screen.getByRole("button", { name: "定位" }));
+    option.focus();
+    expectFreshEnter(option);
+    expect(option).toHaveFocus();
+    expect(requests("locate_minute")).toHaveLength(1);
+    expect(requests("timeline_page")).toHaveLength(1);
+    fireEvent.keyDown(option, { key: "Escape" });
+    expect(option).not.toBeInTheDocument();
+    expect(field()).toHaveFocus();
+  });
+
   it("retries the local civil minute verbatim and goes directly to its page", async () => {
     let attempts = 0;
-    const { submit, requests } = await openLocator(() => {
+    const { field, submit, requests } = await openLocator(() => {
       if (++attempts === 1) throw temporary;
       return hit(distant);
     });
     submit("1970-01-01 00:30");
-    fireEvent.click(
-      await screen.findByRole("button", { name: "重试定位分钟" }),
-    );
+    const retry = await screen.findByRole("button", { name: "重试定位分钟" });
+    expectFreshEnter(field());
+    expectFreshEnter(retry);
+    expect(requests("locate_minute")).toHaveLength(1);
+    fireEvent.click(retry);
     await screen.findByRole("button", {
       name: /^1970-01-01 00:30/,
       pressed: true,
@@ -3990,6 +4023,7 @@ describe("desktop investigation", () => {
     expect(screen.queryByText(/private/)).toBeNull();
     const retry = () => screen.getByRole("button", { name: "重试读取时间线" });
     expect(retry()).toHaveFocus();
+    expectFreshEnter(retry());
     expect(reads).toBe(1);
     fireEvent.click(retry());
     expect(screen.getByRole("heading", { name: "事件时间线" })).toHaveFocus();
@@ -3997,6 +4031,8 @@ describe("desktop investigation", () => {
       temporary.message,
     );
     expect(retry()).toHaveFocus();
+    expectFreshEnter(retry());
+    expect(reads).toBe(2);
     fireEvent.click(retry());
     expect(await screen.findByText("17–17 / 17")).toBeVisible();
     expect(screen.getByText("17–17 / 17")).toHaveFocus();
@@ -4024,9 +4060,13 @@ describe("desktop investigation", () => {
     openFile();
     fireEvent.click(await screen.findByRole("button", { name: /1970-01-01/ }));
     fireEvent.click(await screen.findByRole("button", { name: "模式下一页" }));
-    fireEvent.click(
-      await screen.findByRole("button", { name: "重试读取故障模式" }),
-    );
+    const retry = await screen.findByRole("button", {
+      name: "重试读取故障模式",
+    });
+    expect(retry).toHaveFocus();
+    expectFreshEnter(retry);
+    expect(reads).toBe(1);
+    fireEvent.click(retry);
     expect(invoke).toHaveBeenLastCalledWith("pattern_page", {
       id: doc.id,
       bucket: 60,
@@ -4128,6 +4168,7 @@ describe("desktop investigation", () => {
     await act(async () => failedAgain.resolve());
     const again = screen.getByRole("button", { name: "重试读取原文" });
     expect(again).toHaveFocus();
+    expectFreshEnter(again);
     expect(reads).toBe(2);
     fireEvent.click(again);
     expect(title).toHaveFocus();

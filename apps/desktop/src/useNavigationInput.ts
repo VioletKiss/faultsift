@@ -1,4 +1,10 @@
-import { useLayoutEffect, useRef } from "react";
+import { type KeyboardEvent, useLayoutEffect, useRef } from "react";
+
+// A read can finish and move focus to another control before Enter is released.
+export function preventRepeatedEnter(event: KeyboardEvent) {
+  if (event.key === "Enter" && event.repeat && !event.nativeEvent.isComposing)
+    event.preventDefault();
+}
 
 // Single-line fields can remove or replace line breaks before onChange.
 // Inspect only the incoming edit, while its original text is still available.

@@ -7,7 +7,7 @@ import {
   type MinutePosition,
 } from "./api";
 import { parseMinute, stamp } from "./minute";
-import { useNavigationInput } from "./useNavigationInput";
+import { preventRepeatedEnter, useNavigationInput } from "./useNavigationInput";
 
 type Feedback =
   | { kind: "invalid" | "loading" }
@@ -111,6 +111,7 @@ export function MinuteLocator({
           reset(draft);
       }}
       onKeyDown={(event) => {
+        preventRepeatedEnter(event);
         if (event.key === "Escape" && !event.nativeEvent.isComposing) {
           event.preventDefault();
           reset(initial);
