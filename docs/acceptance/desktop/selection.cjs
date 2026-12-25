@@ -3,17 +3,46 @@ const assert = require("node:assert/strict");
 // The synthetic fixture fixes byte positions independently of the DOM. Derive
 // UTF-16 positions from the original bytes, including the malformed prelude.
 const ranges = {
-  annotations: { address: 306, bytes: 100, backward: true },
-  repeated: { address: 4328, bytes: 8, click: true },
-  damaged: { address: 195, bytes: 2 },
-  literal: { address: 203, bytes: 3 },
+  annotations: {
+    address: 306,
+    bytes: 100,
+    backward: true,
+    membership: "选区全在样本内",
+  },
+  repeated: {
+    address: 4328,
+    bytes: 8,
+    click: true,
+    membership: "选区全在样本内",
+  },
+  damaged: { address: 195, bytes: 2, membership: "选区全在样本前" },
+  literal: { address: 203, bytes: 3, membership: "选区全在样本前" },
+  mixed: {
+    address: 37797,
+    bytes: 123,
+    membership: "选区跨界 · 样本内 10 字节 · 后文 113 字节",
+  },
 };
 
 function selectionCase(fixture, start, name) {
-  const { address, bytes, backward = false, click = false } = ranges[name];
+  const {
+    address,
+    bytes,
+    backward = false,
+    click = false,
+    membership,
+  } = ranges[name];
   const text = fixture.subarray(address, address + bytes).toString();
   const from = fixture.subarray(start, address).toString().length;
-  return { address, end: address + bytes, text, from, backward, click };
+  return {
+    address,
+    end: address + bytes,
+    text,
+    from,
+    backward,
+    click,
+    membership,
+  };
 }
 
 // Runs in the packaged document. Measure the returned character without
@@ -77,9 +106,10 @@ function verifyPosition(state, address) {
   assert.equal(state.collapsed, true, "old range survived the switch");
 }
 
-function verifyRange(state, { address, end }, at) {
+function verifyRange(state, { address, end, membership }, at, reveal = true) {
   if (at === null) {
     assert.equal(state.label, null, "expired selection");
+    assert.deepEqual(state.memberships, [], "expired selection membership");
     assert.deepEqual(state.actions, []);
     return;
   }
@@ -89,6 +119,11 @@ function verifyRange(state, { address, end }, at) {
     `原文选区 [${address}, ${end}) · ${end - address} 字节`,
   );
   assert(state.rendered, "selection label hidden");
+  assert.equal(state.memberships.length, 1, "selection membership count");
+  const [hint] = state.memberships;
+  assert.equal(hint.text, membership, "selection membership");
+  assert(hint.rendered, "selection membership hidden");
+  if (reveal) assert(hint.visible, "selection membership clipped or obscured");
   assert.deepEqual(state.actions, [
     { text: at === end - 1 ? "选区首字节" : "选区末字节", available: true },
   ]);
@@ -105,6 +140,26 @@ function readPosition() {
     collapsed: getSelection().isCollapsed,
     label: label?.textContent ?? null,
     rendered: !!label && visible(label),
+    memberships: [...document.querySelectorAll(".selection-membership")].map(
+      (node) => {
+        const r = node.getBoundingClientRect();
+        return {
+          text: node.textContent,
+          rendered: !!node.closest(".byte-jump [role=status]") && visible(node),
+          visible:
+            r.top >= -1 &&
+            r.bottom <= innerHeight + 1 &&
+            r.left >= -1 &&
+            r.right <= innerWidth + 1 &&
+            node.contains(
+              document.elementFromPoint(
+                r.left + r.width / 2,
+                r.top + r.height / 2,
+              ),
+            ),
+        };
+      },
+    ),
     actions: [...document.querySelectorAll(".byte-jump button")]
       .filter((b) => b.textContent.includes("选区"))
       .map((b) => ({
@@ -235,7 +290,7 @@ async function exerciseReaderReturn(
     await wait(label, "window.readerTrip.released()");
     const state = await evaluate("window.readerTrip.finish()");
     verifyReader(state, toRow, name === "repeated");
-    if (hex) await position(address);
+    if (hex) await position(address, true, false);
     await check(label, "17", { hex, address, reveal: false });
   }
 }
@@ -280,10 +335,10 @@ async function exerciseSelection(
       });
   } else key("Enter", 13, 2);
 
-  async function position(expected, retained = true) {
+  async function position(expected, retained = true, reveal = true) {
     const state = await evaluate(`(${readPosition})()`);
     verifyPosition(state, expected);
-    verifyRange(state, range, retained ? expected : null);
+    verifyRange(state, range, retained ? expected : null, reveal);
   }
   async function located(label, expected, retained = true) {
     await checkAddress(name + label, expected, page, () =>

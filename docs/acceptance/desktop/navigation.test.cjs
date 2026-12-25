@@ -25,6 +25,7 @@ const {
   recordInput,
   verifyByte,
   verifyClass,
+  verifyContinuations,
   verifyNotices,
   verifyRead,
   verifyTransfer,
@@ -222,6 +223,52 @@ test("endpoint expectations use original byte counts even for identical rendered
   );
 });
 
+test("a selection across the sample end retains the same byte counts on both sides", () => {
+  const { start, sampleEnd } = expectedPage(4);
+  const range = selectionCase(fixture, start, "mixed");
+  assert.equal(sampleEnd, fixture.indexOf("1970-01-01T00:03:", start));
+  assert.equal(range.address, sampleEnd - 10);
+  assert.equal(range.end, sampleEnd + 113);
+  assert.equal(
+    range.from,
+    fixture.subarray(start, range.address).toString().length,
+  );
+  assert(range.text.startsWith(".java:38)\n1970-01-01T00:03:"));
+  assert(range.text.endsWith("调用失败 j"));
+  assert.equal(range.text.length, 115);
+  assert.equal(Buffer.byteLength(range.text), 123);
+  const hint = {
+    text: "选区跨界 · 样本内 10 字节 · 后文 113 字节",
+    rendered: true,
+    visible: true,
+  };
+  const state = {
+    label: "原文选区 [37797, 37920) · 123 字节",
+    rendered: true,
+    memberships: [hint],
+    actions: [{ text: "选区末字节", available: true }],
+  };
+  verifyRange(state, range, 37797);
+  verifyRange(
+    { ...state, actions: [{ text: "选区首字节", available: true }] },
+    range,
+    37919,
+  );
+  for (const memberships of [
+    [],
+    [hint, hint],
+    [{ ...hint, text: "选区全在样本内" }],
+    [{ ...hint, text: "选区跨界 · 样本内 10 字节 · 后文 105 字节" }],
+    [{ ...hint, rendered: false }],
+    [{ ...hint, visible: false }],
+  ])
+    assert.throws(() => verifyRange({ ...state, memberships }, range, 37797));
+  assert.throws(() => verifyRange(state, range, 37920));
+  assert.throws(() =>
+    verifyRange({ label: null, actions: [], memberships: [hint] }, range, null),
+  );
+});
+
 test("selection status rejects stale ranges, shifted bounds, hidden labels and unusable controls", () => {
   const range = selectionCase(fixture, 0, "damaged");
   const start = { text: "选区首字节", available: true };
@@ -229,6 +276,7 @@ test("selection status rejects stale ranges, shifted bounds, hidden labels and u
   const state = {
     label: "原文选区 [195, 197) · 2 字节",
     rendered: true,
+    memberships: [{ text: "选区全在样本前", rendered: true, visible: true }],
     actions: [end],
   };
   verifyRange(state, range, 195);
@@ -242,7 +290,7 @@ test("selection status rejects stale ranges, shifted bounds, hidden labels and u
     { actions: [{ ...end, available: false }] },
   ])
     assert.throws(() => verifyRange({ ...state, ...change }, range, 195));
-  verifyRange({ label: null, actions: [] }, range, null);
+  verifyRange({ label: null, actions: [], memberships: [] }, range, null);
   assert.throws(() => verifyRange(state, range, null));
   assert.throws(() => verifyRange({ ...state, label: null }, range, null));
 });
@@ -266,6 +314,55 @@ test("the prelude interleaves malformed chunks and controls before a literal U+F
   assert.equal(
     fixture.subarray(191, sampleStart).toString("hex"),
     "ffe280aee282d89cffe281a9efbfbd0a",
+  );
+});
+
+test("line hints follow the actual page edges in text and hex", () => {
+  const selection =
+    "选中原文后，点击十六进制或按 Ctrl+Enter 定位选区首字节并查看字节范围";
+  const first = "首行接续上一段";
+  const last = "末行延续到下一段";
+  const both = first + " · " + last;
+  for (const [page, hint] of [
+    [expectedPage(-1), null],
+    [expectedPage(0), last],
+    [expectedPage(1), both],
+    [expectedPage(2), both],
+    [expectedPage(3), both],
+    [expectedPage(4), first],
+    [expectedPage(0, true), null],
+  ]) {
+    const lines = hint ? [{ text: hint, rendered: true }] : [];
+    verifyContinuations({ lines, description: hint }, page, true);
+    verifyContinuations(
+      { lines, description: hint ? hint + "。" + selection : selection },
+      page,
+      false,
+    );
+    assert.throws(() =>
+      verifyContinuations(
+        { lines, description: hint ? null : first },
+        page,
+        true,
+      ),
+    );
+  }
+  const line = { text: first, rendered: true };
+  for (const lines of [
+    [],
+    [line, line],
+    [{ ...line, rendered: false }],
+    [{ ...line, text: last }],
+  ])
+    assert.throws(() =>
+      verifyContinuations({ lines, description: first }, expectedPage(4), true),
+    );
+  assert.throws(() =>
+    verifyContinuations(
+      { lines: [line], description: null },
+      expectedPage(-1),
+      true,
+    ),
   );
 });
 

@@ -156,6 +156,26 @@ function verifyByte(state, address, start, end, inside, reveal = true) {
     assert(state.focused && target.visible, "byte focus and visibility");
 }
 
+function verifyContinuations(state, { start, end }, hex) {
+  const parts = [];
+  if (start > 0 && fixture[start - 1] !== 10) parts.push("首行接续上一段");
+  if (end < fixture.length && fixture[end - 1] !== 10)
+    parts.push("末行延续到下一段");
+  const hint = parts.join(" · ");
+  assert.deepEqual(
+    state.lines,
+    hint ? [{ text: hint, rendered: true }] : [],
+    "physical line continuation",
+  );
+  const selection =
+    "选中原文后，点击十六进制或按 Ctrl+Enter 定位选区首字节并查看字节范围";
+  assert.equal(
+    state.description,
+    hex ? hint || null : hint ? hint + "。" + selection : selection,
+    "reader description",
+  );
+}
+
 function verifyNotices(state, page, hex, address) {
   if (page !== -1) {
     assert.deepEqual(state.notices, []);
@@ -340,6 +360,13 @@ function readEvidence(jump, hex) {
   return {
     tokens,
     byteUnits,
+    description: source.getAttribute("aria-description"),
+    lines: [...document.querySelectorAll(".line-continuation")].map((node) => ({
+      text: node.textContent,
+      rendered:
+        !!node.closest(".source-toolbar .source-ranges") &&
+        rendered(node, node.getBoundingClientRect()),
+    })),
     targets: markers("[data-byte-target]"),
     invalid: markers("[data-invalid-byte]"),
     notices,
@@ -745,6 +772,7 @@ async function verifyNavigation(
       address >= sampleStart && address < sampleEnd,
       reveal,
     );
+    verifyContinuations(state, { start, end }, hex);
     verifyNotices(state, page, hex, address);
     if (address !== null) {
       const relative = address - sampleStart;
@@ -867,6 +895,7 @@ async function verifyNavigation(
   await check("cause start", "17", { page: 3, jump: "start" });
   await enter(".source-nav button", "下一段");
   await check("cause end", "17", { page: 4 });
+  await selectText("mixed", 4);
   await enter(".source-toolbar button", "十六进制");
   await check("hex end", "17", { page: 4, hex: true });
   await enter(".exception-detail button", "首个样本 · 主链最深原因");
@@ -1018,6 +1047,7 @@ module.exports = {
   recordInput,
   verifyByte,
   verifyClass,
+  verifyContinuations,
   verifyNotices,
   verifyRead,
   verifyTransfer,
