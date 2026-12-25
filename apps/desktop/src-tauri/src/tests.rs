@@ -17,9 +17,12 @@ use std::{
 struct Fixture(PathBuf);
 impl Fixture {
     fn new(bytes: &[u8]) -> Self {
+        Self::with_suffix(bytes, "")
+    }
+    fn with_suffix(bytes: &[u8], suffix: &str) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "faultsift-fs040-{}-{}",
+            "faultsift-fs040-{}-{}{suffix}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -120,33 +123,67 @@ fn progress_belongs_only_to_the_pending_open_and_cancellation_wins_before_finish
     let file = Fixture::new(b"data\r\n");
     sessions.begin("a").unwrap();
     let job = sessions.start("a").unwrap();
-    assert_eq!(sessions.progress("a").unwrap(), None);
+    assert_eq!(sessions.progress("a", true).unwrap(), None);
     let candidate = Document::open(&file.0, Profile::SpringClassic, &job).unwrap();
     assert_eq!(
-        sessions.progress("a").unwrap(),
+        sessions.progress("a", true).unwrap(),
         Some(Progress {
             scanned: "6".into(),
-            total: "6".into()
+            total: "6".into(),
+            name: Some(file.0.file_name().unwrap().to_str().unwrap().into()),
         })
     );
-    assert_eq!(sessions.progress("b").unwrap(), None);
+    assert_eq!(sessions.progress("b", true).unwrap(), None);
     sessions.cancel("a").unwrap();
-    assert_eq!(sessions.progress("a").unwrap(), None);
+    assert_eq!(sessions.progress("a", true).unwrap(), None);
     assert!(sessions.finish(Ok(Some(candidate))).unwrap().is_none());
     sessions.begin("b").unwrap();
     let second = sessions.start("b").unwrap();
-    second.record(9007199254740993, u64::MAX);
+    assert_eq!(sessions.progress("b", true).unwrap(), None);
+    let name = "second.log".into();
+    second.record(0, u64::MAX, &name);
+    second.record(9007199254740993, u64::MAX, &name);
     sessions.cancel("a").unwrap();
-    assert_eq!(sessions.progress("a").unwrap(), None);
+    assert_eq!(sessions.progress("a", true).unwrap(), None);
     assert_eq!(
-        sessions.progress("b").unwrap(),
+        sessions.progress("b", true).unwrap(),
         Some(Progress {
             scanned: "9007199254740993".into(),
-            total: "18446744073709551615".into()
+            total: "18446744073709551615".into(),
+            name: Some("second.log".into()),
         })
     );
     assert!(sessions.finish(Err("failed".into())).is_err());
-    assert_eq!(sessions.progress("b").unwrap(), None);
+    assert_eq!(sessions.progress("b", true).unwrap(), None);
+}
+
+#[test]
+fn empty_file_progress_serializes_only_the_requested_basename_and_exact_counters() {
+    let file = Fixture::with_suffix(b"", "-服务\u{202e}日志\u{202c}.log");
+    let sessions = Sessions::default();
+    sessions.begin("empty").unwrap();
+    let job = sessions.start("empty").unwrap();
+    let candidate = Document::open(&file.0, Profile::SpringClassic, &job).unwrap();
+    let sample = |include_name| {
+        tauri::ipc::InvokeError::from(sessions.progress("empty", include_name).unwrap().unwrap()).0
+    };
+    let named = sample(true);
+    assert_eq!(named.as_object().unwrap().len(), 3);
+    assert_eq!(named["name"], file.0.file_name().unwrap().to_str().unwrap());
+    assert_eq!(named["scanned"], "0");
+    assert_eq!(named["total"], "0");
+    let counts = sample(false);
+    assert_eq!(counts.as_object().unwrap().len(), 2);
+    assert!(counts.get("name").is_none());
+    assert_eq!(counts["scanned"], "0");
+    assert_eq!(counts["total"], "0");
+    assert_eq!(sample(true), named);
+    let summary = sessions.finish(Ok(Some(candidate))).unwrap().unwrap();
+    assert_eq!(
+        tauri::ipc::InvokeError::from(summary).0["name"],
+        named["name"]
+    );
+    assert_eq!(sessions.progress("empty", true).unwrap(), None);
 }
 
 #[test]

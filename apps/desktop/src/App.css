@@ -202,6 +202,23 @@ html:has(.replacement-progress [role="alert"]) {
   flex-wrap: wrap;
   gap: 4px 12px;
 }
+.scan-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 19rem;
+}
+.scan-heading strong {
+  flex: none;
+}
+.pending-name {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.9rem;
+}
 .scan-label span {
   overflow-wrap: anywhere;
   font-size: 0.9rem;

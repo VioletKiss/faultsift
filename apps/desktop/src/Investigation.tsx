@@ -30,6 +30,7 @@ import { ByteJump, type ByteTarget, ByteValue } from "./ByteJump";
 import { ResultRows } from "./ResultRows";
 import { preventRepeatedEnter, useNavigationInput } from "./useNavigationInput";
 import { stamp } from "./minute";
+import { directionParts, filenameWarning, unicodeLabel } from "./direction";
 
 type Invalidate = (failure: DesktopFailure) => void;
 type Locate = (minute: ActivityMinute) => void;
@@ -874,14 +875,10 @@ function GroupingDetails({ doc }: { doc: Summary }) {
     </details>
   );
 }
-function unicodeLabel(codePoint: number) {
-  return "U+" + codePoint.toString(16).toUpperCase().padStart(4, "0");
-}
-
 const directionFlags = {
   logger: "Logger 含方向控制符",
   message: "消息含方向控制符",
-  filename: "文件名含方向控制符",
+  filename: filenameWarning,
 };
 
 // Annotations belong only to the basename and bounded previews. Keep the
@@ -893,7 +890,7 @@ function DirectionText({
   value: string;
   field: keyof typeof directionFlags | "detail";
 }) {
-  const parts = value.split(/(\p{Bidi_Control})/u);
+  const parts = directionParts(value);
   if (parts.length === 1)
     return field === "detail" ? <code dir="auto">{value}</code> : value;
   const annotated = parts.map((part, index) =>

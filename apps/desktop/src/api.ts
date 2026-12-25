@@ -1,6 +1,6 @@
 export type Profile = "springModern" | "springClassic" | "logback" | "log4j2";
 export type Sample = "first" | "last";
-export type Progress = { scanned: string; total: string };
+export type Progress = { scanned: string; total: string; name?: string };
 export type DesktopFailure = {
   kind: "fileChanged" | "sessionExpired" | "retryable" | "other";
   message: string;
@@ -128,7 +128,7 @@ export type Evidence = {
 
 type Commands = {
   begin_open: [{ request: string }, void];
-  open_progress: [{ request: string }, Progress | null];
+  open_progress: [{ request: string; includeName: boolean }, Progress | null];
   open_log: [{ request: string; profile: Profile }, Summary | null];
   cancel_open: [{ request: string }, void];
   close_log: [{ id: string }, void];

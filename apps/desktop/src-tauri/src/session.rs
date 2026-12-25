@@ -24,14 +24,21 @@ struct Pending {
 #[derive(Default)]
 pub(crate) struct OpenJob {
     stop: AtomicBool,
-    total: OnceLock<u64>,
+    file: OnceLock<ScanFile>,
     scanned: AtomicU64,
+}
+
+struct ScanFile {
+    total: u64,
+    name: Arc<str>,
 }
 
 #[derive(serde::Serialize, Debug, PartialEq)]
 pub(crate) struct Progress {
     pub scanned: String,
     pub total: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl OpenJob {
@@ -39,9 +46,12 @@ impl OpenJob {
         self.stop.load(Ordering::Acquire)
     }
 
-    pub fn record(&self, scanned: u64, total: u64) {
-        // One worker per request. No session lock or IPC on the scan path.
-        self.total.get_or_init(|| total);
+    pub fn record(&self, scanned: u64, total: u64, name: &Arc<str>) {
+        // One worker publishes the file on the initial zero-byte report.
+        self.file.get_or_init(|| ScanFile {
+            total,
+            name: Arc::clone(name),
+        });
         self.scanned.store(scanned, Ordering::Relaxed);
     }
 }
@@ -75,7 +85,7 @@ impl Sessions {
         pending.started = true;
         Ok(pending.job.clone())
     }
-    pub fn progress(&self, request: &str) -> Reply<Option<Progress>> {
+    pub fn progress(&self, request: &str, include_name: bool) -> Reply<Option<Progress>> {
         // A synchronous sample must never wait for the final freshness check.
         let slot = match self.0.try_lock() {
             Ok(slot) => slot,
@@ -89,9 +99,10 @@ impl Sessions {
         else {
             return Ok(None);
         };
-        Ok(pending.job.total.get().map(|total| Progress {
+        Ok(pending.job.file.get().map(|file| Progress {
             scanned: pending.job.scanned.load(Ordering::Relaxed).to_string(),
-            total: total.to_string(),
+            total: file.total.to_string(),
+            name: include_name.then(|| file.name.to_string()),
         }))
     }
     pub fn cancel(&self, request: &str) -> Reply<()> {
@@ -144,10 +155,15 @@ mod tests {
     fn sampling_skips_a_busy_session_without_losing_progress() {
         let sessions = Sessions::default();
         sessions.begin("a").unwrap();
-        sessions.start("a").unwrap().record(16, 32);
+        let job = sessions.start("a").unwrap();
+        let name = "scan.log".into();
+        job.record(0, 32, &name);
         let guard = sessions.lock().unwrap();
-        assert_eq!(sessions.progress("a").unwrap(), None);
+        job.record(16, 32, &name);
+        assert_eq!(sessions.progress("a", true).unwrap(), None);
         drop(guard);
-        assert_eq!(sessions.progress("a").unwrap().unwrap().scanned, "16");
+        let sample = sessions.progress("a", true).unwrap().unwrap();
+        assert_eq!(sample.scanned, "16");
+        assert_eq!(sample.name.as_deref(), Some("scan.log"));
     }
 }

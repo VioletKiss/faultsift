@@ -6,6 +6,7 @@ import {
   useState,
 } from "react";
 import { call, desktopFailure, type Progress } from "./api";
+import { progressFilename } from "./direction";
 import { preventRepeatedEnter } from "./useNavigationInput";
 
 const pollMs = 200;
@@ -21,6 +22,7 @@ export function OpenProgress({
   cancelButton: RefObject<HTMLButtonElement | null>;
 }) {
   const [sample, setSample] = useState<Progress | null>(null);
+  const [filename, setFilename] = useState("");
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState("");
   const cancelPending = useRef(false);
@@ -34,12 +36,19 @@ export function OpenProgress({
 
   useEffect(() => {
     let disposed = false;
+    let includeName = true;
     let timer: number;
     async function poll() {
       if (!cancelPending.current) {
         try {
-          const next = await call("open_progress", { request });
-          if (next && !disposed && !cancelPending.current) setSample(next);
+          const next = await call("open_progress", { request, includeName });
+          if (next && !disposed && !cancelPending.current) {
+            if (includeName && next.name) {
+              setFilename(progressFilename(next.name));
+              includeName = false;
+            }
+            setSample(next);
+          }
         } catch {
           // Sampling is best effort. Only open_log can settle the request.
         }
@@ -82,10 +91,17 @@ export function OpenProgress({
       <div className="banner open-progress" role="status">
         <div className="scan">
           <div className="scan-label">
-            <strong>
-              {replacing && "新文件 · "}
-              {phase}
-            </strong>
+            <div className="scan-heading">
+              <strong>
+                {replacing && "新文件 · "}
+                {phase}
+              </strong>
+              {filename && (
+                <bdi className="pending-name" title={filename}>
+                  {filename}
+                </bdi>
+              )}
+            </div>
             {sample && (
               <span aria-live="off">
                 已扫描 {scanned.toLocaleString("zh-CN")} /{" "}

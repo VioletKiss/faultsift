@@ -297,7 +297,7 @@ pub(crate) struct Document {
     snapshot: Arc<FileSnapshot>,
     timeline: Timeline,
     peaks: TimelinePeaks,
-    name: String,
+    name: Arc<str>,
 }
 fn bounds(total: usize, page: usize, size: usize) -> Reply<std::ops::Range<usize>> {
     let start = page.checked_mul(size).ok_or("页码超出范围")?;
@@ -328,22 +328,24 @@ impl Document {
             max_buckets: 100_000,
             max_pattern_buckets: 500_000,
         };
+        let name: Arc<str> = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into();
+        let total = snapshot.len().get();
         let timeline = build_timeline_with_progress(
             snapshot.clone(),
             profile.into(),
             options,
             &|| job.cancelled(),
-            |scanned| job.record(scanned, snapshot.len().get()),
+            |scanned| job.record(scanned, total, &name),
         )?;
         Ok(Self {
             snapshot,
             peaks: timeline.peaks(),
             timeline,
-            name: path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
+            name,
         })
     }
     pub fn fresh(&self) -> Reply<()> {
@@ -359,7 +361,7 @@ impl Document {
         let invalid = self.timeline.invalid_time();
         Summary {
             id,
-            name: self.name.clone(),
+            name: self.name.to_string(),
             profile: set.profile().into(),
             no_headers: counts.events > 0 && counts.events == counts.fallback,
             bytes: self.snapshot.len().get().to_string(),

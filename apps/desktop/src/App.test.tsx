@@ -4795,6 +4795,77 @@ describe("desktop investigation", () => {
     await act(async () => result.resolve(null));
   });
 
+  it("only requests the pending basename until a usable sample and retires it on publication", async () => {
+    vi.useFakeTimers();
+    const result = deferred<Summary>();
+    const name = "订单-U+202E.log";
+    let polls = 0;
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return result.promise;
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "open_progress") {
+        if (++polls === 1) throw temporary;
+        if (polls === 2) return null;
+        if (polls === 3) return { scanned: "1", total: "2", name };
+        return { scanned: "2", total: "2" };
+      }
+    });
+    render(<App />);
+    await act(async () => openFile());
+    await act(() => vi.advanceTimersByTimeAsync(400));
+    expect(screen.queryByText(name)).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    const pending = within(screen.getByRole("status")).getByText(name);
+    expect(pending).toHaveAttribute("title", name);
+    expect(screen.queryByText("文件名含方向控制符")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(pending).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("正在整理");
+    const request = invoke.mock.calls[0][1].request;
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "open_progress"),
+    ).toEqual(
+      [true, true, true, false].map((includeName) => [
+        "open_progress",
+        { request, includeName },
+      ]),
+    );
+    await act(async () => result.resolve({ ...doc, name }));
+    expect(pending).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name })).toHaveFocus();
+  });
+
+  it("does not mislabel current evidence when a named replacement fails", async () => {
+    const invoke = await openScopedSample(() => evidence);
+    const source = screen.getByLabelText("日志原文");
+    const result = deferred<void>();
+    const name = "备份\u202e" + "a".repeat(180) + "\u2069.log";
+    const visible =
+      "文件名含方向控制符 · 备份[U+202E]" + "a".repeat(180) + "[U+2069].log";
+    invoke.mockImplementation(async (cmd) => {
+      if (cmd === "open_log") {
+        await result.promise;
+        throw temporary;
+      }
+      if (cmd === "open_progress") return { scanned: "4", total: "12", name };
+    });
+    vi.useFakeTimers();
+    await act(async () => openFile());
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    const pending = screen.getByTitle(visible);
+    expect(pending.textContent).toBe(visible);
+    expect(pending.closest('[role="status"]')?.textContent).not.toMatch(
+      /\p{Bidi_Control}/u,
+    );
+    expect(screen.getByRole("heading", { name: doc.name })).toBeVisible();
+    await act(async () => result.resolve());
+    expect(pending).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: doc.name })).toBeVisible();
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    expect(screen.getByRole("button", { name: "关闭提示" })).toHaveFocus();
+  });
+
   it("keeps one replacement banner and its cancellation error with the retained reader", async () => {
     const invoke = await openScopedSample(() => evidence);
     const source = screen.getByLabelText("日志原文");
@@ -4809,6 +4880,7 @@ describe("desktop investigation", () => {
         return {
           scanned: ++polls === 1 ? "18446744073709551614" : total,
           total,
+          name: polls === 1 ? "pending.log" : undefined,
         };
       if (cmd === "cancel_open" && ++cancels <= 2) throw temporary;
     });
@@ -4846,6 +4918,7 @@ describe("desktop investigation", () => {
     expect(cancel).toBeDisabled();
     expect(phase).toHaveTextContent("新文件 · 正在取消");
     await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(within(bar).getByTitle("pending.log")).toBeVisible();
     expect(polls).toBe(2);
     await act(async () => result.resolve(null));
     expect(bar).not.toBeInTheDocument();
@@ -4868,7 +4941,9 @@ describe("desktop investigation", () => {
       if (cmd === "open_log")
         return ++opens === 1 ? first.promise : second.promise;
       if (cmd === "open_progress")
-        return opens === 1 ? progress.promise : { scanned: "7", total: "7" };
+        return opens === 1
+          ? progress.promise
+          : { scanned: "7", total: "7", name: "second.log" };
       if (cmd === "cancel_open")
         return cancel.promise.then(() => {
           throw Error("obsolete");
@@ -4890,9 +4965,11 @@ describe("desktop investigation", () => {
     disclosure.focus();
     await act(() => vi.advanceTimersByTimeAsync(200));
     await act(async () => {
-      progress.resolve({ scanned: "2", total: "10" });
+      progress.resolve({ scanned: "2", total: "10", name: "late.log" });
       cancel.resolve();
     });
+    expect(screen.getByTitle("second.log")).toBeVisible();
+    expect(screen.queryByText("late.log")).toBeNull();
     expect(screen.getByRole("progressbar")).toHaveAttribute("value", "100");
     expect(screen.getByText(/正在整理/)).toBeVisible();
     expect(screen.getByRole("button", { name: "关闭文件" })).toBeDisabled();

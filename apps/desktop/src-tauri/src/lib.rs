@@ -50,8 +50,12 @@ async fn open_log(
     state.finish(result)
 }
 #[tauri::command]
-fn open_progress(state: State<'_, Sessions>, request: String) -> Reply<Option<Progress>> {
-    state.progress(&request)
+fn open_progress(
+    state: State<'_, Sessions>,
+    request: String,
+    include_name: Option<bool>,
+) -> Reply<Option<Progress>> {
+    state.progress(&request, include_name.unwrap_or(false))
 }
 #[tauri::command]
 fn cancel_open(state: State<'_, Sessions>, request: String) -> Reply<()> {
