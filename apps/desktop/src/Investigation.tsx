@@ -1144,6 +1144,40 @@ function bytesText(bytes: number[], hex: boolean) {
         Uint8Array.from(bytes),
       );
 }
+function revealTextByte(
+  source: HTMLPreElement,
+  bytes: number[],
+  index: number,
+) {
+  // The prefix ends with the target scalar or a replacement for an incomplete
+  // sequence at that same position. DOM Range offsets count UTF-16 units.
+  const prefix = bytesText(bytes.slice(0, index + 1), false);
+  const last = prefix.charCodeAt(prefix.length - 1);
+  let offset = prefix.length - (last >= 0xdc00 && last <= 0xdfff ? 2 : 1);
+  const nodes = document.createTreeWalker(source, NodeFilter.SHOW_TEXT);
+  for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+    const text = node.nodeValue!;
+    if (offset >= text.length) {
+      offset -= text.length;
+      continue;
+    }
+    const range = document.createRange();
+    range.setStart(node, offset);
+    range.setEnd(node, offset + (text.codePointAt(offset)! > 0xffff ? 2 : 1));
+    const rect = range.getBoundingClientRect?.();
+    if (!rect?.height) return;
+    const pane = source.getBoundingClientRect();
+    source.scrollTop += rect.top - pane.top - 32;
+    // The mode button can be at the bottom of the window. Reveal just the
+    // decoded line, without moving focus or scrolling past the toolbar.
+    if (pane.bottom > window.innerHeight) {
+      const overflow =
+        range.getBoundingClientRect().bottom - window.innerHeight;
+      if (overflow > 0) window.scrollBy(0, Math.ceil(overflow) + 12);
+    }
+    return;
+  }
+}
 function pageSlice(
   data: Evidence,
   start: number,
@@ -1659,6 +1693,7 @@ function SourcePanel({
   const navigation = useRef<HTMLElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
   const pending = useRef<SourceTarget | "retry" | null>(null);
+  const textByte = useRef<{ page: Evidence; index: number } | null>(null);
   const res = useRead(
     useCallback(async () => {
       const args = { id: doc.id, index: group.index, sample };
@@ -1675,6 +1710,12 @@ function SourcePanel({
     data && address !== null
       ? Number(BigInt(address) - BigInt(data.start))
       : null;
+  useLayoutEffect(() => {
+    const target = textByte.current;
+    textByte.current = null;
+    if (!hex && target && target.page === data && source.current)
+      revealTextByte(source.current, data.bytes, target.index);
+  }, [data, hex]);
   useLayoutEffect(() => {
     if (!data && !res.error) return;
     if (reader.current) reader.current.style.minHeight = "";
@@ -1826,7 +1867,7 @@ function SourcePanel({
         invalidate={invalidate}
         locate={locate}
       />
-      <div ref={reader}>
+      <div ref={reader} className={data && !hex ? "text-page" : undefined}>
         {data ? (
           <>
             <SampleMinute
@@ -1849,7 +1890,10 @@ function SourcePanel({
               )}
               <button
                 aria-pressed={hex}
+                onKeyDown={preventRepeatedEnter}
                 onClick={() => {
+                  if (hex && targetByte !== null)
+                    textByte.current = { page: data, index: targetByte };
                   setAddress(null);
                   setHex(!hex);
                 }}

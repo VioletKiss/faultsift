@@ -1702,6 +1702,115 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(before);
   });
 
+  it("reveals the confirmed byte in decoded text across annotations, malformed input and surrogate pairs", async () => {
+    const base = 9007199254740993n;
+    const bytes = [
+      ...new TextEncoder().encode("\ufeffA界🌐"),
+      0xe2,
+      0x82,
+      13,
+      10,
+      ...new TextEncoder().encode("AB \ufffd"),
+      0xf0,
+      0x9f,
+    ];
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      start: String(base),
+      bytes,
+      sampleStart: String(base + 3n),
+      sampleEnd: String(base + 17n),
+      selectedStart: 3,
+      selectedEnd: 17,
+      invalidUtf8: 11,
+      messageSpan: { start: 4, end: 13 },
+      classSpans: [{ kind: "primary", start: 15, end: 17 }],
+    }));
+    const before = invoke.mock.calls.length;
+    const source = screen.getByLabelText("日志原文");
+    const mode = screen.getByRole("button", { name: "十六进制" });
+    expectFreshEnter(mode);
+    const create = document.createRange.bind(document);
+    const measured: [string, number][] = [];
+    const ranges = vi.spyOn(document, "createRange").mockImplementation(() => {
+      const range = create();
+      range.getBoundingClientRect = () => {
+        const prefix = create();
+        prefix.selectNodeContents(source);
+        prefix.setEnd(range.startContainer, range.startOffset);
+        measured.push([range.toString(), prefix.toString().length]);
+        return new DOMRect(0, 200, 10, 16);
+      };
+      return range;
+    });
+    try {
+      for (const [offset, character, index] of [
+        [0, "\ufeff", 0],
+        [4, "界", 2],
+        [6, "界", 2],
+        [7, "🌐", 3],
+        [8, "🌐", 3],
+        [10, "🌐", 3],
+        [12, "\ufffd", 5],
+        [14, "\n", 7],
+        [15, "A", 8],
+        [19, "\ufffd", 11],
+        [22, "\ufffd", 12],
+      ] as const) {
+        locateByte(String(base + BigInt(offset)));
+        fireEvent.change(byteField(), { target: { value: "7" } });
+        mode.focus();
+        source.scrollTop = 0;
+        fireEvent.click(mode);
+        expect(measured.splice(0)).toEqual([[character, index]]);
+        expect(source.scrollTop).toBeGreaterThan(0);
+        expect(mode).toHaveFocus();
+        expect(byteField()).toHaveValue("");
+        expect(source.querySelector("[data-byte-target]")).toBeNull();
+        expect(source.textContent).toBe("\ufeffA界🌐�\r\nAB ��");
+      }
+      fireEvent.click(mode);
+      source.scrollTop = 41;
+      fireEvent.click(mode);
+      expect(measured).toEqual([]);
+      expect(source.scrollTop).toBe(41);
+      expect(invoke).toHaveBeenCalledTimes(before);
+    } finally {
+      ranges.mockRestore();
+    }
+  });
+
+  it("reveals a decoded line below the window only when the mode switch has a byte target", async () => {
+    const invoke = await openScopedSample(() => evidence);
+    const before = invoke.mock.calls.length;
+    const source = screen.getByLabelText("日志原文");
+    const mode = screen.getByRole("button", { name: "十六进制" });
+    locateByte("0");
+    mode.focus();
+    const bottom = window.innerHeight;
+    vi.spyOn(source, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, bottom + 60, 500, 100),
+    );
+    const range = document.createRange();
+    range.getBoundingClientRect = () => new DOMRect(0, bottom + 80, 10, 20);
+    const create = vi.spyOn(document, "createRange").mockReturnValue(range);
+    const scroll = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+    try {
+      fireEvent.click(mode);
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(scroll.mock.calls[0][1]).toBeGreaterThanOrEqual(100);
+      expect(mode).toHaveFocus();
+      fireEvent.click(mode);
+      fireEvent.click(mode);
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(invoke).toHaveBeenCalledTimes(before);
+    } finally {
+      create.mockRestore();
+      scroll.mockRestore();
+    }
+  });
+
   it("steps from the confirmed byte without reading, interfering with selection or following drafts", async () => {
     const invoke = await openScopedSample(() => ({
       ...evidence,

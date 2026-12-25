@@ -1106,6 +1106,13 @@ html:has(.patterns) {
 .direction-steps button {
   margin-left: 0;
 }
+/* Leave room for the mode button even when both notices sit above
+   the last line of text in a short window. */
+.text-page {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - var(--scan-height, 0px));
+}
 .source-text {
   background: #16283a;
   color: #dde7f4;
