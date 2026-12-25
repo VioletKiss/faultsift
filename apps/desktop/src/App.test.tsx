@@ -655,6 +655,98 @@ describe("desktop investigation", () => {
     ).toHaveLength(1);
   });
 
+  it("opens the previous page at its end but returns to the start of the same page with 回到样本", async () => {
+    const invoke = await openScopedSample(({ page }) => ({
+      ...evidence,
+      start: page === 1 ? "8192" : "0",
+      previous: page === 1,
+      next: page === 0,
+    }));
+    const height = vi
+      .spyOn(HTMLPreElement.prototype, "scrollHeight", "get")
+      .mockReturnValue(960);
+    try {
+      const previous = screen.getByRole("button", { name: /上一段/ });
+      const next = screen.getByRole("button", { name: /下一段/ });
+      const home = screen.getByRole("button", { name: "回到样本" });
+      const step = async (button: HTMLElement) => {
+        button.focus();
+        fireEvent.click(button);
+        const pane = await screen.findByLabelText("日志原文");
+        expect(button).toHaveFocus();
+        return pane;
+      };
+      expect((await step(next)).scrollTop).toBe(0);
+      const pane = await step(previous);
+      expect(pane.scrollTop).toBeGreaterThan(0);
+      expect(previous).toHaveAttribute("aria-disabled", "true");
+      pane.scrollTop = 57;
+      fireEvent.click(previous);
+      fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+      expect(pane.scrollTop).toBe(57);
+      expect(home).toHaveAttribute("aria-disabled", "false");
+      expect(await step(home)).toBe(pane);
+      expect(pane.scrollTop).toBe(0);
+      expect(home).toHaveAttribute("aria-disabled", "true");
+      expect((await step(next)).scrollTop).toBe(0);
+      expect((await step(home)).scrollTop).toBe(0);
+      expect(
+        invoke.mock.calls
+          .filter(([cmd]) => cmd === "source_page")
+          .map(([, args]) => args.page),
+      ).toEqual([0, 1, 0, 1, 0]);
+    } finally {
+      height.mockRestore();
+    }
+  });
+
+  it.each(["retry", "move", "replace"])(
+    "keeps the preceding context edge only for its own retry (%s)",
+    async (action) => {
+      const pending = deferred<unknown>();
+      let attempts = 0;
+      const invoke = await openScopedSample(({ page, sample }) => {
+        if (sample === "last") return { ...evidence, bytes: [76] };
+        if (page === -1) {
+          if (++attempts === 1) throw temporary;
+          return pending.promise;
+        }
+        return { ...evidence, previous: true, start: "8192" };
+      });
+      const height = vi
+        .spyOn(HTMLPreElement.prototype, "scrollHeight", "get")
+        .mockReturnValue(1200);
+      try {
+        fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+        const previous = screen.getByRole("button", { name: /上一段/ });
+        previous.focus();
+        fireEvent.click(previous);
+        const retry = await screen.findByRole("button", {
+          name: "重试读取原文",
+        });
+        expect(previous).toHaveFocus();
+        expect(screen.queryByLabelText("日志原文")).toBeNull();
+        fireEvent.click(retry);
+        const last = screen.getByRole("button", { name: "末个样本" });
+        if (action !== "retry") last.focus();
+        if (action === "replace") fireEvent.click(last);
+        await act(async () => pending.resolve({ ...evidence, bytes: [80] }));
+        const pane = await screen.findByLabelText("日志原文");
+        expect(action === "retry" ? pane : last).toHaveFocus();
+        expect(pane.textContent).toBe(action === "replace" ? "4c" : "50");
+        if (action === "replace") expect(pane.scrollTop).toBe(0);
+        else expect(pane.scrollTop).toBeGreaterThan(0);
+        expect(
+          invoke.mock.calls
+            .filter(([cmd]) => cmd === "source_page")
+            .map(([, args]) => args.page),
+        ).toEqual(action === "replace" ? [0, -1, -1, 0] : [0, -1, -1]);
+      } finally {
+        height.mockRestore();
+      }
+    },
+  );
+
   it("does not scroll or focus the old pager after the reader moves away or changes sample", async () => {
     const late = deferred<void>(),
       current = deferred<unknown>();

@@ -249,6 +249,8 @@ function readEvidence() {
       $(".byte-jump [role=status] .byte-address")?.textContent ?? null,
     byteValue: $(".byte-jump [role=status] .byte-value")?.textContent ?? null,
     focused: document.activeElement === source,
+    scrollTop: source.scrollTop,
+    scrollLimit: source.scrollHeight - source.clientHeight,
     control: active && {
       label: active.textContent,
       disabled: active.getAttribute("aria-disabled"),
@@ -574,6 +576,15 @@ async function verifyNavigation({ socket, evaluate }, pick, checks, lock) {
       assert(state.control?.label.includes(control), name + " button focus");
       assert(state.control.visible, name + " button visibility");
       assert.equal(state.control.disabled, String(disabled), name);
+      if (control === "上一段") {
+        assert(state.scrollLimit > 0, name + " needs a scrollable page");
+        assert(
+          Math.abs(state.scrollTop - state.scrollLimit) <= 1,
+          name + " did not show the end of the previous page",
+        );
+      } else {
+        assert.equal(state.scrollTop, 0, name + " page start");
+      }
     }
     assert.equal(state.minute, stamp);
     assert.deepEqual(

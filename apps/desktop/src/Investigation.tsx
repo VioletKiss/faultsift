@@ -1665,6 +1665,7 @@ function DirectionNotice({
     </div>
   );
 }
+type SourcePosition = { request: number | string; alignEnd?: boolean };
 function SourcePanel({
   doc,
   group,
@@ -1685,7 +1686,9 @@ function SourcePanel({
   const [sample, setSample] = useState<Sample>("first");
   // A page number is sample-relative. An absolute offset always travels as a
   // decimal string. Moving the marker within this page must not change the read.
-  const [request, setRequest] = useState<number | string>(0);
+  const [{ request, alignEnd }, navigate] = useState<SourcePosition>({
+    request: 0,
+  });
   const [address, setAddress] = useState<string | null>(null);
   const [hex, setHex] = useState(false);
   const source = useRef<HTMLPreElement>(null);
@@ -1719,11 +1722,15 @@ function SourcePanel({
   useLayoutEffect(() => {
     if (!data && !res.error) return;
     if (reader.current) reader.current.style.minHeight = "";
+    // Previous and Return can both land on page zero. Only Previous
+    // should show the lines immediately before the page we just left.
+    if (data && source.current)
+      source.current.scrollTop = alignEnd ? source.current.scrollHeight : 0;
     const active = document.activeElement;
     if (active && navigation.current?.contains(active)) {
       active.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     }
-  }, [data, res.error]);
+  }, [data, res.error, alignEnd]);
   useLayoutEffect(() => {
     if (!pending.current) return;
     const focused = document.activeElement === heading.current;
@@ -1749,7 +1756,7 @@ function SourcePanel({
     pending.current = "byte";
     setAddress(offset);
     setHex(true);
-    if (!containsByte(data, offset)) setRequest(offset);
+    if (!containsByte(data, offset)) navigate({ request: offset });
   }
   function adjacentByte(delta: bigint) {
     if (address === null) return;
@@ -1800,11 +1807,11 @@ function SourcePanel({
     pending.current = target;
     if (samePage && res.error) res.retry();
     setSample(nextSample);
-    setRequest(destination);
+    navigate({ request: destination });
   }
   function pageButton(
     label: string,
-    destination: number,
+    destination: SourcePosition,
     available: boolean,
     boundary: string,
   ) {
@@ -1820,7 +1827,7 @@ function SourcePanel({
           if (panel)
             panel.style.minHeight = panel.getBoundingClientRect().height + "px";
           setAddress(null);
-          setRequest(destination);
+          navigate(destination);
         }}
       >
         {label}
@@ -1851,7 +1858,8 @@ function SourcePanel({
                 pending.current = null;
                 setAddress(null);
                 setSample(s);
-                if (s !== sample || !data || page !== 0) setRequest(0);
+                if (s !== sample || !data || page !== 0)
+                  navigate({ request: 0 });
               }}
             >
               {s === "first" ? "首个样本" : "末个样本"}
@@ -1961,7 +1969,12 @@ function SourcePanel({
         )}
       </div>
       <nav className="source-nav" aria-label="原文分页" ref={navigation}>
-        {pageButton("← 上一段", page - 1, !!data?.previous, "已到文件开头")}
+        {pageButton(
+          "← 上一段",
+          { request: page - 1, alignEnd: true },
+          !!data?.previous,
+          "已到文件开头",
+        )}
         {data && data.sampleEndPage > 0 && (
           <PageJump
             segment
@@ -1972,7 +1985,12 @@ function SourcePanel({
           />
         )}
         <div>
-          {pageButton("回到样本", 0, !!data && page !== 0, "已在样本开头")}
+          {pageButton(
+            "回到样本",
+            { request: 0 },
+            !!data && (page !== 0 || !!alignEnd),
+            "已在样本开头",
+          )}
           {data && data.sampleEndPage > 0 && (
             <button
               title="查看当前样本最后一段的结尾"
@@ -1982,7 +2000,12 @@ function SourcePanel({
             </button>
           )}
         </div>
-        {pageButton("下一段 →", page + 1, !!data?.next, "已到文件末尾")}
+        {pageButton(
+          "下一段 →",
+          { request: page + 1 },
+          !!data?.next,
+          "已到文件末尾",
+        )}
       </nav>
     </section>
   );
