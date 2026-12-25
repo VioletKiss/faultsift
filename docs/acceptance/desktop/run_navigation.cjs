@@ -1,4 +1,4 @@
-// Fast Windows smoke check with a generated fixture and a fresh WebView2 profile.
+// Fast Windows smoke check with generated fixtures and a fresh WebView2 profile.
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { createHash } = require("node:crypto");
@@ -7,6 +7,16 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { connect, powershell, until } = require("../v0.1.0/run_desktop.cjs");
 const { fixture, verifyNavigation } = require("./navigation.cjs");
+const { patternFixture } = require("./patterns.cjs");
+
+async function checkFixture(file, length, expected) {
+  // Include one byte past the expected end to detect appended data.
+  const after = createHash("sha256");
+  for await (const chunk of fs.createReadStream(file, { end: length })) {
+    after.update(chunk);
+  }
+  assert.equal(after.digest("hex"), expected, path.basename(file) + " changed");
+}
 
 async function withLockedByte(file, offset, test) {
   assert(
@@ -120,48 +130,61 @@ async function main() {
     exeSha256: hash.digest("hex"),
     fixtureBytes: fixture.length,
     fixtureSha256: createHash("sha256").update(fixture).digest("hex"),
+    patternBytes: patternFixture.length,
+    patternSha256: createHash("sha256").update(patternFixture).digest("hex"),
     attempts: 0,
     rejectedPorts: 0,
     checks: [],
   };
   try {
     const file = path.join(run, "rc-desktop.log");
+    const patterns = path.join(run, "rc-sentinel.log");
     fs.writeFileSync(file, fixture, { flag: "wx" });
+    fs.writeFileSync(patterns, patternFixture, { flag: "wx" });
     await runIsolated(
       run,
       report,
       (profile) => start(exe, profile),
       connect,
       async (web, pid) => {
-        async function pick() {
-          const open = 'document.querySelector(".landing .primary:enabled")';
+        async function pick(selector, target) {
+          const open = `document.querySelector('${selector} .primary:enabled')`;
           await until("native picker button", () => web.evaluate("!!" + open));
           await web.evaluate(open + ".click()");
           await powershell("choose_fixture.ps1", [
             "-RootId",
             String(pid),
             "-FilePath",
-            file,
+            target,
           ]);
         }
-        try {
-          await verifyNavigation(web, pick, report.checks, (offset, test) =>
-            withLockedByte(file, offset, test),
-          );
-        } finally {
-          // Include one byte past the expected end to detect appended data.
-          const after = createHash("sha256");
-          const input = fs.createReadStream(file, { end: fixture.length });
-          for await (const chunk of input) after.update(chunk);
-          assert.equal(
-            after.digest("hex"),
-            report.fixtureSha256,
-            "Fixture changed",
-          );
+        async function pickPatterns() {
+          const select =
+            "document.querySelector('.open-controls select:enabled')";
+          await until("log format selector", () => web.evaluate("!!" + select));
+          await web.evaluate(`
+            ${select}.value = 'logback';
+            ${select}.dispatchEvent(new Event('change', { bubbles: true }));
+          `);
+          assert.equal(await web.evaluate(select + ".value"), "logback");
+          await pick(".open-controls", patterns);
         }
+        await verifyNavigation(
+          web,
+          () => pick(".landing", file),
+          report.checks,
+          (offset, test) => withLockedByte(file, offset, test),
+          pickPatterns,
+        );
         assert(report.checks.length > 0);
       },
-    );
+    ).finally(async () => {
+      try {
+        await checkFixture(file, report.fixtureBytes, report.fixtureSha256);
+      } finally {
+        await checkFixture(patterns, report.patternBytes, report.patternSha256);
+      }
+    });
     report.status = "passed";
   } finally {
     fs.writeFileSync(

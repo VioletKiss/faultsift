@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { until } = require("../v0.1.0/run_desktop.cjs");
 const { exerciseReplacement } = require("./replacement.cjs");
 const { exerciseSelection } = require("./selection.cjs");
+const { exercisePatterns } = require("./patterns.cjs");
 
 const pageSize = 8192;
 const primary = "java.lang.IllegalStateException";
@@ -475,7 +476,13 @@ function verifyRead(state, retry) {
   );
 }
 
-async function verifyNavigation({ socket, evaluate }, pick, checks, lock) {
+async function verifyNavigation(
+  { socket, evaluate },
+  pick,
+  checks,
+  lock,
+  pickPatterns,
+) {
   // Keep input command IDs separate from connect()'s Runtime.evaluate IDs.
   let id = 100000;
   const send = (method, params) =>
@@ -876,6 +883,8 @@ async function verifyNavigation({ socket, evaluate }, pick, checks, lock) {
     recordInput,
   );
   await check("marker after cancelled replacement", "17", retained);
+  await pickPatterns();
+  await exercisePatterns({ evaluate, wait, send, enter, pressEnter, checks });
 }
 
 module.exports = {

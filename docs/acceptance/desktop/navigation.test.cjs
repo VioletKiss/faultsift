@@ -5,6 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { probePort, connect } = require("../v0.1.0/run_desktop.cjs");
 const { runIsolated } = require("./run_navigation.cjs");
+const { patternFixture, verifyRows, verifyPage } = require("./patterns.cjs");
 const {
   selectionCase,
   verifyPosition,
@@ -36,6 +37,102 @@ function scratch(t) {
 test("the fixture is small and spans multiple nominal source pages", () => {
   assert(Buffer.isBuffer(fixture));
   assert(fixture.length > 8192 && fixture.length < 128 * 1024);
+});
+
+test("the Logback fixture keeps four equal previews and two different wrappers", () => {
+  assert.equal(patternFixture.length, 48782);
+  const origins = [37, 12183, 24328, 36574];
+  for (const offset of origins) {
+    assert.equal(patternFixture.indexOf("orders.", offset), offset);
+    assert(
+      patternFixture
+        .subarray(offset, offset + 12011)
+        .equals(patternFixture.subarray(37, 12048)),
+    );
+  }
+  assert.equal(patternFixture.toString("utf8", 48582, 48585), "尾");
+  assert.equal(patternFixture.lastIndexOf("1970-01-01 "), 36537);
+  assert.equal(patternFixture.indexOf("app.api.DispatchException"), 36355);
+  assert.equal(patternFixture.indexOf("app.db.DispatchException"), 48601);
+});
+
+test("reused titles, wrong origin, hidden text or stale wrapper hints fail", () => {
+  const timeout = [
+    "主链最深原因 SocketTimeoutException",
+    "java.net.SocketTimeoutException",
+  ];
+  const hints = [
+    [["api.io.FaultException", "app.api.io.FaultException"]],
+    [["db.io.FaultException", "app.db.io.FaultException"]],
+    [timeout, ["主异常 api.DispatchException", "app.api.DispatchException"]],
+    [timeout, ["主异常 db.DispatchException", "app.db.DispatchException"]],
+  ];
+  const rows = [37, 12183, 24328, 36574].map((offset, i) => ({
+    origin: "Logger 已截断 · 起始字节 " + offset,
+    count: "1",
+    fits: true,
+    hints: hints[i],
+  }));
+  verifyRows(rows, false);
+  for (const change of [
+    { origin: rows[2].origin },
+    { hints: [timeout] },
+    { hints: [timeout, [hints[3][1][0], hints[2][1][1]]] },
+    { fits: false },
+  ])
+    assert.throws(() =>
+      verifyRows([...rows.slice(0, 3), { ...rows[3], ...change }], false),
+    );
+  const scoped = { ...rows[3], count: "1 / 1" };
+  assert.throws(() => verifyRows([scoped], true));
+  verifyRows(
+    [{ ...scoped, hints: [["SocketTimeoutException", timeout[1]]] }],
+    true,
+  );
+  rows[0].hints[0][0] = "FaultException";
+  assert.throws(() => verifyRows(rows, false));
+});
+
+test("logger ends require the right sample, page, classes and visible focused edge", () => {
+  const tail = patternFixture.toString("utf8", 44729);
+  const page = {
+    sample: "首个样本 · 字节 [36537, 48782)",
+    page: "本段字节 [44729, 48782)",
+    label: "字节 [36574, 48585)",
+    selected: ["false", "false", "false", "true"],
+    text: tail,
+    marked: tail,
+    logger: tail.split(" - ")[0],
+    visible: true,
+    focused: true,
+    classes: [
+      ["primary", "app.db.DispatchException"],
+      ["cause", "java.net.SocketTimeoutException"],
+    ],
+  };
+  verifyPage(page, true);
+  for (const change of [
+    { sample: "字节 [24291, 36537)" },
+    { label: "字节 [36574, 48584)" },
+    { logger: page.logger.slice(0, -1) },
+    { classes: [["primary", "app.api.DispatchException"], page.classes[1]] },
+    { marked: tail.slice(1) },
+    { visible: false },
+    { focused: false },
+  ])
+    assert.throws(() => verifyPage({ ...page, ...change }, true));
+  const text = patternFixture.toString("utf8", 36537, 44729);
+  verifyPage(
+    {
+      ...page,
+      page: "本段字节 [36537, 44729)",
+      text,
+      marked: text,
+      logger: text.slice(37),
+      classes: [],
+    },
+    false,
+  );
 });
 
 test("selection ranges span annotations and distinguish later occurrences and U+FFFD", () => {
