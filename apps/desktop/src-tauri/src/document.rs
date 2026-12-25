@@ -274,6 +274,8 @@ pub(crate) struct Evidence {
     pub start: String,
     pub bytes: Vec<u8>,
     pub invalid_utf8: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    invalid_utf8_starts: Vec<u32>,
     pub direction_control: Option<DirectionControl>,
     pub sample_start: String,
     pub sample_end: String,
@@ -649,10 +651,11 @@ impl Document {
         }
         let mut bytes = vec![0; (end - start) as usize];
         self.snapshot.read_at(ByteOffset::new(start), &mut bytes)?;
-        let (invalid_utf8, direction_control) = text_notices(&bytes);
+        let (invalid_utf8, invalid_utf8_starts, direction_control) = text_notices(&bytes);
         Ok(Evidence {
             start: start.to_string(),
             invalid_utf8,
+            invalid_utf8_starts,
             direction_control,
             bytes,
             sample_start: anchor.to_string(),
@@ -674,8 +677,9 @@ impl Document {
 
 // Use byte indices in the adjusted page. A lossy string would shift offsets
 // after malformed sequences, which can occur on either side of a control.
-fn text_notices(bytes: &[u8]) -> (Option<usize>, Option<DirectionControl>) {
-    let mut invalid = None;
+fn text_notices(bytes: &[u8]) -> (Option<usize>, Vec<u32>, Option<DirectionControl>) {
+    let mut invalid: Option<usize> = None;
+    let mut starts = Vec::new();
     let mut direction = None;
     let mut start = 0;
     for chunk in bytes.utf8_chunks() {
@@ -700,14 +704,21 @@ fn text_notices(bytes: &[u8]) -> (Option<usize>, Option<DirectionControl>) {
         }
         start += valid.len();
         if !chunk.invalid().is_empty() {
-            invalid.get_or_insert(start);
-            if direction.is_some() {
-                break;
+            if let Some(first) = invalid {
+                // Only multi-error pages need a bitmap. Bit 0 is the first byte
+                // of each 32-byte block, including the adjusted page prefix.
+                if starts.is_empty() {
+                    starts.resize(bytes.len().div_ceil(32), 0u32);
+                    starts[first / 32] |= 1 << (first % 32);
+                }
+                starts[start / 32] |= 1 << (start % 32);
+            } else {
+                invalid = Some(start);
             }
             start += chunk.invalid().len();
         }
     }
-    (invalid, direction)
+    (invalid, starts, direction)
 }
 
 // Preserve the header's wall clock. The separate timeline target may use UTC.
@@ -771,6 +782,28 @@ fn source_window(anchor: u64, page: i64, len: u64) -> Reply<std::ops::Range<u64>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn invalid_sequence_starts_use_chunk_boundaries_and_bounded_words() {
+        let mut bytes = vec![0xff];
+        bytes.extend_from_slice("\u{fffd}\u{061c}界".as_bytes());
+        bytes.resize(31, b'-');
+        bytes.extend_from_slice(b"\x80\xff\xf0\x9fX\xe2\x82");
+        let (first, starts, control) = text_notices(&bytes);
+        assert_eq!(first, Some(0));
+        assert_eq!(control.unwrap().index, 4);
+        // Offsets 33 and 36 each start a single malformed two-byte chunk.
+        assert_eq!(starts, [0x8000_0001, 0b1_0011]);
+
+        let worst = vec![0xff; CHUNK as usize + 3];
+        let (first, starts, control) = text_notices(&worst);
+        assert_eq!(first, Some(0));
+        assert!(control.is_none());
+        assert_eq!(starts.len(), 257);
+        assert!(starts[..256].iter().all(|&word| word == u32::MAX));
+        assert_eq!(starts[256], 7);
+        assert!(tauri::ipc::InvokeError::from(starts).0.to_string().len() < 3072);
+    }
+
     #[test]
     fn frequent_pattern_pages_use_local_positions_and_exact_counts() {
         let target = MostFrequent::from(FrequentPattern {

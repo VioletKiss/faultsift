@@ -162,6 +162,7 @@ describe("desktop investigation", () => {
     const last = screen.getByRole("button", { name: "末个样本" });
     fireEvent.click(last);
     const notice = await screen.findByLabelText("原文编码提示");
+    expect(screen.queryByLabelText("本段无效 UTF-8 序列")).toBeNull();
     expect(notice).toHaveTextContent("本段首处无效 UTF-8 · 字节 123 · 样本内");
     expect(notice).toHaveTextContent("0xf0 · 十进制 240 · 非 ASCII 字节");
     expect(screen.getByLabelText("原文字节范围")).toHaveTextContent(
@@ -194,6 +195,118 @@ describe("desktop investigation", () => {
       "样本行 1–1 · 字节 [0, 3)",
     );
     expect(screen.queryByLabelText("原文编码提示")).toBeNull();
+  });
+
+  it("steps between invalid sequence starts across words, sample edges and exact file offsets", async () => {
+    const start = 9007199254740993n;
+    const bytes = [
+      0xff,
+      0xef,
+      0xbf,
+      0xbd,
+      ...Array(27).fill(65),
+      0x80,
+      0xe2,
+      0x82,
+      97,
+      0x81,
+    ];
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      start: String(start),
+      sampleStart: String(start),
+      sampleEnd: String(start + 32n),
+      bytes,
+      selectedEnd: 32,
+      invalidUtf8: 0,
+      invalidUtf8Starts: [0x80000001, 9],
+      messageSpan: { start: 4, end: 32 },
+    }));
+    const source = screen.getByLabelText("日志原文");
+    const original = source.textContent;
+    const steps = screen.getByLabelText("本段无效 UTF-8 序列");
+    const previous = within(steps).getByRole("button", {
+      name: "上一处无效 UTF-8",
+    });
+    const next = within(steps).getByRole("button", {
+      name: "下一处无效 UTF-8",
+    });
+    const reads = invoke.mock.calls.length;
+    expect(steps).toHaveTextContent("本段共 4 处 · 从首处起");
+    expect(previous).toBeDisabled();
+    const check = (index: number, ordinal: number) => {
+      const offset = String(start + BigInt(index));
+      expect(steps).toHaveTextContent("已定位第 " + ordinal + " 处");
+      expect(source).toHaveFocus();
+      expect(byteField()).toHaveValue(offset);
+      expect(
+        within(byteField().closest("form")!).getByRole("status"),
+      ).toHaveTextContent(
+        "字节 " + offset + " · " + (index < 32 ? "样本内" : "样本外"),
+      );
+      expect(source.querySelector("[data-byte-target]")).toHaveTextContent(
+        bytes[index].toString(16),
+      );
+      expect(source.querySelector("[data-invalid-byte]")).toHaveTextContent(
+        "ff",
+      );
+      expect(source.textContent).toBe(
+        bytes.map((value) => value.toString(16)).join(" "),
+      );
+    };
+    fireEvent.click(next);
+    check(31, 2);
+    expect(
+      source.querySelector("[data-message] [data-byte-target]"),
+    ).toHaveTextContent("80");
+    fireEvent.change(byteField(), { target: { value: "0" } });
+    fireEvent.click(next);
+    check(32, 3);
+    fireEvent.keyDown(source, { key: "ArrowRight" });
+    expect(steps).toHaveTextContent("从字节 " + String(start + 33n) + " 起");
+    fireEvent.click(next);
+    check(35, 4);
+    expect(next).toBeDisabled();
+    fireEvent.click(next);
+    fireEvent.click(previous);
+    check(32, 3);
+    locateByte(String(start + 30n));
+    fireEvent.click(previous);
+    check(0, 1);
+    expect(previous).toBeDisabled();
+    expect(
+      source.querySelector("[data-invalid-byte][data-byte-target]"),
+    ).toHaveTextContent("ff");
+    fireEvent.click(next);
+    fireEvent.click(screen.getByRole("button", { name: "定位原始字节" }));
+    expect(source.querySelector("[data-byte-target]")).toBeNull();
+    expect(steps).toHaveTextContent("从首处起");
+    fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+    expect(source.textContent).toBe(original);
+    expect(invoke).toHaveBeenCalledTimes(reads);
+  });
+
+  it("keeps a dense page bounded and reaches the final bit of the adjusted page", async () => {
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      bytes: Array(8195).fill(255),
+      invalidUtf8: 0,
+      invalidUtf8Starts: [...Array(256).fill(0xffffffff), 7],
+    }));
+    const reads = invoke.mock.calls.length;
+    const steps = screen.getByLabelText("本段无效 UTF-8 序列");
+    const source = screen.getByLabelText("日志原文");
+    expect(within(steps).getAllByRole("button")).toHaveLength(2);
+    expect(steps).toHaveTextContent("本段共 8,195 处");
+    locateByte("8193");
+    const next = screen.getByRole("button", { name: "下一处无效 UTF-8" });
+    fireEvent.click(next);
+    expect(byteField()).toHaveValue("8194");
+    expect(steps).toHaveTextContent("已定位第 8,195 处");
+    expect(next).toBeDisabled();
+    expect(source.querySelectorAll("span")).toHaveLength(2);
+    expect(source.textContent).toBe("ff ".repeat(8194) + "ff");
+    expect(invoke).toHaveBeenCalledTimes(reads);
   });
 
   it("locates a direction control past malformed bytes without changing the source or rereading it", async () => {
@@ -250,8 +363,10 @@ describe("desktop investigation", () => {
     let attempts = 0;
     const page = {
       ...evidence,
-      bytes: [65, 0xd8, 0x9c],
+      bytes: [65, 0xd8, 0x9c, 255, 255],
       directionControl: { index: 1, codePoint: 0x061c },
+      invalidUtf8: 3,
+      invalidUtf8Starts: [24],
     };
     const invoke = await openScopedSample(({ sample, page: number }) => {
       if (sample === "last") return evidence;
@@ -267,16 +382,25 @@ describe("desktop investigation", () => {
     const source = screen.getByLabelText("日志原文");
     expect(source.querySelector("mark")).toHaveTextContent("41");
     expect(source.querySelector("[data-byte-target]")).toHaveTextContent("d8");
+    expect(screen.getByLabelText("本段无效 UTF-8 序列")).toHaveTextContent(
+      "从字节 1 起",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "下一处无效 UTF-8" }));
+    expect(byteField()).toHaveValue("3");
+    expect(screen.getByLabelText("原文方向提示")).toBeVisible();
     expect(invoke).toHaveBeenCalledTimes(calls);
     fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
     expect(screen.queryByLabelText("原文方向提示")).toBeNull();
+    expect(screen.queryByLabelText("本段无效 UTF-8 序列")).toBeNull();
     const retry = await screen.findByRole("button", { name: "重试读取原文" });
     expect(screen.queryByLabelText("原文方向提示")).toBeNull();
+    expect(screen.queryByLabelText("本段无效 UTF-8 序列")).toBeNull();
     fireEvent.click(retry);
     fireEvent.click(screen.getByRole("button", { name: "末个样本" }));
     const current = await screen.findByLabelText("日志原文");
     await act(async () => late.resolve(page));
     expect(screen.queryByLabelText("原文方向提示")).toBeNull();
+    expect(screen.queryByLabelText("本段无效 UTF-8 序列")).toBeNull();
     expect(current.textContent).toBe("41");
   });
 

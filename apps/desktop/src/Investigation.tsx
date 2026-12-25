@@ -1474,6 +1474,67 @@ function ExceptionDetail({
     </aside>
   );
 }
+function InvalidSteps({
+  data,
+  target,
+  locate,
+}: {
+  data: Evidence;
+  target: number | null;
+  locate: (offset: string) => void;
+}) {
+  if (!data.invalidUtf8Starts || data.invalidUtf8 === null) return null;
+  const from = target ?? data.invalidUtf8;
+  let previous: number | undefined;
+  let next: number | undefined;
+  let count = 0;
+  let ordinal = 0;
+  // Read the page bitmap directly, without a list or marker per sequence.
+  for (const [i, word] of data.invalidUtf8Starts.entries()) {
+    if (!word) continue;
+    for (let bit = 0; bit < 32; bit++) {
+      if (!(word & (1 << bit))) continue;
+      const index = i * 32 + bit;
+      count++;
+      if (index < from) previous = index;
+      else if (index === from) ordinal = count;
+      else next ??= index;
+    }
+  }
+  const address = (index: number) =>
+    (BigInt(data.start) + BigInt(index)).toString();
+  function step(label: string, index?: number) {
+    return (
+      <button
+        aria-label={label + "无效 UTF-8"}
+        title={index !== undefined ? `定位到字节 ${address(index)}` : undefined}
+        disabled={index === undefined}
+        onClick={() => index !== undefined && locate(address(index))}
+      >
+        {label}
+      </button>
+    );
+  }
+  return (
+    <div
+      className="invalid-steps"
+      role="group"
+      aria-label="本段无效 UTF-8 序列"
+    >
+      <span aria-live="polite" aria-atomic="true">
+        本段共 {count.toLocaleString("zh-CN")} 处 ·{" "}
+        {target === null
+          ? "从首处起"
+          : ordinal
+            ? `已定位第 ${ordinal.toLocaleString("zh-CN")} 处`
+            : `从字节 ${address(target)} 起`}
+      </span>
+      {step("上一处", previous)}
+      {step("下一处", next)}
+    </div>
+  );
+}
+
 function DirectionNotice({
   data,
   locate,
@@ -1746,6 +1807,11 @@ function SourcePanel({
                 </span>
                 <ByteValue value={data.bytes[data.invalidUtf8]} />
                 <button onClick={locateInvalid}>定位原始字节</button>
+                <InvalidSteps
+                  data={data}
+                  target={targetByte}
+                  locate={locateByte}
+                />
               </div>
             )}
             <DirectionNotice data={data} locate={locateByte} />

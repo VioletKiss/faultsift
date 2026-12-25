@@ -1036,6 +1036,19 @@ html:has(.patterns) {
   padding: 4px 8px;
   color: inherit;
 }
+.invalid-steps {
+  display: flex;
+  flex: 1 0 100%;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.invalid-steps span {
+  flex: 1;
+}
+.invalid-steps button {
+  margin-left: 0;
+}
 .source-text {
   background: #16283a;
   color: #dde7f4;

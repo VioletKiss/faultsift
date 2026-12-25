@@ -832,13 +832,32 @@ fn evidence_accepts_encoded_replacement_characters_and_nuls() {
     let f = Fixture::new(log.as_bytes());
     let page = f.document().evidence(0, Sample::First, 0).unwrap();
     assert_eq!(page.bytes, log.as_bytes());
-    assert!(
-        tauri::ipc::InvokeError::from(page)
-            .0
-            .get("invalidUtf8")
-            .unwrap()
-            .is_null()
-    );
+    let reply = tauri::ipc::InvokeError::from(page).0;
+    assert!(reply.get("invalidUtf8").unwrap().is_null());
+    assert!(reply.get("invalidUtf8Starts").is_none());
+}
+
+#[test]
+fn invalid_starts_are_relative_to_the_adjusted_evidence_page() {
+    let mut file = row(0, "L", "valid").into_bytes();
+    file.push(0xff);
+    file.resize(8191, b'a');
+    file.extend_from_slice("界".as_bytes());
+    file.extend_from_slice(b"\x80\xff");
+    file.extend_from_slice("\u{2066}".as_bytes());
+    file.extend_from_slice(b"\xf0\x9f");
+    let fixture = Fixture::new(&file);
+    let doc = fixture.document();
+    let first = tauri::ipc::InvokeError::from(doc.evidence(0, Sample::First, 0).unwrap()).0;
+    assert_eq!(first["invalidUtf8"], row(0, "L", "valid").len());
+    assert!(first.get("invalidUtf8Starts").is_none());
+    let next = doc.source_at_byte(0, Sample::First, "8195").unwrap();
+    let reply = tauri::ipc::InvokeError::from(next.evidence).0;
+    assert_eq!(reply["start"], "8191");
+    assert_eq!(reply["invalidUtf8"], 3);
+    assert_eq!(reply["directionControl"]["index"], 5);
+    assert_eq!(reply["invalidUtf8Starts"][0], 0b1_0001_1000);
+    assert_eq!(reply["invalidUtf8Starts"].as_array().unwrap().len(), 1);
 }
 
 #[test]
