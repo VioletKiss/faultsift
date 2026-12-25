@@ -2400,6 +2400,131 @@ describe("desktop investigation", () => {
     expect(calls("pattern_activity")).toHaveLength(1);
   });
 
+  it.each([
+    ["pattern_activity", "模式活动", "模式活动"],
+    ["pattern_neighbors", "相邻活跃分钟", "所选模式的活跃分钟"],
+  ])(
+    "keeps focus in %s across failed and successful retries",
+    async (name, label, region) => {
+      const recovered = deferred<unknown>();
+      let calls = 0;
+      const invoke = bridge((cmd) => {
+        if (cmd === "open_log") return doc;
+        if (cmd === "timeline_page") return timeline;
+        if (cmd === "pattern_page") return patterns;
+        if (cmd === "source_page") return evidence;
+        if (cmd === name && ++calls === 3) return recovered.promise;
+        if (cmd === "pattern_neighbors" || cmd === "pattern_activity")
+          throw temporary;
+      });
+      render(<App />);
+      openFile();
+      fireEvent.click(
+        await screen.findByRole("button", { name: /^1970-01-01/ }),
+      );
+      const row = await screen.findByRole("button", { name: /orders.Service/ });
+      row.focus();
+      fireEvent.click(row);
+      const source = await screen.findByLabelText("日志原文");
+      const retry = () =>
+        screen.findByRole("button", { name: "重试读取" + label });
+      const first = await retry();
+      expect(row).toHaveFocus();
+      const before = invoke.mock.calls.length;
+      first.focus();
+      fireEvent.click(first);
+      const again = await retry();
+      expect(again).not.toBe(first);
+      expect(again).toHaveFocus();
+      expectFreshEnter(again);
+      fireEvent.click(again);
+      const pending = document.activeElement;
+      expect(pending).toHaveAttribute("tabindex", "-1");
+      expect(pending).toHaveTextContent("读取");
+      await act(async () =>
+        recovered.resolve(name === "pattern_activity" ? activity : neighbors),
+      );
+      const summary = screen.getByLabelText(region);
+      expect(summary).toBe(pending);
+      expect(summary).toHaveFocus();
+      expect(within(summary).getAllByRole("button").length).toBeGreaterThan(0);
+      expect(screen.getByLabelText("日志原文")).toBe(source);
+      expect(screen.getAllByRole("button", { name: /^重试读取/ })).toHaveLength(
+        1,
+      );
+      const args =
+        name === "pattern_activity"
+          ? { id: doc.id, index: 0 }
+          : { id: doc.id, index: 0, bucket: 60 };
+      expect(invoke.mock.calls.slice(before)).toEqual([
+        [name, args],
+        [name, args],
+      ]);
+    },
+  );
+
+  it.each(["recover", "fail", "terminal"])(
+    "keeps ownership when a focused neighbor step fails and retries (%s)",
+    async (result) => {
+      const pending = deferred<void>();
+      let calls = 0;
+      bridge((cmd, args) => {
+        if (cmd === "open_log") return doc;
+        if (cmd === "timeline_page")
+          return {
+            total: 2,
+            rows: [timeline.rows[0], { ...timeline.rows[0], start: 120 }],
+          };
+        if (cmd === "pattern_page") return patterns;
+        if (cmd === "source_page") return evidence;
+        if (cmd === "pattern_activity") return activity;
+        if (cmd === "pattern_neighbors") {
+          if (args.bucket === 60) return { ...neighbors, next: minute(120) };
+          if (++calls === 1) throw temporary;
+          return pending.promise.then(() => {
+            if (result === "terminal")
+              throw { kind: "other", message: "无法定位。" };
+            if (result === "fail") throw temporary;
+            return { ...neighbors, previous: minute(60) };
+          });
+        }
+      });
+      render(<App />);
+      openFile();
+      fireEvent.click(
+        await screen.findByRole("button", { name: /^1970-01-01 00:01/ }),
+      );
+      fireEvent.click(
+        await screen.findByRole("button", { name: /orders.Service/ }),
+      );
+      const source = await screen.findByLabelText("日志原文");
+      const next = screen.getByRole("button", { name: "下一活跃分钟" });
+      next.focus();
+      fireEvent.click(next);
+      const retry = { name: "重试读取相邻活跃分钟" };
+      const failed = await screen.findByRole("button", retry);
+      expect(failed).toHaveFocus();
+      fireEvent.click(failed);
+      if (result !== "terminal") source.focus();
+      await act(async () => pending.resolve());
+      if (result === "terminal") {
+        expect(screen.queryByRole("button", retry)).toBeNull();
+        expect(document.activeElement).toHaveTextContent("无法定位。");
+        expect(document.activeElement).toHaveAttribute("tabindex", "-1");
+      } else {
+        expect(source).toHaveFocus();
+        expect(!!screen.queryByRole("button", retry)).toBe(result === "fail");
+      }
+      expect(
+        screen.getByRole("button", {
+          name: /^1970-01-01 00:02/,
+          pressed: true,
+        }),
+      ).toBeVisible();
+      expect(calls).toBe(2);
+    },
+  );
+
   it("retries neighbor reads, discards retired failures and invalidates only the active selection", async () => {
     const late = deferred<void>();
     const huge = "9007199254740993";
@@ -2838,6 +2963,7 @@ describe("desktop investigation", () => {
     fireEvent.click(retry);
     const summary = await screen.findByLabelText("模式活动");
     expect(summary).toHaveTextContent("没有可定位的分钟");
+    expect(summary).toHaveFocus();
     expect(summary).toHaveTextContent("无有效时间 9,007,199,254,740,993 次");
     expect(summary).not.toHaveTextContent("峰值");
     expect(within(summary).queryByRole("button")).toBeNull();

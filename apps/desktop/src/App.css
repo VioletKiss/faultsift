@@ -492,7 +492,11 @@ html:has(.patterns) {
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
-.neighbors div {
+.panel :is(nav, aside)[tabindex="-1"]:focus-visible {
+  outline: 3px solid #4183db;
+  outline-offset: -3px;
+}
+.neighbors p + div {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
   gap: 6px;

@@ -97,6 +97,34 @@ function useRead<T>(read: () => Promise<T>, invalidate: Invalidate) {
     retry: () => setAttempt(attempt + 1),
   };
 }
+function useActivityRead<T>(read: () => Promise<T>, invalidate: Invalidate) {
+  const { data, error, retry } = useRead(read, invalidate);
+  const region = useRef<HTMLElement>(null);
+  const retryButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const panel = region.current;
+    if (!panel) return;
+    if (error && panel.contains(document.activeElement)) {
+      focusAndReveal(retryButton.current ?? panel);
+    } else if (data && document.activeElement === panel) {
+      // A held Enter must not activate a restored minute action.
+      focusAndReveal(panel);
+    }
+  }, [data, error]);
+  return {
+    data,
+    error,
+    region,
+    recovery: {
+      error,
+      retryButton,
+      retry() {
+        focusAndReveal(region.current);
+        retry();
+      },
+    },
+  };
+}
 function PageJump({
   page,
   pages,
@@ -395,15 +423,13 @@ function Neighbors({
   showGlobal: (page: number) => void;
 }) {
   const description = useId();
-  const { data, error, retry } = useRead(
+  const { data, error, region, recovery } = useActivityRead(
     useCallback(
       () => call("pattern_neighbors", { id, index, bucket }),
       [id, index, bucket],
     ),
     invalidate,
   );
-  if (error)
-    return <LoadState label="相邻活跃分钟" error={error} retry={retry} />;
   function direction(key: "previous" | "next") {
     const previous = key === "previous";
     const label = previous ? "上一活跃分钟" : "下一活跃分钟";
@@ -438,22 +464,32 @@ function Neighbors({
     );
   }
   return (
-    <nav className="neighbors" aria-label="所选模式的活跃分钟">
-      <p aria-live="polite" aria-atomic="true">
-        此模式 · <time>{stamp(bucket).slice(0, -3)}</time> ·{" "}
-        {data ? <b>{number(data.count)} 次</b> : "读取中…"}
-      </p>
-      <div>
-        {direction("previous")}
-        {direction("next")}
-        <button
-          disabled={!data}
-          title="在全文件中定位此模式，保留当前样本和原文位置"
-          onClick={() => data && showGlobal(data.globalPage)}
-        >
-          回到全文件
-        </button>
+    <nav
+      className={error ? undefined : "neighbors"}
+      aria-label="所选模式的活跃分钟"
+      ref={region}
+      tabIndex={-1}
+    >
+      {/* Keep the focused step mounted through the error commit so the
+          layout effect can tell whether focus still belongs here. */}
+      <div hidden={!!error}>
+        <p aria-live="polite" aria-atomic="true">
+          此模式 · <time>{stamp(bucket).slice(0, -3)}</time> ·{" "}
+          {data ? <b>{number(data.count)} 次</b> : "读取中…"}
+        </p>
+        <div>
+          {direction("previous")}
+          {direction("next")}
+          <button
+            disabled={!data}
+            title="在全文件中定位此模式，保留当前样本和原文位置"
+            onClick={() => data && showGlobal(data.globalPage)}
+          >
+            回到全文件
+          </button>
+        </div>
       </div>
+      {error && <LoadState label="相邻活跃分钟" {...recovery} />}
     </nav>
   );
 }
@@ -1268,14 +1304,19 @@ function Activity({
   invalidate: Invalidate;
   locate: Locate;
 }) {
-  const { data, error, retry } = useRead(
+  const { data, region, recovery } = useActivityRead(
     useCallback(
       () => call("pattern_activity", { id: doc.id, index }),
       [doc.id, index],
     ),
     invalidate,
   );
-  if (!data) return <LoadState label="模式活动" error={error} retry={retry} />;
+  if (!data)
+    return (
+      <aside ref={region} tabIndex={-1} aria-label="模式活动状态">
+        <LoadState label="模式活动" {...recovery} />
+      </aside>
+    );
   const { range } = data;
   const zone = doc.utc ? "UTC" : "日志本地时间";
   let peakLabel = "峰值";
@@ -1302,7 +1343,12 @@ function Activity({
     );
   }
   return (
-    <aside className="activity" aria-label="模式活动">
+    <aside
+      className="activity"
+      aria-label="模式活动"
+      ref={region}
+      tabIndex={-1}
+    >
       <div>
         <strong>此模式 · 全文件 · {zone}</strong>
         {range ? (
