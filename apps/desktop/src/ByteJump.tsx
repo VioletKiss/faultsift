@@ -41,6 +41,27 @@ export type ByteTarget = {
   next?: () => void;
 };
 
+function selectionMembership(
+  range: SourceRange,
+  sampleStart: string,
+  sampleEnd: string,
+) {
+  const start = BigInt(range.start);
+  const end = BigInt(range.end);
+  const first = BigInt(sampleStart);
+  const limit = BigInt(sampleEnd);
+  if (end <= first) return "选区全在样本前";
+  if (start >= limit) return "选区全在样本后";
+  const before = start < first ? first - start : 0n;
+  const after = end > limit ? end - limit : 0n;
+  if (!before && !after) return "选区全在样本内";
+  const parts = ["选区跨界"];
+  if (before) parts.push(`前文 ${before} 字节`);
+  parts.push(`样本内 ${end - start - before - after} 字节`);
+  if (after) parts.push(`后文 ${after} 字节`);
+  return parts.join(" · ");
+}
+
 export function ByteJump({
   size,
   sampleStart,
@@ -179,10 +200,15 @@ export function ByteJump({
             </span>
           )}
           {range && (
-            <span className="selection-range">
-              原文选区 [{range.start}, {range.end}) ·{" "}
-              {String(BigInt(range.end) - BigInt(range.start))} 字节
-            </span>
+            <>
+              <span className="selection-range">
+                原文选区 [{range.start}, {range.end}) ·{" "}
+                {String(BigInt(range.end) - BigInt(range.start))} 字节
+              </span>
+              <span className="selection-membership">
+                {selectionMembership(range, sampleStart, sampleEnd)}
+              </span>
+            </>
           )}
         </span>
       )}
