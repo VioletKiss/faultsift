@@ -71,6 +71,8 @@ const activity = {
 };
 const evidence = {
   start: "0",
+  continuesPreviousLine: false,
+  continuesNextLine: false,
   sampleStart: "0",
   sampleEnd: "1",
   bytes: [65],
@@ -3424,6 +3426,45 @@ describe("desktop investigation", () => {
     }
   });
 
+  it("labels both physical line continuations outside the original bytes after an absolute jump", async () => {
+    const at = 9007199254740993n;
+    const invoke = await openScopedSample(
+      () => evidence,
+      () => ({
+        page: 2 ** 40,
+        evidence: {
+          ...evidence,
+          start: String(at - 1n),
+          bytes: [10, 65, 13],
+          selectedEnd: 0,
+          previous: true,
+          continuesPreviousLine: true,
+          continuesNextLine: true,
+        },
+      }),
+    );
+    expect(screen.queryByText(/接续上一段|延续到下一段/)).toBeNull();
+    locateByte(String(at));
+    const pane = await screen.findByLabelText("日志原文");
+    const hint = "首行接续上一段 · 末行延续到下一段";
+    const ranges = screen.getByLabelText("原文字节范围");
+    expect(within(ranges).getByText(hint)).toBeVisible();
+    expect(pane).toHaveFocus();
+    expect(pane).toHaveAttribute("aria-description", hint);
+    expect(pane.textContent).toBe("0a 41 0d");
+    const before = invoke.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+    expect(within(ranges).getByText(hint)).toBeVisible();
+    expect(pane.getAttribute("aria-description")).toContain(hint);
+    expect(pane.getAttribute("aria-description")).toContain("Ctrl+Enter");
+    expect(pane.textContent).toBe("\nA\r");
+    expect(invoke).toHaveBeenCalledTimes(before);
+    fireEvent.click(screen.getByRole("button", { name: "回到样本" }));
+    const original = await screen.findByLabelText("日志原文");
+    expect(original.getAttribute("aria-description")).not.toContain(hint);
+    expect(screen.queryByText(/接续上一段|延续到下一段/)).toBeNull();
+  });
+
   it("keeps the full sample interval across an adjusted UTF-8 split and counts only the bytes on this page", async () => {
     const sample = {
       ...evidence,
@@ -3439,6 +3480,7 @@ describe("desktop investigation", () => {
             start: "9",
             bytes: Array(8191).fill(65),
             selectedEnd: 8191,
+            continuesNextLine: true,
           }
         : {
             ...sample,
@@ -3446,19 +3488,24 @@ describe("desktop investigation", () => {
             bytes: [0xe7, 0x95, 0x8c, 255, 0],
             selectedEnd: 3,
             invalidUtf8: 3,
+            continuesPreviousLine: true,
           },
     );
     const complete = "样本行 1–21 · 字节 [9, 8203)";
     expect(screen.getByText(complete)).toBeVisible();
     expect(screen.getByText("本段字节 [9, 8200)")).toBeVisible();
+    expect(screen.getByText("末行延续到下一段")).toBeVisible();
     expect(screen.getByText("样本 8191 字节 · 上下文 0 字节")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
     const source = await screen.findByLabelText("日志原文");
     expect(source.querySelector("mark")?.textContent).toBe("界");
     expect(screen.getByText("本段字节 [8200, 8205)")).toBeVisible();
+    expect(screen.getByText("首行接续上一段")).toBeVisible();
+    expect(source.getAttribute("aria-description")).toContain("首行接续上一段");
     expect(screen.getByText(complete)).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "定位原始字节" }));
     expect(source.textContent).toBe("e7 95 8c ff 00");
+    expect(source).toHaveAttribute("aria-description", "首行接续上一段");
     expect(screen.getByText(complete)).toBeVisible();
     expect(screen.getByText("样本 3 字节 · 上下文 2 字节")).toBeVisible();
   });
@@ -3509,6 +3556,7 @@ describe("desktop investigation", () => {
     const long = {
       ...evidence,
       sampleEndPage: 12,
+      continuesNextLine: true,
       sampleMinute: minute(60),
       sampleTime: "1970-01-01 00:01:01.001",
     };
@@ -3531,10 +3579,11 @@ describe("desktop investigation", () => {
       fireEvent.submit(field.closest("form")!);
     }
     jump("6");
-    fireEvent.click(
-      await screen.findByRole("button", { name: "重试读取原文" }),
-    );
+    const retry = await screen.findByRole("button", { name: "重试读取原文" });
+    expect(screen.queryByText("末行延续到下一段")).toBeNull();
+    fireEvent.click(retry);
     const source = await screen.findByLabelText("日志原文");
+    expect(screen.getByText("末行延续到下一段")).toBeVisible();
     expect(source).toHaveFocus();
     expect(source.querySelector("[data-invalid-byte]")).toHaveTextContent("ff");
     expect(screen.getByLabelText("全文件样本时间")).toHaveTextContent(
@@ -3544,6 +3593,7 @@ describe("desktop investigation", () => {
       "样本时间 1970-01-01 00:01:01.001 日志本地时间",
     );
     jump("8");
+    expect(screen.queryByText("末行延续到下一段")).toBeNull();
     expect(screen.queryByLabelText("原文编码提示")).toBeNull();
     const last = screen.getByRole("button", { name: "末个样本" });
     last.focus();
@@ -3557,6 +3607,7 @@ describe("desktop investigation", () => {
     await act(async () =>
       retired.resolve({ ...long, bytes: [255], invalidUtf8: 0 }),
     );
+    expect(screen.queryByText("末行延续到下一段")).toBeNull();
     expect(last).toHaveFocus();
     expect(screen.getByLabelText("日志原文")).toHaveTextContent("41");
     expect(screen.queryByLabelText("原文编码提示")).toBeNull();

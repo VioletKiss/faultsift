@@ -1345,9 +1345,18 @@ function selectionContent(
   append(data.selectedEnd);
   return parts;
 }
+function lineContinuation(data: Evidence) {
+  return [
+    data.continuesPreviousLine && "首行接续上一段",
+    data.continuesNextLine && "末行延续到下一段",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
 function SourceRanges({ data }: { data: Evidence }) {
   const pageEnd = BigInt(data.start) + BigInt(data.bytes.length);
   const selected = data.selectedEnd - data.selectedStart;
+  const continuation = lineContinuation(data);
   return (
     <div className="source-ranges" role="group" aria-label="原文字节范围">
       <div>
@@ -1364,6 +1373,9 @@ function SourceRanges({ data }: { data: Evidence }) {
         <span className="byte-counts">
           样本 {selected} 字节 · 上下文 {data.bytes.length - selected} 字节
         </span>
+        {continuation && (
+          <small className="line-continuation">{continuation}</small>
+        )}
       </div>
     </div>
   );
@@ -1398,7 +1410,11 @@ function Original({
       className="source-text"
       tabIndex={0}
       aria-label="日志原文"
-      aria-description={hex ? undefined : selectionHint}
+      aria-description={
+        [lineContinuation(data), !hex && selectionHint]
+          .filter(Boolean)
+          .join("。") || undefined
+      }
       aria-keyshortcuts={located ? "ArrowLeft ArrowRight" : undefined}
       onKeyDown={(event) => {
         if (

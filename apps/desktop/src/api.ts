@@ -103,6 +103,8 @@ export type PatternActivity = {
 };
 export type Evidence = {
   start: string;
+  continuesPreviousLine: boolean;
+  continuesNextLine: boolean;
   sampleStart: string;
   sampleEnd: string;
   bytes: number[];

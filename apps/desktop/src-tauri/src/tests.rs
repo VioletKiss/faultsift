@@ -799,7 +799,7 @@ fn source_at_byte_rejects_noncanonical_or_out_of_file_addresses() {
 
 #[test]
 fn source_at_byte_matches_paging_for_both_samples_and_shifted_context() {
-    let mut file = b"prefix\n".to_vec();
+    let mut file = b"p\n".to_vec(); // The first cut has fewer than four preceding bytes.
     let start = file.len();
     let first_edge = start + 8192;
     let second_edge = start + 2 * 8192;
@@ -814,6 +814,7 @@ fn source_at_byte_matches_paging_for_both_samples_and_shifted_context() {
     file.extend_from_slice(row(1, "L", "same").as_bytes());
     let f = Fixture::new(&file);
     let d = f.document();
+    let crosses = |at: usize| at > 0 && at < file.len() && file[at - 1] != b'\n';
     for (offset, first_page) in [
         (0, -1),
         (start, 0),
@@ -833,13 +834,60 @@ fn source_at_byte_matches_paging_for_both_samples_and_shifted_context() {
             let found = d.source_at_byte(0, sample, &offset.to_string()).unwrap();
             assert_eq!(found.page, page, "byte {offset}");
             let from = found.evidence.start.parse::<usize>().unwrap();
+            let end = from + found.evidence.bytes.len();
             assert_eq!(found.evidence.bytes[offset - from], file[offset]);
             let wire = tauri::ipc::InvokeError::from(found).0;
             assert_eq!(wire["page"], page);
+            assert_eq!(wire["evidence"]["continuesPreviousLine"], crosses(from));
+            assert_eq!(wire["evidence"]["continuesNextLine"], crosses(end));
             assert_eq!(
                 wire["evidence"],
                 tauri::ipc::InvokeError::from(d.evidence(0, sample, page).unwrap()).0
             );
+        }
+    }
+}
+
+#[test]
+fn source_line_continuations_agree_across_adjusted_page_edges() {
+    let check = |left: &[u8], right: &[u8], shift: usize, continues: bool| {
+        let mut file = row(0, "L", "failed").into_bytes();
+        file.resize(8192 - left.len(), b'x');
+        file.extend_from_slice(left);
+        file.extend_from_slice(right);
+        let f = Fixture::new(&file);
+        let d = f.document();
+        let cut = 8192 - shift;
+        let first = d.evidence(0, Sample::First, 0).unwrap();
+        let next = d.evidence(0, Sample::First, 1).unwrap();
+        assert_eq!(first.bytes, file[..cut]);
+        assert_eq!(next.start, cut.to_string());
+        assert_eq!(next.bytes, file[cut..]);
+        let first = tauri::ipc::InvokeError::from(first).0;
+        let next = tauri::ipc::InvokeError::from(next).0;
+        assert_eq!(first["continuesPreviousLine"], false);
+        assert_eq!(
+            first["continuesNextLine"], continues,
+            "{left:?} | {right:?}"
+        );
+        assert_eq!(
+            next["continuesPreviousLine"], continues,
+            "{left:?} | {right:?}"
+        );
+        assert_eq!(next["continuesNextLine"], false);
+    };
+    check(b"\n", b"x", 0, false);
+    check(b"\r\n", b"x", 0, false);
+    check(b"\r", b"\n", 0, true);
+    check(b"\r", b"x", 0, true);
+    check(b"\0", b"x", 0, true);
+    check(b"\n\xe2\x82", b"!", 0, true);
+    for scalar in ["é", "界", "🗼"] {
+        let suffix = format!("\n{scalar}");
+        for shift in 1..scalar.len() {
+            let (left, right) = suffix.as_bytes().split_at(1 + shift);
+            check(left, right, shift, false);
+            check(&left[1..], right, shift, true);
         }
     }
 }

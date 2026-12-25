@@ -17,6 +17,7 @@ pub use error::{
 };
 pub use index::{BuildControl, BuildProgress, LineIndex};
 pub use options::{LineIndexOptions, ScanOptions};
+pub use scanner::completes_line_terminator;
 pub use types::{
     CursorState, LineContentChunk, LineDescriptor, LineNumber, LineRange, LineSpan, LineTerminator,
     PhysicalSpanChunk,

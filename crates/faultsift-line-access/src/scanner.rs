@@ -7,6 +7,13 @@ use crate::{LineAccessError, LineContentChunk, LineTerminator, ScanOptions};
 
 const CR_BYTE: [u8; 1] = *b"\r";
 
+/// True for the final byte of either an LF or a CRLF terminator.
+/// A CR alone never completes a terminator. EOF is a separate boundary.
+#[must_use]
+pub const fn completes_line_terminator(byte: u8) -> bool {
+    byte == b'\n'
+}
+
 pub(crate) struct ScannedLine {
     pub(crate) content_range: ByteRange,
     pub(crate) physical_range: ByteRange,
@@ -146,7 +153,7 @@ impl ByteScanner {
             }
 
             if let Some(cr_offset) = pending_cr.take() {
-                if self.buffer[self.buffer_pos] == b'\n' {
+                if completes_line_terminator(self.buffer[self.buffer_pos]) {
                     let lf_offset = self.position().map_err(ScanError::Scanner)?;
                     self.buffer_pos += 1;
                     let physical_end = lf_offset.checked_add(1).ok_or_else(|| {
@@ -174,7 +181,8 @@ impl ByteScanner {
 
             let chunk_start = self.buffer_pos;
             let remaining = &self.buffer[chunk_start..self.buffer_len];
-            if let Some(relative_lf) = remaining.iter().position(|byte| *byte == b'\n') {
+            if let Some(relative_lf) = remaining.iter().position(|&b| completes_line_terminator(b))
+            {
                 let lf_index = chunk_start + relative_lf;
                 let lf_offset =
                     self.buffer_start
@@ -372,5 +380,18 @@ impl ByteScanner {
             physical_range,
             terminator,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::completes_line_terminator;
+
+    #[test]
+    fn only_lf_completes_a_physical_terminator() {
+        let endings: Vec<_> = (0..=u8::MAX)
+            .filter(|&byte| completes_line_terminator(byte))
+            .collect();
+        assert_eq!(endings, b"\n");
     }
 }

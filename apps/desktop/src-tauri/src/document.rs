@@ -10,7 +10,7 @@ use faultsift_file_access::{
     ByteLength, ByteOffset, ByteRange, FileAccessOptions, FileSnapshot, SnapshotValidation,
 };
 use faultsift_java_parser::{ExceptionStatus, JavaLogProfile, ParsedTimestamp, TimestampTimezone};
-use faultsift_line_access::ScanOptions;
+use faultsift_line_access::{ScanOptions, completes_line_terminator};
 use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Arc};
 
@@ -287,6 +287,8 @@ pub(crate) struct DirectionControl {
 pub(crate) struct Evidence {
     pub start: String,
     pub bytes: Vec<u8>,
+    continues_previous_line: bool,
+    continues_next_line: bool,
     pub invalid_utf8: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     invalid_utf8_starts: Vec<u32>,
@@ -453,7 +455,7 @@ impl Document {
         };
         let truncated = r.length().get() > limit as u64;
         let n = if truncated {
-            (self.boundary(r.offset().get() + limit as u64)? - r.offset().get()) as usize
+            (self.boundary(r.offset().get() + limit as u64)?.offset - r.offset().get()) as usize
         } else {
             r.length().get() as usize
         };
@@ -577,31 +579,20 @@ impl Document {
             global_page: index / GROUP_ROWS,
         })
     }
-    // Shift only a boundary lying strictly inside a valid UTF-8 scalar.
-    fn boundary(&self, at: u64) -> Reply<u64> {
+    fn boundary(&self, at: u64) -> Reply<SourceBoundary> {
         let len = self.snapshot.len().get();
         if at == 0 || at == len {
-            return Ok(at);
+            return Ok(SourceBoundary {
+                offset: at,
+                splits_line: false,
+            });
         }
-        let start = at.saturating_sub(3);
+        // A split scalar needs up to three bytes on either side. Keep
+        // one more byte on the left for the adjusted cut's predecessor.
+        let start = at.saturating_sub(4);
         let mut buf = [0u8; 7];
         let n = self.snapshot.read_at(ByteOffset::new(start), &mut buf)?;
-        let split = (at - start) as usize;
-        for i in 0..split {
-            let width = match buf[i] {
-                0xc2..=0xdf => 2,
-                0xe0..=0xef => 3,
-                0xf0..=0xf4 => 4,
-                _ => continue,
-            };
-            if i + width > split
-                && i + width <= n
-                && std::str::from_utf8(&buf[i..i + width]).is_ok()
-            {
-                return Ok(start + i as u64);
-            }
-        }
-        Ok(at)
+        Ok(aligned_boundary(start, &buf[..n], (at - start) as usize))
     }
     pub fn source_at_byte(
         &self,
@@ -616,7 +607,7 @@ impl Document {
         let end = source_window(anchor, page, len)?.end;
         // A valid UTF-8 scalar can move at most the last three bytes to the
         // following page. Only those offsets need an extra boundary probe.
-        if end < len && end - offset <= 3 && offset >= self.boundary(end)? {
+        if end < len && end - offset <= 3 && offset >= self.boundary(end)?.offset {
             page += 1;
         }
         Ok(LocatedEvidence {
@@ -636,8 +627,9 @@ impl Document {
         let anchor = sample.bytes.offset().get();
         let sample_end = sample.bytes.end().get();
         let window = source_window(anchor, page, len)?;
-        let start = self.boundary(window.start)?;
-        let end = self.boundary(window.end)?;
+        let left = self.boundary(window.start)?;
+        let right = self.boundary(window.end)?;
+        let (start, end) = (left.offset, right.offset);
         let selected_start = anchor.clamp(start, end);
         let selected_end = sample_end.clamp(start, end);
         let mut logger_span = None;
@@ -668,6 +660,8 @@ impl Document {
         let (invalid_utf8, invalid_utf8_starts, direction_control) = text_notices(&bytes);
         Ok(Evidence {
             start: start.to_string(),
+            continues_previous_line: left.splits_line,
+            continues_next_line: right.splits_line,
             invalid_utf8,
             invalid_utf8_starts,
             direction_control,
@@ -687,6 +681,34 @@ impl Document {
             previous: start > 0,
             next: end < len,
         })
+    }
+}
+
+struct SourceBoundary {
+    offset: u64,
+    splits_line: bool,
+}
+
+fn aligned_boundary(start: u64, bytes: &[u8], split: usize) -> SourceBoundary {
+    let mut cut = split;
+    for i in split.saturating_sub(3)..split {
+        let width = match bytes[i] {
+            0xc2..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf4 => 4,
+            _ => continue,
+        };
+        if i + width > split
+            && i + width <= bytes.len()
+            && std::str::from_utf8(&bytes[i..i + width]).is_ok()
+        {
+            cut = i;
+            break;
+        }
+    }
+    SourceBoundary {
+        offset: start + cut as u64,
+        splits_line: cut > 0 && !completes_line_terminator(bytes[cut - 1]),
     }
 }
 
@@ -817,6 +839,21 @@ fn source_window(anchor: u64, page: i64, len: u64) -> Reply<std::ops::Range<u64>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_continuation_uses_the_aligned_cut_at_both_coordinate_extremes() {
+        for split in 1..=3 {
+            let first = aligned_boundary(0, "🙂".as_bytes(), split);
+            assert_eq!(first.offset, 0);
+            assert!(!first.splits_line);
+        }
+        let start = u64::MAX - 5;
+        for (text, splits) in [("\n🙂", false), ("\r🙂", true)] {
+            let last = aligned_boundary(start, text.as_bytes(), 4);
+            assert_eq!(last.offset, u64::MAX - 4);
+            assert_eq!(last.splits_line, splits);
+        }
+    }
 
     #[test]
     fn logger_ranges_omit_absent_or_empty_fields_and_preserve_large_offsets() {
