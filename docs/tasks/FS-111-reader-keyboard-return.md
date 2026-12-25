@@ -61,6 +61,7 @@ Exercise Windows WebView2 with a small synthetic multi-pattern log and real keys
 - The three focused tests failed before the implementation and passed after it. Formatting, lint, typecheck, all 162 frontend tests, both builds, 32 driver tests and the diff check passed. The packaged Windows smoke retained all 89 checks.
 - On a 28,133-byte synthetic log with nine patterns, FS-110 reproduced the missing return at 660×520 and 691×650. Each updated WebView2 run passed 39 checks with 35 trusted keys. Returning revealed the selected row, kept the last sample, second segment, scroll and [25302, 25315) range, and added no reads.
 - Each updated run also held two source replies, replaced the first with a temporary failure and released the real retry. Returning while pending or on the retry button kept focus on the pattern when the replies arrived.
+- The first CI run on 707242d passed both Rust jobs and failed an existing focus assertion after the changed-file heading mounted. The recovery test now waits for the actual focus handoff after layout. Both the original and revised assertions passed 90 local cases each. With the recovery handoff disabled in an isolated test transform, both changed and expired cases failed as expected. The full local suite, 10 acceptance replay tests and all three Windows runs passed again using fresh output directories ending in -2.
 
 ## Expected Files
 

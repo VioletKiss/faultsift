@@ -6239,7 +6239,8 @@ describe("desktop investigation", () => {
       });
       const card = screen.getByRole(state === "empty" ? "status" : "alert");
       expect(card).toContainElement(heading);
-      expect(heading).toHaveFocus();
+      // Recovery hands off focus after the file action's layout effect.
+      await waitFor(() => expect(heading).toHaveFocus());
       expect(heading.tabIndex).toBe(-1);
       expect(within(card).getByText("文件名含方向控制符")).toBeVisible();
       const file = card.querySelector(".file-kicker")!;
