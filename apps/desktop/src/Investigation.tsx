@@ -235,7 +235,7 @@ function usePageTurn(
   const retryButton = useRef<HTMLButtonElement>(null);
   const pending = useRef<
     | (TimelinePosition & {
-        destination: -1 | 1 | "entry" | "frequent";
+        destination: -1 | 1 | "entry" | "frequent" | "jump";
       })
     | null
   >(null);
@@ -253,13 +253,18 @@ function usePageTurn(
     }
     const focused = document.activeElement === heading.current;
     if (error?.kind === "retryable") {
+      // A direct jump owns only the first failure. An explicit retry
+      // chooses the list entry or the pending highest-frequency row.
+      if (target.destination === "jump") pending.current = null;
       if (focused) focusAndReveal(retryButton.current);
       return;
     }
     pending.current = null;
     if (!data || !focused) return;
-    // The highest-frequency jump selects its own row once this page arrives.
-    if (target.destination === "frequent") return;
+    // A numeric jump stays on the heading. The frequency action selects
+    // its own row once the page arrives.
+    if (target.destination === "jump" || target.destination === "frequent")
+      return;
     if (target.destination === "entry") {
       // ResultRows has exactly one tab stop, preferring the selected row.
       const entry = panel?.querySelector<HTMLButtonElement>(
@@ -277,6 +282,9 @@ function usePageTurn(
     next,
     range,
     retryButton,
+    jump(page: number, bucket: number | null) {
+      pending.current = { page, bucket, destination: "jump" };
+    },
     start(direction: -1 | 1, destinationBucket: number | null) {
       // Avoid pushing the next panel off screen when the rows return.
       const panel = heading.current?.closest("section");
@@ -327,7 +335,15 @@ function Pager({
         / {total}
       </span>
       {pages > 1 && (
-        <PageJump page={page} pages={pages} label={label} change={change} />
+        <PageJump
+          page={page}
+          pages={pages}
+          label={label}
+          change={(destination) => {
+            turn.jump(destination, destinationBucket);
+            change(destination);
+          }}
+        />
       )}
       <button
         ref={turn.previous}
@@ -1069,6 +1085,7 @@ function PatternPanel({
       return;
     }
     heading.current?.focus({ preventScroll: true });
+    if (page !== destination) turn.jump(destination, bucket);
     pending.current = { position, page: destination, index };
     choose(
       page === destination
