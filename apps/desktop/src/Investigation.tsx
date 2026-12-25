@@ -1617,6 +1617,8 @@ function SampleMinute({
   utc: boolean;
   locate: Locate;
 }) {
+  const description = useId();
+  const zone = utc ? "UTC" : "日志本地时间";
   const outside = bucket !== null && target?.start !== bucket;
   return (
     <div className="sample-minute" role="group" aria-label="全文件样本时间">
@@ -1629,15 +1631,23 @@ function SampleMinute({
             </span>
           )}
           <span>
-            样本分钟 <time>{stamp(target.start).slice(0, -3)}</time> ·{" "}
-            {utc ? "UTC" : "日志本地时间"}
+            样本分钟 <time>{stamp(target.start).slice(0, -3)}</time> · {zone}
           </span>
-          {bucket !== null && (
-            <strong className={outside ? "outside" : undefined}>
-              {outside ? "不在当前分钟" : "属于当前分钟"}
-            </strong>
+          {outside ? (
+            <span className="sample-spacing" id={description}>
+              <strong className="outside">不在当前分钟</strong>（
+              <time>{stamp(bucket).slice(0, -3)}</time> {zone}）· 样本分钟
+              {minuteSpacing(bucket, target.start)}
+            </span>
+          ) : (
+            bucket !== null && <strong>属于当前分钟</strong>
           )}
-          <button onClick={() => locate(target)}>定位样本分钟</button>
+          <button
+            aria-describedby={outside ? description : undefined}
+            onClick={() => locate(target)}
+          >
+            定位样本分钟
+          </button>
         </>
       ) : (
         <span>样本无有效时间，无法定位分钟</span>
