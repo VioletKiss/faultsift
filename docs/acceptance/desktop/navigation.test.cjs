@@ -6,6 +6,11 @@ const path = require("node:path");
 const { probePort, connect } = require("../v0.1.0/run_desktop.cjs");
 const { runIsolated } = require("./run_navigation.cjs");
 const {
+  controlReplacement,
+  verifyProgress,
+  verifyRestored,
+} = require("./replacement.cjs");
+const {
   fixture,
   expectedPage,
   recordInput,
@@ -542,4 +547,170 @@ test("scenario errors never retry, even if they have the same error code", async
   );
   assert.deepEqual(calls, ["start webview-1", "close", "stop webview-1"]);
   assert.equal(report.rejectedPorts, 0);
+});
+
+function replacement() {
+  const core = { invoke: assert.fail };
+  const control = controlReplacement({ __TAURI__: { core } });
+  const invoke = (command, input) =>
+    core.invoke(command, { request: "replacement", ...input });
+  return { core, control, invoke };
+}
+
+test("the injected controller forwards other calls and restores each bridge shape", () => {
+  const install = new Function(
+    "window",
+    `return (${controlReplacement})(window)`,
+  );
+  for (const frozen of [0, 1, 2]) {
+    const input = {};
+    const options = {};
+    function invoke(...args) {
+      assert.equal(this, core);
+      assert.deepEqual(args, ["source_page", input, options]);
+      return input;
+    }
+    const core = { invoke };
+    const host = { core };
+    const win = { __TAURI__: host };
+    if (frozen >= 1) Object.freeze(core);
+    if (frozen >= 2) Object.freeze(host);
+    const control = install(win);
+    const bridge = win.__TAURI__.core;
+    assert.notEqual(bridge.invoke, invoke);
+    assert.equal(bridge.invoke("source_page", input, options), input);
+    assert.equal(control.restore(), true);
+    assert.equal(win.__TAURI__, host);
+    assert.equal(host.core, core);
+    assert.equal(core.invoke, invoke);
+  }
+});
+
+test("a late poll, cancellation retry and worker result settle independently", async () => {
+  for (const extraPoll of [false, true]) {
+    const { control, invoke } = replacement();
+    const poll = (includeName) => invoke("open_progress", { includeName });
+    await invoke("begin_open");
+    const worker = invoke("open_log");
+    const first = poll(true);
+    assert.throws(
+      () => control.reply("open_progress", {}, false),
+      /includeName/,
+    );
+    assert(control.pending("open_progress"));
+    const sample = { name: "next.log" };
+    assert(control.reply("open_progress", sample, true));
+    assert.equal(await first, sample);
+    const late = poll(false);
+    const cancel = invoke("cancel_open");
+    assert(control.reply("open_progress", null, false));
+    assert.equal(await late, null);
+    assert(control.pending("cancel_open"));
+    assert(control.reply("cancel_open", false));
+    await assert.rejects(cancel, {
+      kind: "retryable",
+      message: "测试命令失败。",
+    });
+    const inFlight = extraPoll ? poll(false) : null;
+    const retry = invoke("cancel_open");
+    assert(control.reply("cancel_open", true));
+    assert.equal(await retry, true);
+    assert(control.pending("open_log"));
+    assert(control.reply("open_log", null));
+    assert.equal(await worker, null);
+    assert.equal(await inFlight, null);
+    assert(!control.pending("open_progress"));
+    assert(control.restore());
+  }
+});
+
+test("bad requests and duplicate calls stay visible after the app catches them", async () => {
+  const begin = ["begin_open"];
+  const open = ["open_log"];
+  const cancel = ["cancel_open"];
+  const poll = ["open_progress", { includeName: true }];
+  for (const calls of [
+    [["begin_open", { request: "" }]],
+    [open],
+    [begin, begin],
+    [begin, poll],
+    [begin, ["open_log", { request: "old" }]],
+    [begin, open, open],
+    [begin, open, ["open_progress", { includeName: 1 }]],
+    [begin, open, ["open_progress", { request: "old", includeName: true }]],
+    [begin, open, poll, poll],
+    [begin, open, cancel, cancel],
+    [begin, open, cancel, poll],
+  ]) {
+    const { control, invoke, core } = replacement();
+    for (const call of calls.slice(0, -1)) invoke(...call);
+    await assert.rejects(
+      invoke(...calls.at(-1)),
+      /Unexpected replacement command/,
+    );
+    assert.throws(() => control.pending("open_log"), /Unexpected/);
+    assert.throws(() => control.reply("open_log", null), /Unexpected/);
+    assert.equal(control.restore(), false);
+    assert.equal(core.invoke, assert.fail);
+  }
+});
+
+test("replacement progress must retain the previous byte, exact counters and safely labeled name", () => {
+  const name =
+    "文件名含方向控制符 · 备份[U+202E]" + "a".repeat(160) + "[U+2069].log";
+  const view = {
+    retained: true,
+    visible: true,
+    focused: true,
+    disabled: false,
+    phase: "新文件 · 正在扫描日志",
+    percent: 99.9,
+    label:
+      "已扫描 18,446,744,073,709,551,614 / 18,446,744,073,709,551,615 字节99.9%",
+    name,
+    title: name,
+    error: "取消失败，可重试。测试命令失败。",
+  };
+  const verify = (change) =>
+    verifyProgress(
+      { ...view, ...change },
+      "正在扫描日志",
+      "18446744073709551614",
+      true,
+    );
+  verify({});
+  for (const change of [
+    { retained: false },
+    { visible: false },
+    { focused: false },
+    { disabled: true },
+    { phase: "正在扫描日志" },
+    { label: view.label.replace("614", "615") },
+    { percent: 100 },
+    { name: "old.log", title: "old.log" },
+    { title: "备份\u202e.log" },
+    { error: undefined },
+  ])
+    assert.throws(() => verify(change), { code: "ERR_ASSERTION" });
+});
+
+test("a held cancellation retry must reach the old button without activating it", () => {
+  const events = [
+    ["keydown", "origin", "Enter", false],
+    ["click", "origin", "", false],
+    ["keydown", "destination", "Enter", true],
+    ["keyup", "destination", "Enter", false],
+  ];
+  const state = { retained: true, restored: true, events };
+  verifyRestored(state);
+  for (const change of [
+    { retained: false },
+    { restored: false },
+    { events: events.filter((_, i) => i !== 2) },
+    { events: events.toSpliced(2, 1, ["keydown", "destination", "untrusted"]) },
+    { events: events.toSpliced(3, 0, ["click", "destination", "", false]) },
+  ])
+    assert.throws(() => verifyRestored({ ...state, ...change }), {
+      code: "ERR_ASSERTION",
+    });
 });

@@ -1,0 +1,322 @@
+const assert = require("node:assert/strict");
+
+// Injected into the isolated WebView after the real fixture is open.
+function controlReplacement(win) {
+  const host = win.__TAURI__;
+  const core = host.core;
+  const original = core.invoke;
+  const commands = ["begin_open", "open_log", "open_progress", "cancel_open"];
+  const waiting = new Map();
+  let request, failure;
+  let started = false;
+  let stopping = false;
+  let expectName = true;
+
+  function invalid(command) {
+    // The app deliberately catches sampling errors. Keep the first failure
+    // observable to the driver even if the app continues.
+    failure ??= new Error("Unexpected replacement command: " + command);
+    return Promise.reject(failure);
+  }
+
+  function invoke(...args) {
+    const [command, input] = args;
+    if (!commands.includes(command)) return original.apply(core, args);
+    if (command === "begin_open") {
+      if (request || typeof input?.request !== "string" || !input.request)
+        return invalid(command);
+      request = input.request;
+      return Promise.resolve();
+    }
+    if (!request || input?.request !== request || waiting.has(command))
+      return invalid(command);
+    if (command === "open_log") {
+      if (started) return invalid(command);
+      started = true;
+    } else if (!waiting.has("open_log") || stopping) {
+      return invalid(command);
+    } else if (command === "open_progress") {
+      if (input.includeName !== expectName) return invalid(command);
+    } else {
+      stopping = true;
+    }
+    return new Promise((resolve, reject) => {
+      waiting.set(command, { resolve, reject, includeName: input.includeName });
+    });
+  }
+
+  let undo;
+  if (Reflect.set(core, "invoke", invoke))
+    undo = () => Reflect.set(core, "invoke", original);
+  else if (Reflect.set(host, "core", { ...core, invoke }))
+    undo = () => Reflect.set(host, "core", core);
+  else if (
+    Reflect.set(win, "__TAURI__", { ...host, core: { ...core, invoke } })
+  )
+    undo = () => Reflect.set(win, "__TAURI__", host);
+  else throw new Error("Cannot control replacement commands");
+  if (win.__TAURI__.core.invoke !== invoke) {
+    undo();
+    throw new Error("Replacement bridge was not installed");
+  }
+
+  return {
+    pending(command) {
+      if (failure) throw failure;
+      return waiting.has(command);
+    },
+    reply(command, value, includeName) {
+      if (failure) throw failure;
+      const call = waiting.get(command);
+      if (!call) throw new Error("No pending " + command);
+      if (command === "open_progress") {
+        if (includeName !== call.includeName)
+          throw new Error("Unexpected includeName");
+        if (value?.name && !stopping) expectName = false;
+      }
+      waiting.delete(command);
+      if (command === "cancel_open" && value === false) {
+        stopping = false;
+        call.reject({ kind: "retryable", message: "测试命令失败。" });
+      } else call.resolve(value);
+      // A poll may already have started before the retry was pressed.
+      if (command === "open_log" && waiting.has("open_progress")) {
+        waiting.get("open_progress").resolve(null);
+        waiting.delete("open_progress");
+      }
+      return true;
+    },
+    restore() {
+      return undo() && win.__TAURI__.core.invoke === original && !failure;
+    },
+  };
+}
+
+// This probe runs only in the isolated WebView2 document after a real open.
+function watchReplacement(control, record) {
+  const $ = (selector) => document.querySelector(selector);
+  const origin = $(".reader-title button");
+  const marker = $(".source-text [data-byte-target]");
+  const source = $(".source-text");
+  const pattern = $(".pattern[aria-pressed=true]");
+  const cancel = () => $(".open-progress button");
+  const visible = (el) => {
+    if (!el) return false;
+    const { left, top, width, height } = el.getBoundingClientRect();
+    return (
+      width > 0 &&
+      height > 0 &&
+      top >= 0 &&
+      left >= 0 &&
+      left + width <= innerWidth &&
+      top + height <= innerHeight &&
+      el.contains(document.elementFromPoint(left + width / 2, top + height / 2))
+    );
+  };
+  const events = [];
+  const keys = ["keydown", "click", "keyup"];
+  const capture = (event) => record(events, cancel(), origin, event);
+  origin.focus();
+  if (document.activeElement !== origin || !marker || !pattern)
+    throw Error("Missing retained evidence");
+  const bridge = control(window);
+  window.replacement = {
+    ...bridge,
+    reveal: () => marker.scrollIntoView({ block: "center", inline: "nearest" }),
+    watch() {
+      for (const key of keys) document.addEventListener(key, capture, true);
+    },
+    released: () => events.some(([type]) => type === "keyup"),
+    state() {
+      const name = $(".pending-name");
+      const phase = $(".scan-label strong");
+      const label = $(".scan-label > span");
+      const meter = $(".open-progress progress");
+      const alert = $(".banner.error");
+      const button = cancel();
+      const retained =
+        $(".file-heading h1")?.textContent === "rc-desktop.log" &&
+        $(".pattern[aria-pressed=true]") === pattern &&
+        $(".source-text") === source &&
+        $(".source-text [data-byte-target]") === marker;
+      return {
+        retained,
+        visible:
+          [phase, button, name, label, meter, marker, alert]
+            .filter(Boolean)
+            .every(visible) &&
+          document.documentElement.scrollWidth <= innerWidth,
+        name: name?.textContent,
+        title: name?.title,
+        phase: phase?.textContent,
+        label: label?.textContent,
+        percent: meter?.value,
+        disabled: button?.disabled,
+        focused: document.activeElement === button,
+        error: alert?.textContent,
+        // The outer scroll offset can compensate for the cancellation alert.
+        // Measure what the investigator sees and the reader's own scroll.
+        position: [
+          source.scrollLeft,
+          source.scrollTop,
+          marker.getBoundingClientRect().left,
+          marker.getBoundingClientRect().top,
+        ],
+        restored:
+          document.activeElement === origin &&
+          visible(origin) &&
+          !$(
+            ".replacement-progress, .open-progress, .pending-name, .banner.error",
+          ),
+        events,
+      };
+    },
+    finish() {
+      for (const key of keys) document.removeEventListener(key, capture, true);
+      delete window.replacement;
+      return bridge.restore();
+    },
+  };
+  return true;
+}
+
+const longPart = "a".repeat(160);
+const pendingName = "备份\u202e" + longPart + "\u2069.log";
+const safeName =
+  "文件名含方向控制符 · 备份[U+202E]" + longPart + "[U+2069].log";
+const total = "18446744073709551615";
+const nearEnd = "18446744073709551614";
+const scan = "正在扫描日志";
+const stopping = "正在取消，等待分析停止…";
+
+function verifyProgress(state, phase, scanned, failed = false) {
+  assert(state.retained, "previous evidence replaced");
+  assert(state.visible, "progress or retained byte not visible");
+  assert.equal(state.phase, "新文件 · " + phase);
+  assert.equal(state.disabled, phase === stopping);
+  if (!state.disabled) assert(state.focused, "Cancel focus");
+  assert.equal(
+    state.error,
+    failed ? "取消失败，可重试。测试命令失败。" : undefined,
+  );
+  assert.equal(state.name, scanned ? safeName : undefined);
+  assert.equal(state.title, state.name);
+  const format = (n) => BigInt(n).toLocaleString("zh-CN");
+  const percent = scanned === total ? 100 : scanned === nearEnd ? 99.9 : 0;
+  assert.equal(state.percent, scanned ? percent : undefined);
+  assert.equal(
+    state.label,
+    scanned
+      ? `已扫描 ${format(scanned)} / ${format(total)} 字节${percent.toFixed(1)}%`
+      : undefined,
+  );
+}
+
+function verifyRestored(state) {
+  assert(state.retained && state.restored, "return to previous reader");
+  assert.deepEqual(
+    state.events,
+    [
+      ["keydown", "origin", "Enter", false],
+      ["click", "origin", "", false],
+      ["keydown", "destination", "Enter", true],
+      ["keyup", "destination", "Enter", false],
+    ],
+    "one retry without activating the restored button",
+  );
+}
+
+async function exerciseReplacement(
+  { send, wait, evaluate, pressEnter, checks },
+  record,
+) {
+  const state = () => evaluate("replacement.state()");
+  const pending = (cmd) => wait(cmd, `replacement.pending('${cmd}')`);
+  async function reply(command, value, includeName = false) {
+    await pending(command);
+    const args = JSON.stringify([command, value, includeName]);
+    assert(await evaluate(`replacement.reply(...${args})`));
+  }
+  let position;
+  async function check(step, phase, scanned, failed) {
+    const view = await state();
+    verifyProgress(view, phase, scanned, failed);
+    position ??= view.position;
+    assert.deepEqual(view.position, position, "byte moved during replacement");
+    checks.push({ name: step, scanned, percent: view.percent });
+  }
+  const key = (data) => send("Input.dispatchKeyEvent", data);
+  const open = {
+    key: "o",
+    code: "KeyO",
+    windowsVirtualKeyCode: 79,
+    modifiers: 2,
+  };
+  const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 };
+  const down = { ...enter, type: "keyDown", text: "\r" };
+  let restored;
+  assert(
+    await evaluate(`(${watchReplacement})(${controlReplacement}, ${record})`),
+  );
+  try {
+    key({ ...open, type: "rawKeyDown" });
+    key({ ...open, type: "keyUp" });
+    await pending("open_log");
+    await wait("replacement focus", "replacement.state().focused");
+    await evaluate("replacement.reveal()");
+    await check("prepare replacement", "正在准备打开日志…");
+
+    await reply(
+      "open_progress",
+      { scanned: "1", total, name: pendingName },
+      true,
+    );
+    await wait("first sample", "replacement.state().percent === 0");
+    await check("named replacement", scan, "1");
+    await reply("open_progress", { scanned: nearEnd, total });
+    await wait("counters only", "replacement.state().percent === 99.9");
+    await check("retain replacement name", scan, nearEnd);
+
+    await pending("open_progress");
+    pressEnter();
+    await pending("cancel_open");
+    await wait("stopping", "replacement.state().disabled");
+    await reply("open_progress", { scanned: total, total });
+    await check("ignore late progress", stopping, nearEnd);
+    await reply("cancel_open", false);
+    await wait(
+      "cancel failure",
+      "replacement.state().error && replacement.state().focused",
+    );
+    await check("retry available", scan, nearEnd, true);
+    await reply("open_progress", { scanned: total, total });
+    await wait("finalizing", "replacement.state().percent === 100");
+    await check("finalizing replacement", "正在整理分析结果…", total, true);
+
+    await evaluate("replacement.watch()");
+    key(down);
+    try {
+      await reply("cancel_open", true);
+      await wait("retry pending", "replacement.state().disabled");
+      await check("wait for cancelled worker", stopping, total);
+      await reply("open_log", null);
+      await wait("reader focus", "replacement.state().restored");
+      key({ ...down, autoRepeat: true });
+    } finally {
+      key({ ...enter, type: "keyUp" });
+    }
+    await wait("release after retry", "replacement.released()");
+    verifyRestored(await state());
+    checks.push({ name: "held retry to restored reader" });
+  } finally {
+    restored = await evaluate("replacement.finish()");
+  }
+  assert(restored, "original bridge and valid command sequence");
+}
+
+module.exports = {
+  controlReplacement,
+  exerciseReplacement,
+  verifyProgress,
+  verifyRestored,
+};

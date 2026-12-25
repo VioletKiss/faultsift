@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { until } = require("../v0.1.0/run_desktop.cjs");
+const { exerciseReplacement } = require("./replacement.cjs");
 
 const pageSize = 8192;
 const primary = "java.lang.IllegalStateException";
@@ -844,6 +845,12 @@ async function verifyNavigation({ socket, evaluate }, pick, checks, lock) {
   await wait("missing minute entry", `${field}.value === '1970-01-01 00:04'`);
   await heldRead("held missing minute", false);
   await check("marker after missing minute", "17", retained);
+
+  await exerciseReplacement(
+    { send, wait, evaluate, pressEnter, checks },
+    recordInput,
+  );
+  await check("marker after cancelled replacement", "17", retained);
 }
 
 module.exports = {
