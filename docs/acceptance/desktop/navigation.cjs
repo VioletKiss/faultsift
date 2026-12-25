@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { until } = require("../v0.1.0/run_desktop.cjs");
 const { exerciseReplacement } = require("./replacement.cjs");
 const { exerciseReaderReturn, exerciseSelection } = require("./selection.cjs");
+const { exerciseReaderKeys } = require("./reader.cjs");
 const { exercisePatterns } = require("./patterns.cjs");
 
 const pageSize = 8192;
@@ -816,15 +817,28 @@ async function verifyNavigation(
   await enter(".source-nav button", "回到样本");
   await check("sample start", "17", { control: "回到样本", disabled: true });
 
-  const readerTrip = (name, address, position) =>
-    exerciseReaderReturn(
+  const readerKeys = (mode, address) =>
+    exerciseReaderKeys(
+      { evaluate, wait, send, pressEnter, check },
+      recordInput,
+      mode,
+      address,
+    );
+  const readerTrip = async (name, address, position) => {
+    await exerciseReaderReturn(
       { evaluate, wait, send, check },
       recordInput,
       name,
       address,
       position,
     );
+    if (name === "repeated") {
+      await readerKeys("range", address);
+      await position(address);
+    }
+  };
   await readerTrip("sample start");
+  await readerKeys("text");
   async function selectText(name, page) {
     await exerciseSelection(
       { evaluate, wait, send, enter, check, checkAddress, readerTrip },
@@ -836,6 +850,10 @@ async function verifyNavigation(
   }
   await selectText("annotations", 0);
   await selectText("repeated", 0);
+  await locate("marked sample start", prelude.length, 0);
+  await readerKeys("first");
+  await enter(".source-toolbar button", "十六进制");
+  await check("sample start text", "17");
 
   await enter(".segmented button", "末个样本");
   await check("last sample", "17", { last: true });

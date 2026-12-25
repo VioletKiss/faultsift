@@ -6,6 +6,7 @@ const path = require("node:path");
 const { probePort, connect } = require("../v0.1.0/run_desktop.cjs");
 const { runIsolated } = require("./run_navigation.cjs");
 const { patternFixture, verifyRows, verifyPage } = require("./patterns.cjs");
+const { verifyReaderKey } = require("./reader.cjs");
 const {
   selectionCase,
   verifyPosition,
@@ -592,6 +593,132 @@ test("reader return needs trusted keys, visible destinations and the original sc
       assert.throws(
         () => verifyReader({ ...state, [field]: false }, toRow, true),
         { code: "ERR_ASSERTION" },
+      );
+  }
+});
+
+test("reader skip requires two genuine Tab transfers and Enter on the intended button", () => {
+  const tab = [
+    ["keydown", "origin", "Tab", false],
+    ["keyup", "destination", "Tab", false],
+  ];
+  const read = [
+    ["keydown", "origin", "Enter", false],
+    ["click", "origin", "", false],
+    ["keyup", "destination", "Enter", false],
+  ];
+  for (const step of ["back", "skip", "read"]) {
+    const events = step === "read" ? read : tab;
+    const state = {
+      events,
+      plain: true,
+      focused: true,
+      visible: true,
+      retained: true,
+      initial: 300,
+      top: 300,
+      marked: true,
+      disabled: "false",
+      hint: null,
+    };
+    verifyReaderKey(state, "range", step);
+    for (const change of [
+      { events: events.slice(1) },
+      { events: [...events].reverse() },
+      { events: [["keydown", "origin", "untrusted"], ...events.slice(1)] },
+      {
+        events: [["keydown", "origin", events[0][2], true], ...events.slice(1)],
+      },
+      { events: [...events, ["click", "destination", "", false]] },
+      {
+        events: [
+          ...events.slice(0, -1),
+          ["keyup", "origin", events[0][2], false],
+        ],
+      },
+      { plain: false },
+      { focused: false },
+      { visible: false },
+      { retained: false },
+      { initial: 0, top: 0 },
+      { top: 299 },
+      { marked: false },
+    ])
+      assert.throws(() =>
+        verifyReaderKey({ ...state, ...change }, "range", step),
+      );
+  }
+});
+
+test("End must reach the first page bottom and enable local return without a stale boundary", () => {
+  const state = {
+    events: [
+      ["keydown", "origin", "End", false],
+      ["keyup", "origin", "End", false],
+    ],
+    plain: true,
+    focused: true,
+    visible: true,
+    retained: true,
+    initial: 0,
+    top: 3600,
+    scrolled: true,
+    atEnd: true,
+    marked: false,
+    disabled: "false",
+    hint: null,
+  };
+  verifyReaderKey(state, "text", "end");
+  for (const change of [
+    { scrolled: false },
+    { atEnd: false },
+    { top: 0 },
+    { initial: 3600 },
+    { marked: true },
+    { disabled: "true" },
+    { hint: "已在样本开头" },
+  ])
+    assert.throws(() =>
+      verifyReaderKey({ ...state, ...change }, "text", "end"),
+    );
+});
+
+test("local return must activate once, clear the marker and stay focused at the start", () => {
+  const events = [
+    ["keydown", "origin", "Enter", false],
+    ["click", "origin", "", false],
+    ["keyup", "origin", "Enter", false],
+  ];
+  const state = {
+    events,
+    plain: true,
+    focused: true,
+    visible: true,
+    retained: true,
+    initial: 0,
+    top: 0,
+    cleared: true,
+    marked: false,
+    disabled: "true",
+    hint: "已在样本开头",
+  };
+  for (const mode of ["text", "first"]) {
+    verifyReaderKey(state, mode, "home");
+    for (const change of [
+      { events: [events[0], events[2]] },
+      { events: [events[0], events[1], events[1], events[2]] },
+      { events: [events[0], ["click", "origin", "untrusted"], events[2]] },
+      { visible: false },
+      { focused: false },
+      { retained: false },
+      { top: 1 },
+      { cleared: false },
+      { marked: true },
+      { disabled: "false" },
+      { hint: null },
+    ])
+      assert.throws(() =>
+        verifyReaderKey({ ...state, ...change }, mode, "home"),
       );
   }
 });
