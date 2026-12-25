@@ -490,6 +490,25 @@ function UntimedDetails({ doc }: { doc: Summary }) {
     </details>
   );
 }
+const timelinePageSize = 16;
+
+function timelineMaximum(doc: Summary, rows: Bucket[], pageOnly: boolean) {
+  let max = 0n;
+  if (!pageOnly) {
+    for (const peak of [doc.warnPeak, doc.errorPeak, doc.patternPeak]) {
+      const count = BigInt(peak?.count ?? "0");
+      if (count > max) max = count;
+    }
+  }
+  for (const row of rows) {
+    for (const value of [row.warn, row.error, row.patterns]) {
+      const count = BigInt(value);
+      if (count > max) max = count;
+    }
+  }
+  return max;
+}
+
 function TimelinePanel({
   doc,
   invalidate,
@@ -510,6 +529,7 @@ function TimelinePanel({
   select: (b: number | null, page?: number) => void;
 }) {
   const { page, bucket: selected } = position;
+  const [pageScale, setPageScale] = useState(false);
   const res = useRead(
     useCallback(
       () => call("timeline_page", { id: doc.id, page }),
@@ -554,17 +574,12 @@ function TimelinePanel({
       </button>
     );
   };
-  const max = Math.max(
-    1,
-    ...(data?.rows ?? []).flatMap((b) => [
-      Number(b.warn),
-      Number(b.error),
-      Number(b.patterns),
-    ]),
-  );
+  const max = timelineMaximum(doc, data?.rows ?? [], pageScale);
   const signal = (b: Bucket, k: "warn" | "error" | "patterns") => (
     <span className={"metric " + k}>
-      <i style={{ width: `${(100 * Number(b[k])) / max}%` }} />
+      <i
+        style={{ width: `${max ? 100 * (Number(b[k]) / Number(max)) : 0}%` }}
+      />
       {number(b[k])}
     </span>
   );
@@ -637,6 +652,24 @@ function TimelinePanel({
         )}
       {data ? (
         <>
+          {data.total > timelinePageSize && (
+            <div className="timeline-scale">
+              <span aria-live="polite" aria-atomic="true">
+                {pageScale ? "当前页" : "全文件"} · 满格{" "}
+                {max.toLocaleString("zh-CN")} 次
+              </span>
+              <label title="仅按当前页的最大次数绘制三列柱条，不改变全文件峰值">
+                <input
+                  type="checkbox"
+                  checked={pageScale}
+                  onChange={(event) =>
+                    setPageScale(event.currentTarget.checked)
+                  }
+                />
+                按本页缩放
+              </label>
+            </div>
+          )}
           <div className="bucket-grid column-labels">
             <span>时间桶</span>
             <span>WARN</span>
@@ -687,7 +720,7 @@ function TimelinePanel({
           <Pager
             key={selected ?? "all"}
             label="时间线"
-            size={16}
+            size={timelinePageSize}
             page={page}
             total={data.total}
             turn={turn}

@@ -3395,6 +3395,7 @@ describe("desktop investigation", () => {
     render(<App />);
     openFile();
     await screen.findByText("没有带有效时间的 WARN、ERROR 或故障模式事件。");
+    expect(screen.queryByLabelText("按本页缩放")).toBeNull();
     await screen.findByText("此范围没有符合条件的模式。");
     expect(screen.queryByRole("toolbar")).toBeNull();
     expect(screen.queryByText(untimedLabel)).toBeNull();
@@ -3572,6 +3573,131 @@ describe("desktop investigation", () => {
     ).toEqual([0]);
   });
 
+  it("compares equal counts on sparse pages and zooms without changing the selected evidence", async () => {
+    const rows = Array.from({ length: 16 }, (_, i) => ({
+      start: i * 60,
+      warn: "3",
+      error: "0",
+      patterns: "3",
+      groups: 1,
+    }));
+    const peak = { start: 86400, page: 1, count: "12" };
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log")
+        return {
+          ...doc,
+          warnPeak: { start: 0, page: 0, count: "3" },
+          errorPeak: { ...peak, count: "3" },
+          patternPeak: peak,
+          missing: "100",
+          missingSeries: { ...zeroSeries, warn: "100" },
+        };
+      if (cmd === "timeline_page")
+        return {
+          total: 17,
+          rows:
+            args.page === 0
+              ? rows
+              : [
+                  {
+                    start: peak.start,
+                    warn: "0",
+                    error: "3",
+                    patterns: "12",
+                    groups: 1,
+                  },
+                ],
+        };
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "pattern_neighbors") return neighbors;
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page") return evidence;
+    });
+    const widths = (row: HTMLElement) =>
+      Array.from(
+        row.querySelectorAll<HTMLElement>(".metric i"),
+        (bar) => bar.style.width,
+      );
+    render(<App />);
+    openFile();
+    const scale = await screen.findByRole("checkbox", { name: "按本页缩放" });
+    expect(scale).not.toBeChecked();
+    expect(screen.getByText("全文件 · 满格 12 次")).toBeVisible();
+    const row = screen.getByRole("button", { name: /00:15，WARN/ });
+    expect(widths(row)).toEqual(["25%", "0%", "25%"]);
+    fireEvent.click(row);
+    const pattern = await screen.findByRole("button", {
+      name: /orders.Service/,
+    });
+    fireEvent.click(pattern);
+    const source = await screen.findByLabelText("日志原文");
+    const list = screen.getByRole("toolbar", { name: "时间线分钟" });
+    list.scrollTop = 100;
+    const reads = invoke.mock.calls.length;
+    scale.focus();
+    fireEvent.click(scale);
+    expect(scale).toHaveFocus();
+    expect(screen.getByText("当前页 · 满格 3 次")).toBeVisible();
+    expect(widths(row)).toEqual(["100%", "0%", "100%"]);
+    expect(list.scrollTop).toBe(100);
+    expect(row).toHaveAttribute("aria-pressed", "true");
+    expect(pattern).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    expect(invoke).toHaveBeenCalledTimes(reads);
+    fireEvent.click(
+      screen.getByRole("button", { name: /定位 模式次数峰值，12 次/ }),
+    );
+    const destination = await screen.findByRole("button", {
+      name: /01-02 00:00，WARN/,
+      pressed: true,
+    });
+    expect(screen.getByText("当前页 · 满格 12 次")).toBeVisible();
+    const toggle = screen.getByRole("checkbox", { name: "按本页缩放" });
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
+    expect(screen.getByText("全文件 · 满格 12 次")).toBeVisible();
+    expect(widths(destination)).toEqual(["0%", "25%", "100%"]);
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === "timeline_page")
+        .map(([, args]) => args.page),
+    ).toEqual([0, 1]);
+  });
+
+  it("keeps exact adjacent maxima above the safe integer limit and resets the scale on replacement", async () => {
+    let opens = 0;
+    const count = "9007199254740992";
+    bridge((cmd) => {
+      if (cmd === "open_log")
+        return {
+          ...doc,
+          id: String(++opens),
+          name: `log-${opens}`,
+          errorPeak: { start: 60, page: 0, count },
+          warnPeak: { start: 3600, page: 1, count: "9007199254740993" },
+        };
+      if (cmd === "timeline_page")
+        return {
+          total: 17,
+          rows: [
+            { start: 60, warn: "0", error: count, patterns: "0", groups: 0 },
+          ],
+        };
+      if (cmd === "pattern_page") return patterns;
+    });
+    render(<App />);
+    openFile();
+    const label = "全文件 · 满格 9,007,199,254,740,993 次";
+    await screen.findByText(label);
+    fireEvent.click(screen.getByLabelText("按本页缩放"));
+    expect(
+      screen.getByText("当前页 · 满格 9,007,199,254,740,992 次"),
+    ).toBeVisible();
+    openFile();
+    expect(await screen.findByText(label)).toBeVisible();
+    expect(screen.getByLabelText("按本页缩放")).not.toBeChecked();
+  });
+
   it("distinguishes matching events from distinct groups without requesting pattern previews per minute", async () => {
     const rows = [
       { start: -60, warn: "1", error: "0", patterns: "0", groups: 0 },
@@ -3598,6 +3724,7 @@ describe("desktop investigation", () => {
       "匹配故障模式的事件次数，可与 WARN 和 ERROR 重叠",
     );
     expect(screen.getByText("模式种数")).toBeVisible();
+    expect(screen.queryByLabelText("按本页缩放")).toBeNull();
     expect(
       screen.getByRole("button", {
         name: "1969-12-31 23:59，WARN 1 次，ERROR 0 次，模式匹配 0 次，共 0 种",
@@ -4371,6 +4498,7 @@ describe("desktop investigation", () => {
     });
     render(<App />);
     openFile();
+    fireEvent.click(await screen.findByLabelText("按本页缩放"));
     fireEvent.click(
       await screen.findByRole("button", { name: "时间线下一页" }),
     );
@@ -4378,6 +4506,7 @@ describe("desktop investigation", () => {
       "未能与桌面应用通信",
     );
     expect(screen.queryByText(/private/)).toBeNull();
+    expect(screen.queryByLabelText("按本页缩放")).toBeNull();
     const retry = () => screen.getByRole("button", { name: "重试读取时间线" });
     expect(retry()).toHaveFocus();
     expectFreshEnter(retry());
@@ -4393,6 +4522,7 @@ describe("desktop investigation", () => {
     fireEvent.click(retry());
     expect(await screen.findByText("17–17 / 17")).toBeVisible();
     expect(screen.getByText("17–17 / 17")).toHaveFocus();
+    expect(screen.getByLabelText("按本页缩放")).toBeChecked();
     expect(reads).toBe(3);
     expect(
       invoke.mock.calls.filter(([cmd]) => cmd === "pattern_page"),

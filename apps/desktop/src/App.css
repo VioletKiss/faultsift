@@ -518,10 +518,33 @@ html:has(.patterns) {
 .neighbors button:last-child {
   align-self: center;
 }
+.timeline-scale {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 5px 12px;
+  font-size: 0.84rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.timeline-scale label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding-block: 4px;
+  cursor: pointer;
+  color: #174587;
+}
+.timeline-scale input {
+  margin: 0;
+  accent-color: var(--accent);
+}
 .bucket-grid {
   grid-template-columns:
-    minmax(84px, 1.9fr) repeat(2, minmax(36px, 0.7fr))
-    repeat(2, minmax(46px, 0.85fr));
+    minmax(84px, 1.9fr) repeat(3, minmax(44px, 0.8fr))
+    minmax(46px, 0.85fr);
   gap: 5px;
 }
 .bucket-grid.column-labels {
