@@ -1220,12 +1220,10 @@ function PatternPanel({
     </section>
   );
 }
-function bytesText(bytes: number[], hex: boolean) {
-  return hex
-    ? bytes.map((b) => b.toString(16).padStart(2, "0")).join(" ")
-    : new TextDecoder("utf-8", { ignoreBOM: true }).decode(
-        Uint8Array.from(bytes),
-      );
+function bytesText(bytes: number[]) {
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+    Uint8Array.from(bytes),
+  );
 }
 function revealTextByte(
   source: HTMLPreElement,
@@ -1234,7 +1232,7 @@ function revealTextByte(
 ) {
   // The prefix ends with the target scalar or a replacement for an incomplete
   // sequence at that same position. DOM Range offsets count UTF-16 units.
-  const prefix = bytesText(bytes.slice(0, index + 1), false);
+  const prefix = bytesText(bytes.slice(0, index + 1));
   const last = prefix.charCodeAt(prefix.length - 1);
   let offset = prefix.length - (last >= 0xdc00 && last <= 0xdfff ? 2 : 1);
   const nodes = document.createTreeWalker(source, NodeFilter.SHOW_TEXT);
@@ -1265,12 +1263,14 @@ function pageSlice(
   data: Evidence,
   start: number,
   end: number,
-  hex: boolean,
+  hexPage: string | null,
   target: number | null,
 ) {
-  const text = bytesText(data.bytes.slice(start, end), hex);
+  if (end <= start) return "";
   // Splitting a malformed sequence in text mode could change how it decodes.
-  if (!hex) return text;
+  if (hexPage === null) return bytesText(data.bytes.slice(start, end));
+  // Two digits per byte and just the spaces inside this slice.
+  const text = hexPage.slice(start * 3, end * 3 - 1);
   const markers = [data.invalidUtf8, target]
     .filter(
       (index): index is number =>
@@ -1301,13 +1301,17 @@ function pageSlice(
     </Fragment>
   );
 }
-function selectionContent(data: Evidence, hex: boolean, target: number | null) {
+function selectionContent(
+  data: Evidence,
+  hexPage: string | null,
+  target: number | null,
+) {
   const parts: ReactNode[] = [];
   let cursor = data.selectedStart;
   function append(end: number, kind?: ClassKind | HeaderField) {
     if (end <= cursor) return;
-    if (hex && cursor > data.selectedStart) parts.push(" ");
-    const text = pageSlice(data, cursor, end, hex, target);
+    if (hexPage !== null && cursor > data.selectedStart) parts.push(" ");
+    const text = pageSlice(data, cursor, end, hexPage, target);
     parts.push(
       kind ? (
         <span
@@ -1382,6 +1386,12 @@ function Original({
   locateSelection: () => boolean;
 }) {
   const { bytes, selectedStart: a, selectedEnd: b } = data;
+  // Moving a marker changes the spans, not the immutable page bytes.
+  const hexPage = useMemo(
+    () =>
+      hex ? bytes.map((b) => b.toString(16).padStart(2, "0")).join(" ") : null,
+    [bytes, hex],
+  );
   return (
     <pre
       ref={source}
@@ -1421,11 +1431,11 @@ function Original({
         else located.next?.();
       }}
     >
-      {pageSlice(data, 0, a, hex, target)}
+      {pageSlice(data, 0, a, hexPage, target)}
       {hex && a > 0 && a < bytes.length ? " " : ""}
-      <mark>{selectionContent(data, hex, target)}</mark>
+      <mark>{selectionContent(data, hexPage, target)}</mark>
       {hex && b > a && b < bytes.length ? " " : ""}
-      {pageSlice(data, b, bytes.length, hex, target)}
+      {pageSlice(data, b, bytes.length, hexPage, target)}
     </pre>
   );
 }
@@ -1745,10 +1755,9 @@ function NoticeSteps({
     if (!direction) return "";
     // Only decode at a Rust-verified control start. All such scalars use
     // two or three bytes, regardless of malformed bytes on either side.
-    const scalar = bytesText(
-      data.bytes.slice(index, index + 3),
-      false,
-    ).codePointAt(0)!;
+    const scalar = bytesText(data.bytes.slice(index, index + 3)).codePointAt(
+      0,
+    )!;
     return " · " + unicodeLabel(scalar);
   }
   function step(label: string, index?: number) {

@@ -2722,6 +2722,92 @@ describe("desktop investigation", () => {
     }
   });
 
+  it("steps over a maximal hex page without revisiting unrelated raw bytes", async () => {
+    const raw = [65, 255, ...Array(8192).fill(66), 10];
+    const seen = new Set<number>();
+    const bytes = new Proxy(raw, {
+      get(array, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) seen.add(Number(key));
+        return Reflect.get(array, key, receiver);
+      },
+    });
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      bytes,
+      sampleEnd: "8195",
+      selectedEnd: raw.length,
+      invalidUtf8: 1,
+      messageSpan: { start: 1, end: 3 },
+    }));
+    const before = invoke.mock.calls.length;
+    const source = screen.getByLabelText("日志原文");
+    const original = "A�" + "B".repeat(8192) + "\n";
+    const hex = "41 ff " + "42 ".repeat(8192) + "0a";
+    expect(source.textContent).toBe(original);
+    seen.clear();
+    locateByte("1");
+    expect(seen.size).toBe(raw.length);
+    expect(source.textContent).toBe(hex);
+    expect(
+      source.querySelector(
+        "[data-message] [data-invalid-byte][data-byte-target]",
+      ),
+    ).toHaveTextContent("ff");
+    seen.clear();
+    fireEvent.keyDown(source, { key: "ArrowRight" });
+    expect(source.querySelector("[data-message]")?.textContent).toBe("ff 42");
+    expect(source.querySelector("[data-byte-target]")).toHaveTextContent("42");
+    fireEvent.keyDown(source, { key: "ArrowLeft" });
+    locateByte("0");
+    expect(source.querySelector("[data-byte-target]")).toHaveTextContent("41");
+    locateByte("8194");
+    expect(source.querySelector("[data-byte-target]")).toHaveTextContent("0a");
+    expect(source.querySelector("mark")?.textContent).toBe(hex);
+    expect(source.textContent).toBe(hex);
+    // Only the current bytes, their UTF-8 boundaries and the first
+    // invalid marker can need raw values during these moves.
+    expect([...seen].filter((i) => i > 2 && i < 8194)).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+    expect(source.textContent).toBe(original);
+    expect(invoke).toHaveBeenCalledTimes(before);
+  });
+
+  it("formats the same offsets from a replacement session using only its own bytes", async () => {
+    let id = 0;
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return { ...doc, id: String(++id) };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page")
+        return {
+          ...evidence,
+          bytes: args.id === "1" ? [0, 1, 10] : [65, 66, 10],
+          sampleEnd: "3",
+          selectedEnd: 3,
+        };
+    });
+    render(<App />);
+    for (const expected of ["00 01 0a", "41 42 0a"]) {
+      const previous = screen.queryByLabelText("日志原文");
+      openFile();
+      if (previous)
+        await waitFor(() => expect(previous).not.toBeInTheDocument());
+      fireEvent.click(
+        await screen.findByRole("button", { name: /orders.Service/ }),
+      );
+      const pane = await screen.findByLabelText("日志原文");
+      locateByte("1");
+      expect(pane.textContent).toBe(expected);
+      expect(pane.querySelector("[data-byte-target]")?.textContent).toBe(
+        expected.slice(3, 5),
+      );
+    }
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
+    ).toHaveLength(2);
+  });
+
   it("steps from the confirmed byte without reading, interfering with selection or following drafts", async () => {
     const invoke = await openScopedSample(() => ({
       ...evidence,
