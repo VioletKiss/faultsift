@@ -161,23 +161,90 @@ function PageJump({
     </>
   );
 }
+function usePageTurn(
+  heading: RefObject<HTMLHeadingElement | null>,
+  page: number,
+  bucket: number | null,
+  result: { data?: unknown; error?: DesktopFailure; retry: () => void },
+) {
+  const previous = useRef<HTMLButtonElement>(null);
+  const next = useRef<HTMLButtonElement>(null);
+  const range = useRef<HTMLSpanElement>(null);
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const pending = useRef<(TimelinePosition & { direction: -1 | 1 }) | null>(
+    null,
+  );
+  const { data, error } = result;
+  useLayoutEffect(() => {
+    const target = pending.current;
+    if (!target) return;
+    const current = target.page === page && target.bucket === bucket;
+    if (current && !data && !error) return;
+    const panel = heading.current?.closest("section");
+    if (panel) panel.style.minHeight = "";
+    if (!current) {
+      pending.current = null;
+      return;
+    }
+    const focused = document.activeElement === heading.current;
+    if (error?.kind === "retryable") {
+      if (focused) focusAndReveal(retryButton.current);
+      return;
+    }
+    pending.current = null;
+    if (!data || !focused) return;
+    const button = target.direction === 1 ? next.current : previous.current;
+    // Holding Enter at the edge must not turn the page in reverse.
+    focusAndReveal(button?.disabled ? range.current : button);
+  }, [heading, page, bucket, data, error]);
+  return {
+    previous,
+    next,
+    range,
+    retryButton,
+    start(direction: -1 | 1, destinationBucket: number | null) {
+      // Avoid pushing the next panel off screen when the rows return.
+      const panel = heading.current?.closest("section");
+      if (panel)
+        panel.style.minHeight = panel.getBoundingClientRect().height + "px";
+      pending.current = {
+        page: page + direction,
+        bucket: destinationBucket,
+        direction,
+      };
+      heading.current?.focus({ preventScroll: true });
+    },
+    retry() {
+      if (pending.current) heading.current?.focus({ preventScroll: true });
+      result.retry();
+    },
+  };
+}
 function Pager({
   page,
   total,
   size,
   change,
   label,
+  turn,
+  destinationBucket,
 }: {
   page: number;
   total: number;
   size: number;
   change: (n: number) => void;
   label: string;
+  turn: ReturnType<typeof usePageTurn>;
+  destinationBucket: number | null;
 }) {
   const pages = Math.ceil(total / size);
+  function step(direction: -1 | 1) {
+    turn.start(direction, destinationBucket);
+    change(page + direction);
+  }
   return (
     <nav className="pager" aria-label={label + "分页"}>
-      <span>
+      <span ref={turn.range} tabIndex={-1}>
         {total === 0
           ? "0"
           : `${page * size + 1}–${Math.min(total, (page + 1) * size)}`}{" "}
@@ -187,16 +254,18 @@ function Pager({
         <PageJump page={page} pages={pages} label={label} change={change} />
       )}
       <button
+        ref={turn.previous}
         aria-label={label + "上一页"}
         disabled={page === 0}
-        onClick={() => change(page - 1)}
+        onClick={() => step(-1)}
       >
         ‹
       </button>
       <button
+        ref={turn.next}
         aria-label={label + "下一页"}
         disabled={(page + 1) * size >= total}
-        onClick={() => change(page + 1)}
+        onClick={() => step(1)}
       >
         ›
       </button>
@@ -377,6 +446,7 @@ function TimelinePanel({
     invalidate,
   );
   const data = res.data;
+  const turn = usePageTurn(heading, page, selected, res);
   const selectedRow = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     revealRow(selectedRow.current);
@@ -525,11 +595,18 @@ function TimelinePanel({
             size={16}
             page={page}
             total={data.total}
+            turn={turn}
+            destinationBucket={null}
             change={(p) => select(null, p)}
           />
         </>
       ) : (
-        <LoadState label="时间线" error={res.error} retry={res.retry} />
+        <LoadState
+          label="时间线"
+          error={res.error}
+          retry={turn.retry}
+          retryButton={turn.retryButton}
+        />
       )}
       <footer>
         缺失时间 {number(doc.missing)} <span>·</span> 无效时间{" "}
@@ -629,6 +706,7 @@ function PatternPanel({
     invalidate,
   );
   const data = res.data;
+  const turn = usePageTurn(heading, page, bucket, res);
   const frequent = data?.mostFrequent;
   const pending = useRef<{
     position: TimelinePosition;
@@ -757,6 +835,8 @@ function PatternPanel({
             size={20}
             total={data.total}
             page={page}
+            turn={turn}
+            destinationBucket={bucket}
             change={(p) => {
               setPage(p);
               choose(null);
@@ -778,10 +858,11 @@ function PatternPanel({
         <LoadState
           label="故障模式"
           error={res.error}
+          retryButton={turn.retryButton}
           retry={() => {
             if (pending.current)
               heading.current?.focus({ preventScroll: true });
-            res.retry();
+            turn.retry();
           }}
         />
       )}

@@ -2283,6 +2283,99 @@ describe("desktop investigation", () => {
     ).toEqual([0, 6249]);
   });
 
+  it.each([
+    ["时间线", "事件时间线", "timeline_page", 16],
+    ["模式", "故障模式", "pattern_page", 20],
+  ] as const)(
+    "keeps %s paging in the same direction and stops at both edges",
+    async (label, heading, command, size) => {
+      const total = size * 2 + 1;
+      const invoke = bridge((cmd) => {
+        if (cmd === "open_log") return doc;
+        if (cmd === "timeline_page") return { ...timeline, total };
+        if (cmd === "pattern_page") return { ...patterns, total };
+      });
+      render(<App />);
+      openFile();
+      const turn = async (direction: string, page: number, edge: boolean) => {
+        const arrow = () =>
+          screen.getByRole("button", { name: label + direction });
+        arrow().focus();
+        fireEvent.click(arrow());
+        expect(screen.getByRole("heading", { name: heading })).toHaveFocus();
+        const range = await screen.findByText(
+          `${page * size + 1}–${Math.min((page + 1) * size, total)} / ${total}`,
+        );
+        if (edge) {
+          expect(range).toHaveFocus();
+          expect(range.tabIndex).toBe(-1);
+          expect(arrow()).toBeDisabled();
+          fireEvent.click(arrow());
+        } else {
+          expect(arrow()).toHaveFocus();
+        }
+      };
+      await screen.findByRole("button", { name: label + "下一页" });
+      await turn("下一页", 1, false);
+      await turn("下一页", 2, true);
+      await turn("上一页", 1, false);
+      await turn("上一页", 0, true);
+      expect(
+        invoke.mock.calls
+          .filter(([cmd]) => cmd === command)
+          .map(([, args]) => args.page),
+      ).toEqual([0, 1, 2, 1, 0]);
+    },
+  );
+
+  it.each(["success", "failure", "scope"])(
+    "leaves a newer focus alone during a delayed pattern turn (%s)",
+    async (outcome) => {
+      const pending = deferred<void>();
+      const invoke = bridge(async (cmd, args) => {
+        if (cmd === "open_log") return doc;
+        if (cmd === "timeline_page") return timeline;
+        if (cmd === "pattern_page") {
+          if (args.page === 1) {
+            await pending.promise;
+            if (outcome !== "success") throw temporary;
+          }
+          return { ...patterns, total: 41 };
+        }
+      });
+      render(<App />);
+      openFile();
+      const next = await screen.findByRole("button", { name: "模式下一页" });
+      const panel = next.closest("section")!;
+      vi.spyOn(panel, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 0, 600, 372),
+      );
+      next.focus();
+      fireEvent.click(next);
+      expect(panel.style.minHeight).toBe("372px");
+      expect(screen.getByRole("heading", { name: "故障模式" })).toHaveFocus();
+      const minute = screen.getByRole("button", { name: /1970-01-01/ });
+      minute.focus();
+      if (outcome === "scope") fireEvent.click(minute);
+      await act(async () => pending.resolve());
+      expect(panel.style.minHeight).toBe("");
+      expect(minute).toHaveFocus();
+      if (outcome === "failure") {
+        expect(
+          screen.getByRole("button", { name: "重试读取故障模式" }),
+        ).toBeEnabled();
+      } else {
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.getByLabelText("模式页码")).toHaveValue(
+          outcome === "scope" ? "1" : "2",
+        );
+      }
+      expect(
+        invoke.mock.calls.filter(([cmd]) => cmd === "pattern_page"),
+      ).toHaveLength(outcome === "scope" ? 3 : 2);
+    },
+  );
+
   it("keeps the global pattern page when browsing unfiltered timeline pages", async () => {
     const invoke = bridge((cmd) => {
       if (cmd === "open_log") return { ...doc, groups: 21 };
@@ -3440,13 +3533,17 @@ describe("desktop investigation", () => {
     );
     expect(screen.queryByText(/private/)).toBeNull();
     const retry = () => screen.getByRole("button", { name: "重试读取时间线" });
+    expect(retry()).toHaveFocus();
     expect(reads).toBe(1);
     fireEvent.click(retry());
+    expect(screen.getByRole("heading", { name: "事件时间线" })).toHaveFocus();
     expect(await screen.findByRole("alert")).toHaveTextContent(
       temporary.message,
     );
+    expect(retry()).toHaveFocus();
     fireEvent.click(retry());
     expect(await screen.findByText("17–17 / 17")).toBeVisible();
+    expect(screen.getByText("17–17 / 17")).toHaveFocus();
     expect(reads).toBe(3);
     expect(
       invoke.mock.calls.filter(([cmd]) => cmd === "pattern_page"),
