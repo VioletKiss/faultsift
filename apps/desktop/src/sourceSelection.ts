@@ -2,6 +2,32 @@ import type { Evidence } from "./api";
 
 export type SourceRange = { start: string; end: string };
 
+function invalidStart(data: Evidence, index: number) {
+  return (
+    index === data.invalidUtf8 ||
+    ((data.invalidUtf8Starts?.[index >>> 5] ?? 0) & (1 << (index & 31))) !== 0
+  );
+}
+
+export function byteUnit(data: Evidence, index: number) {
+  const { bytes } = data;
+  if (bytes[index] < 0x80) return;
+  // Stray continuation bytes start their own invalid chunks. Stop at
+  // those boundaries even next to a valid scalar or another stray byte.
+  const continues = (i: number) =>
+    (bytes[i] & 0xc0) === 0x80 && !invalidStart(data, i);
+  let start = index;
+  while (start > 0 && index - start < 3 && continues(start)) start--;
+  let end = index + 1;
+  while (end < bytes.length && end - start < 4 && continues(end)) end++;
+  const codePoint = invalidStart(data, start)
+    ? null
+    : new TextDecoder("utf-8", { ignoreBOM: true })
+        .decode(Uint8Array.from(bytes.slice(start, end)))
+        .codePointAt(0)!;
+  return { codePoint, position: index - start + 1, length: end - start };
+}
+
 export function selectedSourceRange(
   source: HTMLPreElement,
   data: Evidence,
@@ -22,14 +48,12 @@ export function selectedSourceRange(
   const to = from + length;
   // Each invalid chunk renders as one replacement, even if its first byte
   // looks like a continuation or the lead of a supplementary character.
-  const { bytes, invalidUtf8, invalidUtf8Starts } = data;
+  const { bytes } = data;
   let units = 0;
   let start = -1;
   let end = bytes.length;
   for (let i = 0; i < bytes.length; i++) {
-    const invalid =
-      i === invalidUtf8 ||
-      ((invalidUtf8Starts?.[i >>> 5] ?? 0) & (1 << (i & 31))) !== 0;
+    const invalid = invalidStart(data, i);
     if (!invalid && (bytes[i] & 0xc0) === 0x80) continue;
     // Stop at the next character start, after any continuation bytes.
     // Either half of a surrogate pair includes the entire scalar.

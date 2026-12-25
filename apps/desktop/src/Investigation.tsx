@@ -32,7 +32,11 @@ import { ResultRows } from "./ResultRows";
 import { preventRepeatedEnter, useNavigationInput } from "./useNavigationInput";
 import { stamp } from "./minute";
 import { directionParts, filenameWarning, unicodeLabel } from "./direction";
-import { selectedSourceRange, type SourceRange } from "./sourceSelection";
+import {
+  byteUnit,
+  selectedSourceRange,
+  type SourceRange,
+} from "./sourceSelection";
 
 type Invalidate = (failure: DesktopFailure) => void;
 type Locate = (minute: ActivityMinute) => void;
@@ -1551,7 +1555,28 @@ function revealSource(
   if (focus) {
     source.focus({ preventScroll: true });
     source.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    if (target === "byte") revealByteStatus(source);
   }
+}
+function revealByteStatus(source: HTMLPreElement) {
+  // Wrapped controls and notices can push the readout above the window.
+  // Leave room for the sticky replacement banner and the marker outline.
+  const status = source.parentElement?.querySelector(
+    '.byte-jump [role="status"]',
+  );
+  if (!status) return;
+  const top =
+    Number.parseFloat(
+      getComputedStyle(document.documentElement).scrollPaddingTop,
+    ) || 0;
+  const clipped = Math.ceil(top - status.getBoundingClientRect().top);
+  if (clipped <= 0) return;
+  const marker = source.querySelector("[data-byte-target]");
+  if (
+    marker &&
+    marker.getBoundingClientRect().bottom + clipped + 4 <= window.innerHeight
+  )
+    window.scrollBy(0, -clipped);
 }
 function SampleMinute({
   target,
@@ -1919,6 +1944,7 @@ function SourcePanel({
           address,
           range: marker?.range,
           value: data.bytes[targetByte],
+          unit: byteUnit(data, targetByte),
           selected:
             targetByte >= data.selectedStart && targetByte < data.selectedEnd,
           previous: adjacentByte(-1n),

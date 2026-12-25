@@ -1,5 +1,6 @@
 import { useCallback, useId, useState } from "react";
-import type { SourceRange } from "./sourceSelection";
+import { unicodeLabel } from "./direction";
+import type { byteUnit, SourceRange } from "./sourceSelection";
 import { useNavigationInput } from "./useNavigationInput";
 
 const special: Partial<Record<number, string>> = {
@@ -34,6 +35,7 @@ export type ByteTarget = {
   address: string;
   range?: SourceRange;
   value: number;
+  unit: ReturnType<typeof byteUnit>;
   selected: boolean;
   previous?: () => void;
   next?: () => void;
@@ -53,6 +55,7 @@ export function ByteJump({
   locate: (offset: string) => void;
 }) {
   const address = target?.address;
+  const unit = target?.unit;
   const range = target?.range;
   const last = range && String(BigInt(range.end) - 1n);
   const [draft, setDraft] = useState(address ?? "");
@@ -167,6 +170,14 @@ export function ByteJump({
             字节 {target.address} · {target.selected ? "样本内" : "样本外"}
           </span>{" "}
           <ByteValue value={target.value} />
+          {unit && (
+            <span className="byte-unit">
+              {unit.codePoint === null
+                ? "无效 UTF-8"
+                : unicodeLabel(unit.codePoint)}{" "}
+              · 第 {unit.position}/{unit.length} 字节
+            </span>
+          )}
           {range && (
             <span className="selection-range">
               原文选区 [{range.start}, {range.end}) ·{" "}

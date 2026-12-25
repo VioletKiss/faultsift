@@ -2226,6 +2226,99 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(calls);
   });
 
+  it("distinguishes identical high bytes inside scalars and damaged chunks without interpreting raw controls", async () => {
+    const bytes = [
+      ...new TextEncoder().encode("\ufeff界"),
+      0x95,
+      0x95,
+      ...new TextEncoder().encode("\u061c🌐"),
+      0xf0,
+      0x95,
+    ];
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      bytes,
+      sampleEnd: "14",
+      selectedEnd: 14,
+      invalidUtf8: 6,
+      invalidUtf8Starts: [0x40c0],
+      directionControl: { index: 8, codePoint: 0x061c },
+    }));
+    const before = invoke.mock.calls.length;
+    const pane = screen.getByLabelText("日志原文");
+    const notice = screen.getByLabelText("原文编码提示");
+    for (const [index, label] of [
+      [0, "U+FEFF · 第 1/3 字节"],
+      [4, "U+754C · 第 2/3 字节"],
+      [6, "无效 UTF-8 · 第 1/1 字节"],
+      [7, "无效 UTF-8 · 第 1/1 字节"],
+      [9, "U+061C · 第 2/2 字节"],
+      [10, "U+1F310 · 第 1/4 字节"],
+      [13, "U+1F310 · 第 4/4 字节"],
+      [15, "无效 UTF-8 · 第 2/2 字节"],
+    ] as const) {
+      locateByte(String(index));
+      const status = within(byteField().closest("form")!).getByRole("status");
+      expect(status).toHaveTextContent(label);
+      expect(status.textContent).not.toMatch(/[\ufeff界🌐]|\p{Bidi_Control}/u);
+      expect(pane).toHaveFocus();
+      expect(pane.querySelector("[data-byte-target]")).toHaveTextContent(
+        bytes[index].toString(16),
+      );
+      expect(notice).toHaveTextContent("本段首处无效 UTF-8 · 字节 6 · 样本内");
+      expect(notice).toHaveTextContent("0x95 · 十进制 149 · 非 ASCII 字节");
+      expect(notice).toHaveTextContent("本段共 3 处");
+    }
+    fireEvent.change(byteField(), { target: { value: "0" } });
+    expect(screen.getByText("无效 UTF-8 · 第 2/2 字节")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+    expect(screen.queryByText("无效 UTF-8 · 第 2/2 字节")).toBeNull();
+    expect(pane.textContent).toBe("\ufeff界��\u061c🌐�");
+    expect(invoke).toHaveBeenCalledTimes(before);
+  });
+
+  it("reveals the clipped byte status below a sticky banner only when the marker still fits", async () => {
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      bytes: [0xc2, 0x95],
+      sampleEnd: "2",
+      selectedEnd: 2,
+    }));
+    const before = invoke.mock.calls.length;
+    locateByte("1");
+    const pane = screen.getByLabelText("日志原文");
+    const status = within(byteField().closest("form")!).getByRole("status");
+    const marker = pane.querySelector("[data-byte-target]")!;
+    const root = document.documentElement;
+    const scroll = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+    const box = vi.spyOn(status, "getBoundingClientRect");
+    const byte = vi.spyOn(marker, "getBoundingClientRect");
+    const padding = root.style.scrollPaddingTop;
+    try {
+      root.style.scrollPaddingTop = "80px";
+      box.mockReturnValue(new DOMRect(0, 15, 460, 35));
+      byte.mockReturnValue(new DOMRect(0, 280, 15, 15));
+      locateByte("1");
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(scroll.mock.calls[0][1]).toBeLessThanOrEqual(-65);
+      scroll.mockClear();
+      byte.mockReturnValue(new DOMRect(0, window.innerHeight - 30, 15, 15));
+      locateByte("1");
+      expect(scroll).not.toHaveBeenCalled();
+      box.mockReturnValue(new DOMRect(0, 100, 460, 35));
+      byte.mockReturnValue(new DOMRect(0, 280, 15, 15));
+      locateByte("1");
+      expect(scroll).not.toHaveBeenCalled();
+      expect(pane).toHaveFocus();
+      expect(invoke).toHaveBeenCalledTimes(before);
+    } finally {
+      root.style.scrollPaddingTop = padding;
+      box.mockRestore();
+      byte.mockRestore();
+      scroll.mockRestore();
+    }
+  });
+
   it("validates exact byte offsets and retains a local hex target across reader round trips", async () => {
     const invoke = await openScopedSample(() => evidence);
     expect(
@@ -2395,14 +2488,14 @@ describe("desktop investigation", () => {
     const before = invoke.mock.calls.length;
     const pane = screen.getByLabelText("日志原文");
     const mode = screen.getByRole("button", { name: "十六进制" });
-    for (const [index, byte, length] of [
-      [27, 27, 1],
-      [28, 28, 3],
-      [29, 31, 1],
-      [30, 32, 3],
-      [31, 35, 1],
-      [32, 36, 2],
-    ]) {
+    for (const [index, byte, length, unit] of [
+      [27, 27, 1, null],
+      [28, 28, 3, "U+FFFD"],
+      [29, 31, 1, "无效 UTF-8"],
+      [30, 32, 3, "无效 UTF-8"],
+      [31, 35, 1, null],
+      [32, 36, 2, "无效 UTF-8"],
+    ] as const) {
       const text = pane.querySelector("mark")!.firstChild!;
       fireEvent.change(byteField(), { target: { value: "0" } });
       window.getSelection()!.setBaseAndExtent(text, index, text, index + 1);
@@ -2416,6 +2509,9 @@ describe("desktop investigation", () => {
       expect(
         screen.getByText(`原文选区 [${from}, ${end}) · ${length} 字节`),
       ).toBeVisible();
+      if (unit)
+        expect(screen.getByText(`${unit} · 第 1/${length} 字节`)).toBeVisible();
+      else expect(screen.queryByText(/ · 第 \d\/\d 字节/)).toBeNull();
       if (length === 1) {
         expect(
           screen.queryByRole("button", { name: /选区[首末]字节/ }),
@@ -2423,6 +2519,9 @@ describe("desktop investigation", () => {
       } else {
         fireEvent.click(screen.getByRole("button", { name: "选区末字节" }));
         expect(byteField()).toHaveValue(String(end - 1n));
+        expect(
+          screen.getByText(`${unit} · 第 ${length}/${length} 字节`),
+        ).toBeVisible();
         expect(pane.querySelector("[data-byte-target]")?.textContent).toBe(
           bytes[byte + length - 1].toString(16),
         );
@@ -2892,11 +2991,14 @@ describe("desktop investigation", () => {
     expect(byteField()).toHaveValue(String(edge));
     const source = screen.getByLabelText("日志原文");
     expect(source.querySelector("[data-byte-target]")).toHaveTextContent("e7");
+    expect(screen.getByText("U+754C · 第 1/3 字节")).toBeVisible();
     source.focus();
     step("ArrowRight");
     expect(source.querySelector("[data-byte-target]")).toHaveTextContent("95");
+    expect(screen.getByText("U+754C · 第 2/3 字节")).toBeVisible();
     step("ArrowLeft");
     step("ArrowLeft");
+    expect(screen.queryByText(/U\+754C/)).toBeNull();
     expect(await screen.findByLabelText("文件字节偏移")).toHaveValue(
       String(edge - 1n),
     );
@@ -2906,6 +3008,7 @@ describe("desktop investigation", () => {
     await screen.findByLabelText("日志原文");
     await act(async () => late.resolve());
     expect(byteField()).toHaveValue("");
+    expect(screen.queryByText(/U\+754C/)).toBeNull();
     expect(screen.queryByRole("button", { name: "上一字节" })).toBeNull();
     expect(
       invoke.mock.calls
