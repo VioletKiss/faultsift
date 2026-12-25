@@ -1,4 +1,5 @@
 import { useCallback, useId, useState } from "react";
+import type { SourceRange } from "./sourceSelection";
 import { useNavigationInput } from "./useNavigationInput";
 
 const special: Partial<Record<number, string>> = {
@@ -31,6 +32,7 @@ export function ByteValue({ value }: { value: number }) {
 
 export type ByteTarget = {
   address: string;
+  range?: SourceRange;
   value: number;
   selected: boolean;
   previous?: () => void;
@@ -51,6 +53,8 @@ export function ByteJump({
   locate: (offset: string) => void;
 }) {
   const address = target?.address;
+  const range = target?.range;
+  const last = range && String(BigInt(range.end) - 1n);
   const [draft, setDraft] = useState(address ?? "");
   const [invalid, setInvalid] = useState(false);
   const input = useNavigationInput(
@@ -163,7 +167,21 @@ export function ByteJump({
             字节 {target.address} · {target.selected ? "样本内" : "样本外"}
           </span>{" "}
           <ByteValue value={target.value} />
+          {range && (
+            <span className="selection-range">
+              原文选区 [{range.start}, {range.end}) ·{" "}
+              {String(BigInt(range.end) - BigInt(range.start))} 字节
+            </span>
+          )}
         </span>
+      )}
+      {range && last && range.start !== last && (
+        <button
+          type="button"
+          onClick={() => locate(address === last ? range.start : last)}
+        >
+          {address === last ? "选区首字节" : "选区末字节"}
+        </button>
       )}
       {invalid && (
         <span id={errorId} role="alert">

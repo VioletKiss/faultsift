@@ -2340,15 +2340,31 @@ describe("desktop investigation", () => {
     ).toBe("f0");
     expect(pane.querySelector("[data-class]")?.textContent).toBe("41 42");
     expect(screen.getByText("字节 7 · 样本内")).toBeVisible();
+    expect(screen.getByText("原文选区 [7, 15) · 8 字节")).toBeVisible();
     fireEvent.keyDown(pane, { key: "ArrowRight" });
     expect(byteField()).toHaveValue("8");
+    fireEvent.change(byteField(), { target: { value: "100" } });
+    fireEvent.click(screen.getByRole("button", { name: "选区末字节" }));
+    expect(pane).toHaveFocus();
+    expect(byteField()).toHaveValue("14");
+    expect(
+      pane.querySelector("[data-class] [data-byte-target]")?.textContent,
+    ).toBe("42");
+    fireEvent.click(screen.getByRole("button", { name: "选区首字节" }));
+    expect(byteField()).toHaveValue("7");
+    expect(pane).toHaveFocus();
     fireEvent.click(mode);
     expect(pane.textContent).toBe("\ufeffA界🌐\r\nAB");
     expect(byteField()).toHaveValue("");
+    expect(screen.queryByText(/原文选区/)).toBeNull();
     selection.selectAllChildren(pane);
     fireEvent.click(mode);
     expect(byteField()).toHaveValue("0");
     expect(screen.getByText("字节 0 · 样本外")).toBeVisible();
+    expect(screen.getByText("原文选区 [0, 15) · 15 字节")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "选区末字节" }));
+    expect(screen.getByText("字节 14 · 样本内")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "选区首字节" }));
     fireEvent.keyDown(pane, { key: "ArrowRight" });
     expect(byteField()).toHaveValue("1");
     expect(invoke).toHaveBeenCalledTimes(before);
@@ -2379,13 +2395,13 @@ describe("desktop investigation", () => {
     const before = invoke.mock.calls.length;
     const pane = screen.getByLabelText("日志原文");
     const mode = screen.getByRole("button", { name: "十六进制" });
-    for (const [index, byte] of [
-      [27, 27],
-      [28, 28],
-      [29, 31],
-      [30, 32],
-      [31, 35],
-      [32, 36],
+    for (const [index, byte, length] of [
+      [27, 27, 1],
+      [28, 28, 3],
+      [29, 31, 1],
+      [30, 32, 3],
+      [31, 35, 1],
+      [32, 36, 2],
     ]) {
       const text = pane.querySelector("mark")!.firstChild!;
       fireEvent.change(byteField(), { target: { value: "0" } });
@@ -2395,11 +2411,75 @@ describe("desktop investigation", () => {
       expect(pane.querySelector("[data-byte-target]")?.textContent).toBe(
         bytes[byte].toString(16),
       );
+      const from = start + BigInt(byte),
+        end = from + BigInt(length);
+      expect(
+        screen.getByText(`原文选区 [${from}, ${end}) · ${length} 字节`),
+      ).toBeVisible();
+      if (length === 1) {
+        expect(
+          screen.queryByRole("button", { name: /选区[首末]字节/ }),
+        ).toBeNull();
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: "选区末字节" }));
+        expect(byteField()).toHaveValue(String(end - 1n));
+        expect(pane.querySelector("[data-byte-target]")?.textContent).toBe(
+          bytes[byte + length - 1].toString(16),
+        );
+      }
       expect(pane).toHaveFocus();
       fireEvent.click(mode);
       expect(pane.textContent).toBe("a".repeat(28) + "���A�");
     }
     expect(invoke).toHaveBeenCalledTimes(before);
+  });
+
+  it("includes an entire touched scalar and forgets the range on exit, page and sample changes", async () => {
+    const bytes = [...new TextEncoder().encode("a🌐b")];
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      bytes,
+      selectedEnd: 6,
+      sampleEnd: "6",
+    }));
+    const pane = screen.getByLabelText("日志原文");
+    const mode = () => screen.getByRole("button", { name: "十六进制" });
+    const label = "原文选区 [1, 5) · 4 字节";
+    for (const i of [1, 2]) {
+      const text = pane.querySelector("mark")!.firstChild!;
+      window.getSelection()!.setBaseAndExtent(text, i, text, i + 1);
+      fireEvent.click(mode());
+      expect(byteField()).toHaveValue("1");
+      expect(screen.getByText(label)).toBeVisible();
+      locateByte("3");
+      fireEvent.click(screen.getByRole("button", { name: "返回所选模式" }));
+      fireEvent.click(screen.getByRole("button", { name: "查看所选原文" }));
+      expect(screen.getByText(label)).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "选区末字节" }));
+      expect(byteField()).toHaveValue("4");
+      fireEvent.keyDown(pane, { key: "ArrowRight" });
+      expect(byteField()).toHaveValue("5");
+      expect(screen.queryByText(label)).toBeNull();
+      fireEvent.keyDown(pane, { key: "ArrowLeft" });
+      expect(byteField()).toHaveValue("4");
+      expect(screen.queryByText(label)).toBeNull();
+      fireEvent.click(mode());
+    }
+    for (const control of [/下一段/, /末个样本/]) {
+      window
+        .getSelection()!
+        .selectAllChildren(screen.getByLabelText("日志原文"));
+      fireEvent.click(mode());
+      expect(screen.getByText("原文选区 [0, 6) · 6 字节")).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: control }));
+      await screen.findByLabelText("日志原文");
+      locateByte("2");
+      expect(screen.queryByText(/原文选区/)).toBeNull();
+      fireEvent.click(mode());
+    }
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd.startsWith("source_")),
+    ).toHaveLength(3);
   });
 
   it("ignores empty and cross-boundary selections and retires a selection with its page", async () => {

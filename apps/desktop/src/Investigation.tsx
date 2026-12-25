@@ -32,7 +32,7 @@ import { ResultRows } from "./ResultRows";
 import { preventRepeatedEnter, useNavigationInput } from "./useNavigationInput";
 import { stamp } from "./minute";
 import { directionParts, filenameWarning, unicodeLabel } from "./direction";
-import { selectedSourceByte } from "./sourceSelection";
+import { selectedSourceRange, type SourceRange } from "./sourceSelection";
 
 type Invalidate = (failure: DesktopFailure) => void;
 type Locate = (minute: ActivityMinute) => void;
@@ -1360,7 +1360,8 @@ function SourceRanges({ data }: { data: Evidence }) {
     </div>
   );
 }
-const selectionHint = "选中原文后，点击十六进制或按 Ctrl+Enter 定位选区首字节";
+const selectionHint =
+  "选中原文后，点击十六进制或按 Ctrl+Enter 定位选区首字节并查看字节范围";
 function Original({
   data,
   hex,
@@ -1817,7 +1818,11 @@ function SourcePanel({
   const [{ request, alignEnd }, navigate] = useState<SourcePosition>({
     request: 0,
   });
-  const [address, setAddress] = useState<string | null>(null);
+  const [marker, setMarker] = useState<{
+    address: string;
+    range?: SourceRange;
+  } | null>(null);
+  const address = marker?.address ?? null;
   const [hex, setHex] = useState(false);
   const source = useRef<HTMLPreElement>(null);
   const reader = useRef<HTMLDivElement>(null);
@@ -1874,7 +1879,7 @@ function SourcePanel({
       revealSource(source.current, target, focused);
     }
   }, [data, res.error, hex, heading, address]);
-  function locateByte(offset: string) {
+  function locateByte(offset: string, range = marker?.range) {
     if (!data) return;
     if (address === offset) {
       revealSource(source.current, "byte", true);
@@ -1882,7 +1887,13 @@ function SourcePanel({
     }
     heading.current?.focus({ preventScroll: true });
     pending.current = "byte";
-    setAddress(offset);
+    if (
+      range &&
+      (BigInt(offset) < BigInt(range.start) ||
+        BigInt(offset) >= BigInt(range.end))
+    )
+      range = undefined;
+    setMarker({ address: offset, range });
     setHex(true);
     if (!containsByte(data, offset)) navigate({ request: offset });
   }
@@ -1894,18 +1905,19 @@ function SourcePanel({
   }
   function locateSelection() {
     if (hex || !data || !source.current) return false;
-    const offset = selectedSourceByte(source.current, data);
-    if (offset === null) return false;
+    const range = selectedSourceRange(source.current, data);
+    if (!range) return false;
     // A range spanning annotations can survive the mode switch and
     // suppress arrow-key steps as if the user had selected hex text.
     window.getSelection()?.removeAllRanges();
-    locateByte(offset);
+    locateByte(range.start, range);
     return true;
   }
   const located =
     data && address !== null && targetByte !== null
       ? {
           address,
+          range: marker?.range,
           value: data.bytes[targetByte],
           selected:
             targetByte >= data.selectedStart && targetByte < data.selectedEnd,
@@ -1914,7 +1926,7 @@ function SourcePanel({
         }
       : null;
   function locateInvalid() {
-    setAddress(null);
+    setMarker(null);
     if (hex) {
       revealSource(source.current, "invalid", true);
       return;
@@ -1935,7 +1947,7 @@ function SourcePanel({
       (data && typeof destination === "string"
         ? containsByte(data, destination)
         : (res.data?.page ?? request) === destination);
-    setAddress(null);
+    setMarker(null);
     if (samePage && data) {
       revealSource(source.current, target, true);
       return;
@@ -1964,7 +1976,7 @@ function SourcePanel({
           const panel = reader.current;
           if (panel)
             panel.style.minHeight = panel.getBoundingClientRect().height + "px";
-          setAddress(null);
+          setMarker(null);
           navigate(destination);
         }}
       >
@@ -1994,7 +2006,7 @@ function SourcePanel({
               disabled={s === "last" && group.global === "1"}
               onClick={() => {
                 pending.current = null;
-                setAddress(null);
+                setMarker(null);
                 setSample(s);
                 if (s !== sample || !data || page !== 0)
                   navigate({ request: 0 });
@@ -2044,7 +2056,7 @@ function SourcePanel({
                   if (locateSelection()) return;
                   if (hex && targetByte !== null)
                     textByte.current = { page: data, index: targetByte };
-                  setAddress(null);
+                  setMarker(null);
                   setHex(!hex);
                 }}
               >
