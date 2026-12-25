@@ -1093,6 +1093,11 @@ function PatternPanel({
                       value={g.message || "（空消息）"}
                     />
                   </small>
+                  {g.loggerRange?.truncated && (
+                    <small className="logger-origin">
+                      Logger 已截断 · 起始字节 {g.loggerRange.start}
+                    </small>
+                  )}
                   <ExceptionHint exception={g.exception} />
                 </span>
                 <b>
@@ -1222,7 +1227,7 @@ function pageSlice(
 function selectionContent(data: Evidence, hex: boolean, target: number | null) {
   const parts: ReactNode[] = [];
   let cursor = data.selectedStart;
-  function append(end: number, kind?: ClassKind | "message") {
+  function append(end: number, kind?: ClassKind | HeaderField) {
     if (end <= cursor) return;
     if (hex && cursor > data.selectedStart) parts.push(" ");
     const text = pageSlice(data, cursor, end, hex, target);
@@ -1230,7 +1235,8 @@ function selectionContent(data: Evidence, hex: boolean, target: number | null) {
       kind ? (
         <span
           key={kind}
-          data-class={kind === "message" ? undefined : kind}
+          data-class={kind === "primary" || kind === "cause" ? kind : undefined}
+          data-logger={kind === "logger" ? "" : undefined}
           data-message={kind === "message" ? "" : undefined}
         >
           {text}
@@ -1243,6 +1249,10 @@ function selectionContent(data: Evidence, hex: boolean, target: number | null) {
   }
   // The adapter supplies ordered, disjoint byte ranges clipped to this
   // selection. Decode each portion only after slicing on byte boundaries.
+  if (data.loggerSpan) {
+    append(data.loggerSpan.start);
+    append(data.loggerSpan.end, "logger");
+  }
   if (data.messageSpan) {
     append(data.messageSpan.start);
     append(data.messageSpan.end, "message");
@@ -1419,10 +1429,11 @@ function Activity({
     </aside>
   );
 }
-type MessageEdge = "messageStart" | "messageEnd";
+type HeaderField = "logger" | "message";
+type HeaderEdge = `${HeaderField}${"Start" | "End"}`;
 type SourceTarget =
   | ClassKind
-  | MessageEdge
+  | HeaderEdge
   | "tail"
   | "segment"
   | "invalid"
@@ -1444,6 +1455,8 @@ function revealSource(
       tail: "mark",
       invalid: "[data-invalid-byte]",
       byte: "[data-byte-target]",
+      loggerStart: "mark [data-logger]",
+      loggerEnd: "mark [data-logger]",
       messageStart: "mark [data-message]",
       messageEnd: "mark [data-message]",
       primary: 'mark [data-class="primary"]',
@@ -1454,7 +1467,7 @@ function revealSource(
     const token = mark.getBoundingClientRect();
     const viewport = source.getBoundingClientRect();
     source.scrollTop +=
-      target === "tail" || target === "messageEnd"
+      target === "tail" || target === "messageEnd" || target === "loggerEnd"
         ? token.bottom - viewport.bottom + 8
         : token.top - viewport.top - 32;
   }
@@ -1504,38 +1517,47 @@ function SampleMinute({
     </div>
   );
 }
-function MessageDetail({
+function HeaderDetail({
+  field,
   group,
   jump,
 }: {
+  field: HeaderField;
   group: Group;
-  jump: (target: MessageEdge, offset: string) => void;
+  jump: (target: HeaderEdge, offset: string) => void;
 }) {
-  const range = group.messageRange;
+  const logger = field === "logger";
+  const range = logger ? group.loggerRange : group.messageRange;
+  if (logger && !range) return null;
+  const label = logger ? "首个样本 Logger" : "首个样本消息";
+  const locate = logger ? "定位首个样本 Logger " : "定位首个样本消息";
+  const action = logger ? "Logger " : "消息";
   return (
-    <div className="message-detail" role="group" aria-label="首个样本消息">
+    <div className={`${field}-detail`} role="group" aria-label={label}>
       {range ? (
         <>
-          <strong>首个样本 · 消息预览</strong>
+          <strong>首个样本 · {logger ? "Logger" : "消息预览"}</strong>
           <span>
             字节 [{range.start}, {range.end})
           </span>
-          {range.truncated && <span>预览已截断</span>}
+          {range.truncated && (
+            <span>{logger ? "Logger 预览已截断" : "预览已截断"}</span>
+          )}
           <button
-            aria-label="定位首个样本消息开头"
-            onClick={() => jump("messageStart", range.start)}
+            aria-label={`${locate}开头`}
+            onClick={() => jump(`${field}Start`, range.start)}
           >
-            消息开头
+            {action}开头
           </button>
           <button
-            aria-label="定位首个样本消息末尾"
+            aria-label={`${locate}末尾`}
             onClick={() =>
-              jump("messageEnd", (BigInt(range.end) - 1n).toString())
+              jump(`${field}End`, (BigInt(range.end) - 1n).toString())
             }
           >
-            消息末尾
+            {action}末尾
           </button>
-          <DirectionText field="detail" value={group.message} />
+          {!logger && <DirectionText field="detail" value={group.message} />}
         </>
       ) : (
         <span>首个样本 · 空消息</span>
@@ -1813,10 +1835,10 @@ function SourcePanel({
     setHex(true);
   }
   function jump(
-    target: ClassKind | MessageEdge | "tail" | "segment",
+    target: ClassKind | HeaderEdge | "tail" | "segment",
     destination: number | string,
   ) {
-    // Only the first sample owns the representative's message and class ranges.
+    // Only the first sample owns the representative's header and class ranges.
     const nextSample =
       target === "tail" || target === "segment" ? sample : "first";
     const samePage =
@@ -1894,7 +1916,8 @@ function SourcePanel({
           ))}
         </div>
       </header>
-      <MessageDetail group={group} jump={jump} />
+      <HeaderDetail field="logger" group={group} jump={jump} />
+      <HeaderDetail field="message" group={group} jump={jump} />
       <ExceptionDetail exception={group.exception} jump={jump} />
       <Activity
         doc={doc}

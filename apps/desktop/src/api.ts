@@ -71,11 +71,13 @@ export type Bucket = SeriesCounts & {
 };
 export type ExceptionClass = { name: string; page: number };
 export type ClassKind = "primary" | "cause";
+type PreviewRange = { start: string; end: string; truncated: boolean };
 export type Group = {
   index: number;
   logger: string;
+  loggerRange: PreviewRange | null;
   message: string;
-  messageRange: { start: string; end: string; truncated: boolean } | null;
+  messageRange: PreviewRange | null;
   exception: {
     primary: ExceptionClass | null;
     cause: ExceptionClass | null;
@@ -118,6 +120,7 @@ export type Evidence = {
   sampleEndPage: number;
   sampleMinute: ActivityMinute | null;
   sampleTime: string | null;
+  loggerSpan: { start: number; end: number } | null;
   messageSpan: { start: number; end: number } | null;
   classSpans: { kind: ClassKind; start: number; end: number }[];
   firstLine: string;

@@ -737,6 +737,12 @@ html:has(.patterns) {
 .pattern b small {
   display: inline;
 }
+.pattern .logger-origin {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  color: #405b7c;
+}
 .pattern .exception-hint {
   color: #74422c;
   font: 0.8rem var(--mono);
@@ -756,6 +762,7 @@ html:has(.patterns) {
   margin-inline: 2px;
   box-shadow: inset 0 0 0 1px #c88b39;
 }
+.logger-detail,
 .message-detail,
 .exception-detail {
   display: flex;
@@ -770,6 +777,7 @@ html:has(.patterns) {
 .exception-detail strong {
   color: #8a430c;
 }
+.logger-detail button,
 .message-detail button,
 .exception-detail button {
   max-width: 100%;
@@ -782,6 +790,7 @@ html:has(.patterns) {
   color: #542f22;
   font-family: var(--mono);
 }
+.logger-detail strong,
 .message-detail strong {
   color: #20324a;
 }
@@ -1129,6 +1138,10 @@ html:has(.patterns) {
 .source-text mark {
   background: #294561;
   color: #fff;
+}
+.source-text [data-logger] {
+  background: #41477f;
+  color: #f4f4ff;
 }
 .source-text [data-message] {
   background: #185453;

@@ -1279,6 +1279,97 @@ fn class_links_use_first_sample_pages_and_clip_spans_to_adjusted_byte_boundaries
 }
 
 #[test]
+fn logger_ranges_distinguish_shared_previews_and_follow_the_global_first_event() {
+    let prefix = "a".repeat(95);
+    let first = format!("{prefix}界A");
+    let second = format!("{prefix}界B");
+    let literal = format!("{}…", "a".repeat(93));
+    let line = |minute, logger: &str| {
+        format!("1970-01-01 00:{minute:02}:00,000 [main] ERROR {logger} - failed\r\n")
+    };
+    let log = line(0, &first) + &line(0, &second) + &line(0, &literal) + &line(1, &first);
+    let f = Fixture::new(log.as_bytes());
+    let d = Document::open(&f.0, Profile::Logback, &OpenJob::default()).unwrap();
+    let page = tauri::ipc::InvokeError::from(d.groups(None, 0).unwrap()).0;
+    assert_eq!(page["total"], 3);
+    let rows = &page["rows"];
+    for (index, logger) in [&first, &second, &literal].into_iter().enumerate() {
+        let start = log.find(logger).unwrap();
+        let range = &rows[index]["loggerRange"];
+        assert_eq!(range["start"], start.to_string());
+        assert_eq!(range["end"], (start + logger.len()).to_string());
+        assert_eq!(range["truncated"], index != 2);
+    }
+    assert_eq!(rows[0]["logger"], format!("{prefix}…"));
+    assert_eq!(rows[1]["logger"], rows[0]["logger"]);
+    assert_eq!(rows[2]["logger"], literal);
+    let scoped = tauri::ipc::InvokeError::from(d.groups(Some(60), 0).unwrap()).0;
+    let row = &scoped["rows"][0];
+    assert_eq!(row["count"], "1");
+    assert_eq!(row["global"], "2");
+    assert_eq!(row["loggerRange"], rows[0]["loggerRange"]);
+    let last = tauri::ipc::InvokeError::from(d.evidence(0, Sample::Last, 0).unwrap()).0;
+    assert!(last.get("loggerSpan").unwrap().is_null());
+}
+
+#[test]
+fn logger_span_clips_to_utf8_aligned_pages_without_losing_byte_coordinates() {
+    let mut file = b"preamble\n".to_vec();
+    let anchor = file.len();
+    let header = format!("1970-01-01 00:00:00.000 [{}] ERROR ", "t".repeat(8192));
+    file.extend_from_slice(header.as_bytes());
+    let start = file.len();
+    let split = anchor + 2 * 8192 - 1;
+    file.resize(split, b'x');
+    file.extend_from_slice("界\u{202e}".as_bytes());
+    file.push(0xff);
+    let end = file.len();
+    file.extend_from_slice(b" - failed\n");
+    file.resize(anchor + 3 * 8192 + 1, b'a');
+    let f = Fixture::new(&file);
+    let d = Document::open(&f.0, Profile::Log4j2, &OpenJob::default()).unwrap();
+    let page = tauri::ipc::InvokeError::from(d.groups(None, 0).unwrap()).0;
+    let range = &page["rows"][0]["loggerRange"];
+    assert_eq!(range["start"], start.to_string());
+    assert_eq!(range["end"], end.to_string());
+    for page in [-1, 0, 3] {
+        let data = tauri::ipc::InvokeError::from(d.evidence(0, Sample::First, page).unwrap()).0;
+        assert!(data.get("loggerSpan").unwrap().is_null());
+    }
+    for (at, page, from, to) in [
+        (start, 1, start - anchor - 8192, 8191),
+        (end - 1, 2, 0, end - split),
+    ] {
+        let found = d.source_at_byte(0, Sample::First, &at.to_string()).unwrap();
+        assert_eq!(found.page, page);
+        let data = tauri::ipc::InvokeError::from(found.evidence).0;
+        assert_eq!(data["loggerSpan"]["start"], from);
+        assert_eq!(data["loggerSpan"]["end"], to);
+        if page == 2 {
+            assert_eq!(data["directionControl"]["index"], 3);
+            assert_eq!(data["invalidUtf8"], 6);
+            assert_eq!(data["messageSpan"]["start"], to + 3);
+        }
+    }
+}
+
+#[test]
+fn logger_bounds_exclude_spring_column_padding() {
+    let log = row(0, "svc", "failed");
+    let start = log.find("svc").unwrap();
+    let f = Fixture::new(log.as_bytes());
+    let d = f.document();
+    let page = tauri::ipc::InvokeError::from(d.groups(None, 0).unwrap()).0;
+    let range = &page["rows"][0]["loggerRange"];
+    assert_eq!(range["start"], start.to_string());
+    assert_eq!(range["end"], (start + 3).to_string());
+    assert_eq!(range["truncated"], false);
+    let data = tauri::ipc::InvokeError::from(d.evidence(0, Sample::First, 0).unwrap()).0;
+    assert_eq!(data["loggerSpan"]["start"], start);
+    assert_eq!(data["loggerSpan"]["end"], start + 3);
+}
+
+#[test]
 fn message_preview_distinguishes_empty_and_literal_ellipsis_at_the_limit() {
     let message = format!("{}…", "a".repeat(189));
     let log = row(0, "L", "") + row(1, "L", &message).trim_end_matches('\n');

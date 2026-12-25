@@ -42,6 +42,7 @@ const group = {
   index: 0,
   exception: null,
   logger: "orders.Service",
+  loggerRange: null,
   message: "orderId=17 failed",
   messageRange: null,
   count: "1",
@@ -80,6 +81,7 @@ const evidence = {
   sampleEndPage: 0,
   sampleMinute: null,
   sampleTime: null,
+  loggerSpan: null,
   messageSpan: null,
   classSpans: [],
   firstLine: "1",
@@ -1308,6 +1310,111 @@ describe("desktop investigation", () => {
       screen.getByRole("button", { name: "定位首个样本消息" + edge }),
     );
 
+  const jumpLogger = (edge: "开头" | "末尾") =>
+    fireEvent.click(
+      screen.getByRole("button", { name: "定位首个样本 Logger " + edge }),
+    );
+
+  it("distinguishes matching logger previews by original byte and preserves direction warnings", async () => {
+    const logger = "orders.\u202e" + "x".repeat(86) + "…";
+    const rows = [31, 431].map((start, index) => ({
+      ...group,
+      index,
+      logger,
+      loggerRange: {
+        start: String(start),
+        end: String(start + 100),
+        truncated: true,
+      },
+    }));
+    bridge((cmd) => {
+      if (cmd === "open_log") return { ...doc, groups: 2 };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return { total: 2, rows };
+    });
+    render(<App />);
+    openFile();
+    const buttons = await screen.findAllByRole("button", {
+      name: /Logger 含方向控制符.*orders\..*U\+202E/,
+    });
+    expect(buttons).toHaveLength(2);
+    for (const [index, button] of buttons.entries()) {
+      const label = "Logger 已截断 · 起始字节 " + rows[index].loggerRange.start;
+      expect(button).toHaveTextContent(label);
+      expect(button).toHaveAccessibleName(new RegExp(label));
+      expect(button.textContent).not.toContain("\u202e");
+    }
+  });
+
+  it("keeps a literal logger ellipsis, malformed bytes, selection and adjacent fields exact", async () => {
+    const logger = [
+      ...new TextEncoder().encode(group.logger),
+      0xe2,
+      0x82,
+      0xe2,
+      0x80,
+      0xa6,
+    ];
+    const bytes = [58, ...logger, 32, 45, 32, 77, 13, 10, 69, 10, 90];
+    const invoke = await openScopedSample(
+      () => ({
+        ...evidence,
+        bytes,
+        selectedEnd: 28,
+        sampleEnd: "28",
+        invalidUtf8: 15,
+        loggerSpan: { start: 1, end: 20 },
+        messageSpan: { start: 23, end: 24 },
+        classSpans: [{ kind: "primary", start: 26, end: 27 }],
+      }),
+      undefined,
+      {
+        ...group,
+        logger: group.logger + "�…",
+        loggerRange: { start: "1", end: "20", truncated: false },
+        message: "M",
+        messageRange: { start: "23", end: "24", truncated: false },
+      },
+    );
+    const before = invoke.mock.calls.length;
+    const preview = screen.getByRole("group", { name: "首个样本 Logger" });
+    expect(preview).toHaveTextContent("字节 [1, 20)");
+    expect(screen.queryByText(/已截断/)).toBeNull();
+    const source = screen.getByLabelText("日志原文");
+    jumpLogger("开头");
+    expect(source).toHaveFocus();
+    expect(source.textContent).toBe(":orders.Service�… - M\r\nE\nZ");
+    const field = () => source.querySelector("mark [data-logger]")!;
+    expect(field().textContent).toBe("orders.Service�…");
+    window
+      .getSelection()!
+      .setBaseAndExtent(
+        source.querySelector("[data-message]")!.firstChild!,
+        1,
+        field().firstChild!,
+        14,
+      );
+    fireEvent.keyDown(source, { key: "Enter", ctrlKey: true });
+    expect(byteField()).toHaveValue("15");
+    expect(field().querySelector("[data-byte-target]")).toHaveTextContent("e2");
+    expect(field().querySelector("[data-invalid-byte]")).toHaveTextContent(
+      "e2",
+    );
+    expect(source.querySelector("[data-message]")?.textContent).toBe("4d");
+    expect(source.querySelector("[data-class=primary]")?.textContent).toBe(
+      "45",
+    );
+    expect(source.textContent).toBe(
+      bytes.map((n) => n.toString(16).padStart(2, "0")).join(" "),
+    );
+    jumpLogger("末尾");
+    expect(source).toHaveFocus();
+    expect(source.querySelector("[data-byte-target]")).toBeNull();
+    expect(byteField()).toHaveValue("");
+    expect(field().textContent).toMatch(/e2 82 e2 80 a6$/);
+    expect(invoke).toHaveBeenCalledTimes(before);
+  });
+
   it.each([false, true])(
     "keeps raw logger controls out of the row name with message controls = %s",
     async (both) => {
@@ -1581,106 +1688,116 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(before);
   });
 
-  it("follows exact first-message edges from the last sample and retires superseded jumps", async () => {
-    const start = "9007199254740993",
-      end = "9007199254749186";
-    const first = {
-      ...evidence,
-      start: "9007199254740992",
-      sampleStart: "9007199254740992",
-      sampleEnd: "9007199254749188",
-      sampleEndPage: 1,
-      previous: true,
-      bytes: [58, ...Array(8191).fill(65)],
-      selectedEnd: 8192,
-      messageSpan: { start: 1, end: 8192 },
-    };
-    const tail = {
-      page: 1,
-      evidence: {
-        ...first,
-        start: "9007199254749184",
-        bytes: [66, 67, 13, 10],
-        selectedEnd: 4,
-        messageSpan: { start: 0, end: 2 },
-      },
-    };
-    const finalSample = {
-      ...evidence,
-      start: first.sampleEnd,
-      sampleStart: first.sampleEnd,
-      sampleEnd: "9007199254749189",
-      previous: true,
-    };
-    const incoming = deferred<unknown>(),
-      retired = deferred<unknown>();
-    let attempts = 0;
-    const invoke = await openScopedSample(
-      ({ sample }) => (sample === "first" ? first : finalSample),
-      ({ offset }) => {
-        if (offset === start) return retired.promise;
-        if (++attempts === 1) throw temporary;
-        return incoming.promise;
-      },
-      {
-        ...group,
-        message: "A".repeat(192) + "…",
-        messageRange: { start, end, truncated: true },
-      },
-    );
-    const last = screen.getByRole("button", { name: "末个样本" });
-    fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
-    fireEvent.click(last);
-    expect(
-      (await screen.findByLabelText("日志原文")).querySelector(
-        "[data-message]",
-      ),
-    ).toBeNull();
-    const preview = screen.getByRole("group", { name: "首个样本消息" });
-    expect(preview).toHaveTextContent("预览已截断");
-    expect(preview).toHaveTextContent(`字节 [${start}, ${end})`);
-    const before = invoke.mock.calls.length;
-    jumpMessage("末尾");
-    fireEvent.click(
-      await screen.findByRole("button", { name: "重试读取原文" }),
-    );
-    last.focus();
-    await act(async () => incoming.resolve(tail));
-    const source = await screen.findByLabelText("日志原文");
-    expect(last).toHaveFocus();
-    expect(last).toHaveAttribute("aria-pressed", "false");
-    expect(source.querySelector("mark [data-message]")?.textContent).toBe(
-      "42 43",
-    );
-    expect(source.querySelector("[data-byte-target]")).toBeNull();
-    jumpMessage("末尾");
-    expect(source).toHaveFocus();
-    const args = { id: doc.id, index: group.index, sample: "first" };
-    const request = ["source_at_byte", { ...args, offset: "9007199254749185" }];
-    expect(invoke.mock.calls.slice(before)).toEqual([request, request]);
-    fireEvent.click(screen.getByRole("button", { name: /上一段/ }));
-    await screen.findByLabelText("日志原文");
-    expect(invoke).toHaveBeenLastCalledWith("source_page", {
-      ...args,
-      page: 0,
-    });
-    fireEvent.click(last);
-    await screen.findByLabelText("日志原文");
-    jumpMessage("开头");
-    expect(invoke).toHaveBeenLastCalledWith("source_at_byte", {
-      ...args,
-      offset: start,
-    });
-    fireEvent.click(last);
-    const restored = await screen.findByLabelText("日志原文");
-    await act(async () => retired.resolve({ page: 0, evidence: first }));
-    expect(screen.getByLabelText("日志原文")).toBe(restored);
-    expect(last).toHaveAttribute("aria-pressed", "true");
-    expect(restored.querySelector("[data-message]")).toBeNull();
-    expect(
-      screen.getByRole("button", { name: /1970-01-01 00:01/, pressed: true }),
-    ).toBeVisible();
-  });
+  it.each(["message", "logger"] as const)(
+    "follows exact first-%s edges from the last sample and retires superseded jumps",
+    async (field) => {
+      const span = `${field}Span`;
+      const marker = `[data-${field}]`;
+      const logger = field === "logger";
+      const jump = logger ? jumpLogger : jumpMessage;
+      const start = "9007199254740993",
+        end = "9007199254749186";
+      const first = {
+        ...evidence,
+        start: "9007199254740992",
+        sampleStart: "9007199254740992",
+        sampleEnd: "9007199254749188",
+        sampleEndPage: 1,
+        previous: true,
+        bytes: [58, ...Array(8191).fill(65)],
+        selectedEnd: 8192,
+        [span]: { start: 1, end: 8192 },
+      };
+      const tail = {
+        page: 1,
+        evidence: {
+          ...first,
+          start: "9007199254749184",
+          bytes: [66, 67, 13, 10],
+          selectedEnd: 4,
+          [span]: { start: 0, end: 2 },
+        },
+      };
+      const finalSample = {
+        ...evidence,
+        start: first.sampleEnd,
+        sampleStart: first.sampleEnd,
+        sampleEnd: "9007199254749189",
+        previous: true,
+      };
+      const incoming = deferred<unknown>(),
+        retired = deferred<unknown>();
+      let attempts = 0;
+      const invoke = await openScopedSample(
+        ({ sample }) => (sample === "first" ? first : finalSample),
+        ({ offset }) => {
+          if (offset === start) return retired.promise;
+          if (++attempts === 1) throw temporary;
+          return incoming.promise;
+        },
+        {
+          ...group,
+          [field]: logger
+            ? group.logger + "A".repeat(82) + "…"
+            : "A".repeat(192) + "…",
+          [`${field}Range`]: { start, end, truncated: true },
+        },
+      );
+      const last = screen.getByRole("button", { name: "末个样本" });
+      fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+      fireEvent.click(last);
+      expect(
+        (await screen.findByLabelText("日志原文")).querySelector(marker),
+      ).toBeNull();
+      const preview = screen.getByRole("group", {
+        name: logger ? "首个样本 Logger" : "首个样本消息",
+      });
+      expect(preview).toHaveTextContent("预览已截断");
+      expect(preview).toHaveTextContent(`字节 [${start}, ${end})`);
+      const before = invoke.mock.calls.length;
+      jump("末尾");
+      fireEvent.click(
+        await screen.findByRole("button", { name: "重试读取原文" }),
+      );
+      last.focus();
+      await act(async () => incoming.resolve(tail));
+      const source = await screen.findByLabelText("日志原文");
+      expect(last).toHaveFocus();
+      expect(last).toHaveAttribute("aria-pressed", "false");
+      expect(source.querySelector("mark " + marker)?.textContent).toBe("42 43");
+      expect(source.querySelector("[data-byte-target]")).toBeNull();
+      jump("末尾");
+      expect(source).toHaveFocus();
+      const args = { id: doc.id, index: group.index, sample: "first" };
+      const request = [
+        "source_at_byte",
+        { ...args, offset: "9007199254749185" },
+      ];
+      expect(invoke.mock.calls.slice(before)).toEqual([request, request]);
+      fireEvent.click(screen.getByRole("button", { name: /上一段/ }));
+      await screen.findByLabelText("日志原文");
+      expect(invoke).toHaveBeenLastCalledWith("source_page", {
+        ...args,
+        page: 0,
+      });
+      fireEvent.click(last);
+      await screen.findByLabelText("日志原文");
+      jump("开头");
+      expect(invoke).toHaveBeenLastCalledWith("source_at_byte", {
+        ...args,
+        offset: start,
+      });
+      fireEvent.click(last);
+      const restored = await screen.findByLabelText("日志原文");
+      await act(async () => retired.resolve({ page: 0, evidence: first }));
+      expect(screen.getByLabelText("日志原文")).toBe(restored);
+      expect(last).toHaveAttribute("aria-pressed", "true");
+      expect(restored.querySelector(marker)).toBeNull();
+      expect(
+        screen.getByRole("button", { name: /1970-01-01 00:01/, pressed: true }),
+      ).toBeVisible();
+    },
+  );
 
   it("describes raw bytes independently of text decoding, the first invalid sequence and draft edits", async () => {
     const bytes = [

@@ -16,6 +16,7 @@ use std::{path::Path, sync::Arc};
 
 const TIME_ROWS: usize = 16;
 const GROUP_ROWS: usize = 20;
+const LOGGER_PREVIEW_BYTES: usize = 96;
 const PREVIEW_BYTES: usize = 192;
 const CHUNK: u64 = 8192;
 const WIDTH: i64 = 60;
@@ -174,17 +175,25 @@ impl From<FrequentPattern> for MostFrequent {
 pub(crate) struct Group {
     pub index: usize,
     logger: String,
+    logger_range: Option<PreviewRange>,
     pub message: String,
-    message_range: Option<MessageRange>,
+    message_range: Option<PreviewRange>,
     exception: Option<ExceptionPreview>,
     count: String,
     global: String,
 }
 #[derive(Serialize)]
-struct MessageRange {
+struct PreviewRange {
     start: String,
     end: String,
     truncated: bool,
+}
+fn preview_range(range: Option<ByteRange>, limit: usize) -> Option<PreviewRange> {
+    range.filter(|r| !r.is_empty()).map(|r| PreviewRange {
+        start: r.offset().get().to_string(),
+        end: r.end().get().to_string(),
+        truncated: r.length().get() > limit as u64,
+    })
 }
 #[derive(Serialize)]
 struct ExceptionPreview {
@@ -283,6 +292,7 @@ pub(crate) struct Evidence {
     pub sample_end: String,
     pub selected_start: usize,
     pub selected_end: usize,
+    logger_span: Option<PageSpan>,
     message_span: Option<PageSpan>,
     class_spans: Vec<ClassSpan>,
     pub sample_end_page: u64,
@@ -485,15 +495,10 @@ impl Document {
             let (status, primary, cause) = group.representative.exception_fields();
             rows.push(Group {
                 index,
-                logger: self.preview(logger, 96)?,
+                logger: self.preview(logger, LOGGER_PREVIEW_BYTES)?,
+                logger_range: preview_range(logger, LOGGER_PREVIEW_BYTES),
                 message: self.preview(message, PREVIEW_BYTES)?,
-                message_range: message
-                    .filter(|range| range.length().get() != 0)
-                    .map(|range| MessageRange {
-                        start: range.offset().get().to_string(),
-                        end: range.end().get().to_string(),
-                        truncated: range.length().get() > PREVIEW_BYTES as u64,
-                    }),
+                message_range: preview_range(message, PREVIEW_BYTES),
                 exception: match status {
                     ExceptionStatus::None => None,
                     ExceptionStatus::Recognized | ExceptionStatus::Partial => {
@@ -633,10 +638,11 @@ impl Document {
         let end = self.boundary(window.end)?;
         let selected_start = anchor.clamp(start, end);
         let selected_end = sample_end.clamp(start, end);
+        let mut logger_span = None;
         let mut message_span = None;
         let mut class_spans = Vec::new();
         if matches!(which, Sample::First) {
-            // Only the representative owns the header message and class coordinates.
+            // Only the representative owns the header field and class coordinates.
             let clip = |range: ByteRange| {
                 let from = range.offset().get().max(selected_start);
                 let to = range.end().get().min(selected_end);
@@ -645,7 +651,9 @@ impl Document {
                     end: (to - start) as usize,
                 })
             };
-            message_span = group.representative.preview_fields().1.and_then(clip);
+            let (logger, message) = group.representative.preview_fields();
+            logger_span = logger.and_then(clip);
+            message_span = message.and_then(clip);
             let (_, primary, cause) = group.representative.exception_fields();
             for (kind, range) in [(ClassKind::Primary, primary), (ClassKind::Cause, cause)] {
                 if let Some(PageSpan { start, end }) = range.and_then(clip) {
@@ -666,6 +674,7 @@ impl Document {
             sample_end: sample_end.to_string(),
             selected_start: (selected_start - start) as usize,
             selected_end: (selected_end - start) as usize,
+            logger_span,
             message_span,
             class_spans,
             sample_end_page: sample_end_page(sample.bytes.length().get()),
@@ -795,6 +804,19 @@ fn source_window(anchor: u64, page: i64, len: u64) -> Reply<std::ops::Range<u64>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logger_ranges_omit_absent_or_empty_fields_and_preserve_large_offsets() {
+        let at = ByteOffset::new((1_u64 << 53) + 1);
+        let range = |len| Some(ByteRange::new(at, ByteLength::new(len)).unwrap());
+        assert!(preview_range(None, LOGGER_PREVIEW_BYTES).is_none());
+        assert!(preview_range(range(0), LOGGER_PREVIEW_BYTES).is_none());
+        let field = preview_range(range(97), LOGGER_PREVIEW_BYTES).unwrap();
+        assert_eq!(field.start, "9007199254740993");
+        assert_eq!(field.end, "9007199254741090");
+        assert!(field.truncated);
+    }
+
     #[test]
     fn mixed_notice_bitmaps_are_disjoint_and_bounded_on_dense_pages() {
         let mut bytes = "\u{061c}".repeat(4096).into_bytes();
