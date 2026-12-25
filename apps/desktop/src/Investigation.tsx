@@ -2050,13 +2050,23 @@ export function Investigation({
 }: {
   doc: Summary;
   open: MouseEventHandler<HTMLButtonElement>;
-  title: Ref<HTMLHeadingElement>;
+  title: RefObject<HTMLHeadingElement | null>;
   busy: boolean;
   profileInfo: ReactNode;
 }) {
   // App keys this subtree by session ID. A failed replacement keeps this
   // investigation, while a successful one starts with no retired state.
   const [invalid, setInvalid] = useState<DesktopFailure | null>(null);
+  const recoveryShown = useRef(false);
+  useEffect(() => {
+    // Retiring the reader can remove its focused control. A dismissal can
+    // commit in the same render, so let App's layout effect restore focus
+    // first. Only handle the transition into recovery once per session.
+    if (!invalid || recoveryShown.current) return;
+    recoveryShown.current = true;
+    if (!busy && document.activeElement === document.body)
+      focusAndReveal(titleRef.current);
+  }, [invalid, busy, titleRef]);
   const heading = useRef<HTMLHeadingElement>(null);
   const selectedMinute = useRef<HTMLButtonElement>(null);
   const patternHeading = useRef<HTMLHeadingElement>(null);

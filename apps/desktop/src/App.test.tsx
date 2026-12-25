@@ -5542,6 +5542,8 @@ describe("desktop investigation", () => {
       });
       const card = screen.getByRole(state === "empty" ? "status" : "alert");
       expect(card).toContainElement(heading);
+      expect(heading).toHaveFocus();
+      expect(heading.tabIndex).toBe(-1);
       expect(within(card).getByText("文件名含方向控制符")).toBeVisible();
       const file = card.querySelector(".file-kicker")!;
       expect(file.textContent).not.toMatch(/\p{Bidi_Control}/u);
@@ -6027,6 +6029,111 @@ describe("desktop investigation", () => {
     expect(await screen.findByText("fresh.log")).toBeVisible();
     expect(await screen.findByText("orders.Service")).toBeVisible();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+  it.each(["reader", "toolbar", "replacement", "simultaneous dismissal"])(
+    "keeps keyboard orientation on a terminal source failure from %s",
+    async (owner) => {
+      const read = deferred<void>();
+      const invoke = await openScopedSample(({ page }) => {
+        if (page === 0) return evidence;
+        return read.promise.then(() => {
+          throw changed;
+        });
+      });
+      const next = screen.getByRole("button", { name: /下一段/ });
+      next.focus();
+      fireEvent.click(next);
+      expect(next).toHaveFocus();
+      const { results } = invoke.mock;
+      const pageRead = results[results.length - 1].value;
+      const close = screen.getByRole("button", { name: "关闭文件" });
+      const result = deferred<null>();
+      if (owner === "toolbar") close.focus();
+      const simultaneous = owner === "simultaneous dismissal";
+      if (owner === "replacement" || simultaneous) {
+        invoke
+          .mockResolvedValueOnce(undefined)
+          .mockReturnValueOnce(result.promise);
+        fireEvent.keyDown(next, { ctrlKey: true, key: "o" });
+        expect(
+          await screen.findByRole("button", { name: "取消" }),
+        ).toHaveFocus();
+      }
+      const before = invoke.mock.calls.length;
+      const refocused = vi.fn();
+      next.addEventListener("focus", refocused);
+      await act(async () => {
+        read.resolve();
+        if (simultaneous) {
+          // Settle both calls before React removes the pager. A dismissal
+          // committed earlier could legitimately focus Next again.
+          await expect(pageRead).rejects.toBe(changed);
+          expect(next).toBeInTheDocument();
+          result.resolve(null);
+        }
+      });
+      const heading = screen.getByRole("heading", {
+        name: "无法继续使用当前日志",
+      });
+      expect(next).not.toBeInTheDocument();
+      expect(refocused).not.toHaveBeenCalled();
+      expect(screen.queryByLabelText("日志原文")).toBeNull();
+      if (owner === "replacement" || simultaneous) {
+        if (!simultaneous) {
+          expect(screen.getByRole("button", { name: "取消" })).toHaveFocus();
+          await act(async () => result.resolve(null));
+        }
+        expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
+      } else {
+        expect(owner === "toolbar" ? close : heading).toHaveFocus();
+      }
+      const choose = screen.getByRole("button", { name: "重新选择文件" });
+      expect(choose).toBeEnabled();
+      expectFreshEnter(choose);
+      choose.focus();
+      fireEvent.change(screen.getByRole("combobox"), {
+        target: { value: "logback" },
+      });
+      expect(choose).toHaveFocus();
+      expect(invoke).toHaveBeenCalledTimes(before);
+    },
+  );
+  it("keeps registration and open error focus when a session expires before Cancel mounts", async () => {
+    const read = deferred<void>();
+    const invoke = await openScopedSample(({ page }) => {
+      if (!page) return evidence;
+      return read.promise.then(() => {
+        throw expired;
+      });
+    });
+    const next = screen.getByRole("button", { name: /下一段/ });
+    next.focus();
+    fireEvent.click(next);
+    const registration = deferred<void>();
+    const result = deferred<void>();
+    invoke
+      .mockReturnValueOnce(registration.promise)
+      .mockImplementationOnce(async () => {
+        await result.promise;
+        throw temporary;
+      });
+    fireEvent.keyDown(next, { ctrlKey: true, key: "o" });
+    await act(async () => read.resolve());
+    const heading = screen.getByRole("heading", { name: "文件会话已失效" });
+    expect(heading).not.toHaveFocus();
+    expect(screen.getByRole("button", { name: "重新选择文件" })).toBeDisabled();
+    await act(async () => registration.resolve());
+    expect(screen.getByRole("button", { name: "取消" })).toHaveFocus();
+    await act(async () => result.resolve());
+    const dismiss = screen.getByRole("button", { name: "关闭提示" });
+    expect(dismiss).toHaveFocus();
+    fireEvent.click(dismiss);
+    expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
+    expect(heading).toBeVisible();
+    expect(screen.getByRole("button", { name: "重新选择文件" })).toBeEnabled();
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "open_log"),
+    ).toHaveLength(2);
   });
   it("keeps a valid session when close fails and returns focus for retry", async () => {
     let closes = 0;
