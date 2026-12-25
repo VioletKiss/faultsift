@@ -128,6 +128,7 @@ pub(crate) struct Page<T> {
 #[derive(Serialize)]
 pub(crate) struct Bucket {
     start: i64,
+    previous: Option<i64>,
     warn: String,
     error: String,
     patterns: String,
@@ -376,17 +377,20 @@ impl Document {
         let range = bounds(all.len(), page, TIME_ROWS)?;
         Ok(Page {
             total: all.len(),
-            rows: all[range]
-                .iter()
-                .map(|b| Bucket {
-                    start: b.start_second,
-                    warn: b.counts.warn.to_string(),
-                    error: b.counts.error.to_string(),
-                    patterns: b.counts.pattern_events.to_string(),
-                    groups: self
-                        .timeline
-                        .pattern_buckets(b.start_second..b.start_second.saturating_add(WIDTH))
-                        .len(),
+            rows: range
+                .map(|index| {
+                    let b = &all[index];
+                    Bucket {
+                        start: b.start_second,
+                        previous: index.checked_sub(1).map(|i| all[i].start_second),
+                        warn: b.counts.warn.to_string(),
+                        error: b.counts.error.to_string(),
+                        patterns: b.counts.pattern_events.to_string(),
+                        groups: self
+                            .timeline
+                            .pattern_buckets(b.start_second..b.start_second.saturating_add(WIDTH))
+                            .len(),
+                    }
                 })
                 .collect(),
         })

@@ -203,6 +203,36 @@ fn pages_filter_exact_bucket_and_link_to_global_first_last_samples() {
 }
 
 #[test]
+fn timeline_predecessors_follow_occupied_minutes_across_pages_in_time_order() {
+    let mut log = row(50, "L", "late").repeat(2);
+    log.push_str(&row(20, "L", "started").replace("ERROR", " INFO"));
+    log.push_str(&row(30, "L", "bad time").replace("1970-01-01", "1970-02-30"));
+    for minute in (0..15).rev() {
+        log.push_str(&row(minute, "L", "failed"));
+    }
+    log.push_str(&row(58, "A", "earliest").replace("1970-01-01 00", "1969-12-31 23"));
+    let f = Fixture::new(log.as_bytes());
+    let d = f.document();
+    let page = |n| tauri::ipc::InvokeError::from(d.buckets(n).unwrap()).0;
+    let second = page(1);
+    assert_eq!(second["total"], 17);
+    assert_eq!(second["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(second["rows"][0]["start"], 50 * 60);
+    assert_eq!(second["rows"][0]["previous"], 14 * 60);
+    assert_eq!(second["rows"][0]["error"], "2");
+    let first = page(0);
+    let rows = first["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 16);
+    assert!(rows[0].get("previous").unwrap().is_null());
+    assert_eq!(rows[1]["previous"], -120);
+    for pair in rows.windows(2) {
+        assert_eq!(pair[1]["previous"], pair[0]["start"]);
+    }
+    let empty = Fixture::new(b"");
+    assert!(empty.document().buckets(0).unwrap().rows.is_empty());
+}
+
+#[test]
 fn adjacent_minutes_distinguish_pattern_occurrences_from_distinct_groups() {
     let log = [
         row(0, "A", "failed").repeat(2),

@@ -66,6 +66,7 @@ type FrequentPattern = {
 };
 export type Bucket = SeriesCounts & {
   start: number;
+  previous: number | null;
   groups: number;
 };
 export type ExceptionClass = { name: string; page: number };

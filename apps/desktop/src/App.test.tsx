@@ -3573,6 +3573,110 @@ describe("desktop investigation", () => {
     ).toEqual([0]);
   });
 
+  it.each([
+    {
+      utc: true,
+      previous: "1969-12-31 23:59",
+      current: "1970-01-02 02:02",
+      distance: "1 天 2 小时 3 分钟",
+    },
+    {
+      utc: false,
+      previous: "2024-03-10 01:59",
+      current: "2024-03-10 03:00",
+      distance: "1 小时 1 分钟",
+    },
+    {
+      utc: true,
+      previous: "1970-01-01 00:00",
+      current: "9999-12-31 23:59",
+      distance: "2,932,896 天 23 小时 59 分钟",
+    },
+  ])(
+    "shows sparse bucket spacing on the log axis at $current",
+    async ({ utc, previous, current, distance }) => {
+      const seconds = (time: string) =>
+        Date.parse(time.replace(" ", "T") + ":00Z") / 1000;
+      const start = seconds(previous);
+      const rows = [
+        { ...timeline.rows[0], start: start - 60, previous: null },
+        { ...timeline.rows[0], start, previous: start - 60 },
+        { ...timeline.rows[0], start: seconds(current), previous: start },
+      ];
+      const invoke = bridge((cmd) => {
+        if (cmd === "open_log") return { ...doc, utc };
+        if (cmd === "timeline_page") return { total: rows.length, rows };
+        if (cmd === "pattern_page") return patterns;
+      });
+      render(<App />);
+      openFile();
+      const list = await screen.findByRole("toolbar", { name: "时间线分钟" });
+      const [first, consecutive, sparse] = within(list).getAllByRole("button");
+      expect(first).not.toHaveAccessibleDescription();
+      expect(consecutive).not.toHaveAccessibleDescription();
+      expect(within(list).getAllByText(/^距上一时间桶/)).toHaveLength(1);
+      expect(
+        within(sparse).getByText("距上一时间桶 " + distance),
+      ).toBeVisible();
+      expect(sparse).toHaveAccessibleName(
+        current + "，WARN 1 次，ERROR 0 次，模式匹配 1 次，共 1 种",
+      );
+      expect(sparse).toHaveAccessibleDescription(
+        `上一时间桶 ${previous} ${utc ? "UTC" : "日志本地时间"}，起点相隔 ${distance}`,
+      );
+      fireEvent.keyDown(first, { key: "End" });
+      expect(sparse).toHaveFocus();
+      fireEvent.click(sparse);
+      await screen.findByText(current + ":00 起的一分钟");
+      expect(sparse).toHaveAttribute("aria-pressed", "true");
+      expect(
+        invoke.mock.calls.filter(([cmd]) => cmd === "timeline_page"),
+      ).toHaveLength(1);
+    },
+  );
+
+  it("drops obsolete bucket spacing during a failed jump, retry and replacement", async () => {
+    const late = deferred<void>();
+    let opens = 0,
+      attempts = 0;
+    const page = (start: number, previous: number) => ({
+      total: 33,
+      rows: [{ ...timeline.rows[0], start, previous }],
+    });
+    bridge((cmd, args) => {
+      if (cmd === "open_log")
+        return ++opens === 1
+          ? { ...doc, errorPeak: { start: 3600, page: 2, count: "3" } }
+          : { ...doc, id: "13" };
+      if (cmd === "timeline_page") {
+        if (args.id === "13") return timeline;
+        if (args.page === 1) return late.promise.then(() => page(2400, 1800));
+        if (args.page === 2) {
+          if (++attempts === 1) throw temporary;
+          return page(3600, 3300);
+        }
+        return page(120, 0);
+      }
+      if (cmd === "pattern_page") return patterns;
+    });
+    render(<App />);
+    openFile();
+    const gap = /^距上一时间桶/;
+    await screen.findByText("距上一时间桶 2 分钟");
+    fireEvent.click(screen.getByRole("button", { name: "时间线下一页" }));
+    expect(screen.queryByText(gap)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /定位 ERROR 峰值/ }));
+    const retry = await screen.findByRole("button", { name: "重试读取时间线" });
+    expect(screen.queryByText(gap)).toBeNull();
+    fireEvent.click(retry);
+    const current = await screen.findByText("距上一时间桶 5 分钟");
+    await act(async () => late.resolve());
+    expect(screen.getByText(gap)).toBe(current);
+    openFile();
+    await screen.findByRole("button", { name: /00:01，WARN/ });
+    expect(screen.queryByText(gap)).toBeNull();
+  });
+
   it("compares equal counts on sparse pages and zooms without changing the selected evidence", async () => {
     const rows = Array.from({ length: 16 }, (_, i) => ({
       start: i * 60,
@@ -3601,6 +3705,7 @@ describe("desktop investigation", () => {
               : [
                   {
                     start: peak.start,
+                    previous: 15 * 60,
                     warn: "0",
                     error: "3",
                     patterns: "12",
@@ -3652,9 +3757,15 @@ describe("desktop investigation", () => {
       pressed: true,
     });
     expect(screen.getByText("当前页 · 满格 12 次")).toBeVisible();
+    expect(destination).toHaveAccessibleDescription(
+      "上一时间桶 1970-01-01 00:15 日志本地时间，起点相隔 23 小时 45 分钟",
+    );
     const toggle = screen.getByRole("checkbox", { name: "按本页缩放" });
     expect(toggle).toBeChecked();
     fireEvent.click(toggle);
+    expect(
+      within(destination).getByText("距上一时间桶 23 小时 45 分钟"),
+    ).toBeVisible();
     expect(screen.getByText("全文件 · 满格 12 次")).toBeVisible();
     expect(widths(destination)).toEqual(["0%", "25%", "100%"]);
     expect(

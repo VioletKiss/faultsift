@@ -337,19 +337,31 @@ function LoadState({
   );
 }
 // These are minute starts on the same UTC or civil axis, not event times.
-function minuteSpacing(current: number, target: number) {
+function minuteDistance(current: number, target: number) {
   const distance = Math.abs(target - current) / 60;
   const days = Math.floor(distance / 1440);
   const hours = Math.floor((distance % 1440) / 60);
   const minutes = distance % 60;
   return [
-    target < current ? "早" : "晚",
     days && `${days.toLocaleString("zh-CN")} 天`,
     hours && `${hours} 小时`,
     minutes && `${minutes} 分钟`,
   ]
     .filter(Boolean)
     .join(" ");
+}
+function minuteSpacing(current: number, target: number) {
+  return `${target < current ? "早" : "晚"} ${minuteDistance(current, target)}`;
+}
+
+function bucketGap({ start, previous }: Bucket, utc: boolean) {
+  if (previous == null || start - previous <= 60) return;
+  const distance = minuteDistance(previous, start);
+  const time = stamp(previous).slice(0, -3);
+  return {
+    distance,
+    description: `上一时间桶 ${time} ${utc ? "UTC" : "日志本地时间"}，起点相隔 ${distance}`,
+  };
 }
 function Neighbors({
   id,
@@ -691,11 +703,13 @@ function TimelinePanel({
           >
             {(b, focus) => {
               const time = stamp(b.start).slice(0, -3);
+              const gap = bucketGap(b, doc.utc);
               const groups = b.groups.toLocaleString("zh-CN");
               return (
                 <button
                   {...focus}
                   className="bucket-grid bucket"
+                  title={gap?.description}
                   aria-label={`${time}，WARN ${number(b.warn)} 次，ERROR ${number(b.error)} 次，模式匹配 ${number(b.patterns)} 次，共 ${groups} 种`}
                   ref={b.start === selected ? selectedRow : undefined}
                   aria-pressed={b.start === selected}
@@ -708,6 +722,11 @@ function TimelinePanel({
                   key={b.start}
                   onClick={() => select(b.start === selected ? null : b.start)}
                 >
+                  {gap && (
+                    <small className="minute-gap">
+                      距上一时间桶 {gap.distance}
+                    </small>
+                  )}
                   <time>{time}</time>
                   {signal(b, "warn")}
                   {signal(b, "error")}
