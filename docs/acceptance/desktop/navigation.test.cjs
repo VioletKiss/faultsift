@@ -6,6 +6,11 @@ const path = require("node:path");
 const { probePort, connect } = require("../v0.1.0/run_desktop.cjs");
 const { runIsolated } = require("./run_navigation.cjs");
 const {
+  selectionCase,
+  verifyPosition,
+  verifyReturn,
+} = require("./selection.cjs");
+const {
   controlReplacement,
   verifyProgress,
   verifyRestored,
@@ -31,6 +36,54 @@ function scratch(t) {
 test("the fixture is small and spans multiple nominal source pages", () => {
   assert(Buffer.isBuffer(fixture));
   assert(fixture.length > 8192 && fixture.length < 128 * 1024);
+});
+
+test("selection ranges span annotations and distinguish later occurrences and U+FFFD", () => {
+  const { start, end } = expectedPage(0);
+  const page = fixture.subarray(start, end).toString();
+  const multi = selectionCase(fixture, start, "annotations");
+  assert(multi.backward && !multi.click);
+  assert.equal(multi.from, page.indexOf("调用失败"));
+  assert.equal(multi.address, fixture.indexOf("调用失败", start));
+  assert(multi.text.endsWith("\njava.lang.IllegalSt"));
+  const repeated = selectionCase(fixture, start, "repeated");
+  assert(repeated.click && !repeated.backward);
+  assert.equal(repeated.text, "payments");
+  assert.equal(repeated.from, page.indexOf("payments", 4096));
+  assert.equal(repeated.address, fixture.indexOf("payments", start + 4096));
+  assert(repeated.from > page.indexOf("payments"));
+  const literal = selectionCase(fixture, 0, "literal");
+  assert.equal(literal.text, "\ufffd");
+  assert.equal(literal.address, fixture.indexOf("\ufffd"));
+  const prelude = fixture.subarray(0, start).toString();
+  assert.equal(literal.from, prelude.lastIndexOf("\ufffd"));
+  assert(literal.from > prelude.indexOf("\ufffd"));
+});
+
+test("a matching frame at the wrong offset or a surviving selection fails the step", () => {
+  const { start } = expectedPage(0);
+  const { address } = selectionCase(fixture, start, "repeated");
+  const state = { input: String(address), collapsed: true };
+  verifyPosition(state, address);
+  assert.throws(() =>
+    verifyPosition(state, fixture.indexOf("payments", start)),
+  );
+  assert.throws(() => verifyPosition({ ...state, collapsed: false }, address));
+  assert.throws(() => verifyPosition(state, null));
+  verifyPosition({ ...state, input: "" }, null);
+});
+
+test("returning to text requires the correct character, button focus and visible position", () => {
+  const state = { text: "调", focused: true, visible: true, hit: true };
+  verifyReturn(state, "调");
+  for (const patch of [
+    { text: "用" },
+    { focused: false },
+    { visible: false },
+    { hit: false },
+  ]) {
+    assert.throws(() => verifyReturn({ ...state, ...patch }, "调"));
+  }
 });
 
 test("the prelude interleaves malformed chunks and controls before a literal U+FFFD", () => {

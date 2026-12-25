@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { until } = require("../v0.1.0/run_desktop.cjs");
 const { exerciseReplacement } = require("./replacement.cjs");
+const { exerciseSelection } = require("./selection.cjs");
 
 const pageSize = 8192;
 const primary = "java.lang.IllegalStateException";
@@ -726,6 +727,18 @@ async function verifyNavigation({ socket, evaluate }, pick, checks, lock) {
   await enter(".source-nav button", "回到样本");
   await check("sample start", "17", { control: "回到样本", disabled: true });
 
+  async function selectText(name, page) {
+    await exerciseSelection(
+      { evaluate, wait, send, enter, check, checkAddress },
+      fixture,
+      expectedPage(page).start,
+      page,
+      name,
+    );
+  }
+  await selectText("annotations", 0);
+  await selectText("repeated", 0);
+
   await enter(".segmented button", "末个样本");
   await check("last sample", "17", { last: true });
   await enter(".exception-detail button", "主链最深原因");
@@ -796,6 +809,7 @@ async function verifyNavigation({ socket, evaluate }, pick, checks, lock) {
   await check("first invalid byte", "17", { page: -1, hex: true });
   await enter(".source-toolbar button", "十六进制");
   await check("notice text", "17", { page: -1 });
+  await selectText("literal", -1);
   await noticeJump(direction, "下一处", 197);
   await noticeJump(".direction-notice > button", "定位方向控制符", 192);
   await enter(".source-nav button", "回到样本");
