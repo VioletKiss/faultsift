@@ -3651,6 +3651,131 @@ describe("desktop investigation", () => {
     expect(screen.queryByLabelText("日志原文")).toBeNull();
   });
 
+  it("returns from the reader on Escape without disturbing selection, input drafts or evidence", async () => {
+    const invoke = await openScopedSample(({ page }) => ({
+      ...evidence,
+      start: page ? "8192" : "0",
+      sampleEndPage: 1,
+      sampleEnd: "8195",
+      bytes: [65, 66, 67],
+      selectedEnd: 3,
+    }));
+    const row = resultRows("故障模式列表")[0];
+    const key = { key: "Escape" };
+    const back = screen.getByRole("button", { name: "返回所选模式" });
+    expect(back).toHaveAttribute("aria-keyshortcuts", "Escape");
+    expect(back).toHaveTextContent("Esc");
+    fireEvent.click(screen.getByRole("button", { name: "末个样本" }));
+    await screen.findByLabelText("日志原文");
+    fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+    const source = await screen.findByLabelText("日志原文");
+    const before = invoke.mock.calls.length;
+    source.focus();
+    const selection = window.getSelection()!;
+    selection.selectAllChildren(source);
+    expect(fireEvent.keyDown(source, key)).toBe(true);
+    expect(selection.toString()).toBe("ABC");
+    expect(source).toHaveFocus();
+    fireEvent.keyDown(source, { key: "Enter", ctrlKey: true });
+    expect(byteField()).toHaveValue("8192");
+    selection.selectAllChildren(source);
+    expect(fireEvent.keyDown(source, key)).toBe(true);
+    expect(selection.toString()).toBe("41 42 43");
+    selection.removeAllRanges();
+    for (const modifier of [
+      "altKey",
+      "metaKey",
+      "shiftKey",
+      "ctrlKey",
+      "repeat",
+      "isComposing",
+    ]) {
+      expect(fireEvent.keyDown(source, { ...key, [modifier]: true })).toBe(
+        true,
+      );
+    }
+    source.addEventListener("keydown", (event) => event.preventDefault(), {
+      once: true,
+    });
+    fireEvent.keyDown(source, key);
+    expect(source).toHaveFocus();
+    for (const [field, expected] of [
+      [byteField(), "8192"],
+      [screen.getByLabelText("样本段号"), "2"],
+    ] as const) {
+      field.focus();
+      fireEvent.change(field, { target: { value: "9" } });
+      fireEvent.keyDown(field, key);
+      expect(field).toHaveFocus();
+      expect(field).toHaveValue(expected);
+    }
+    fireEvent.click(screen.getByRole("button", { name: "选区末字节" }));
+    source.scrollTop = 41;
+    expect(fireEvent.keyDown(source, key)).toBe(false);
+    expect(row).toHaveFocus();
+    expect(fireEvent.keyDown(row, key)).toBe(true);
+    fireEvent.keyDown(row, { key: "Enter", ctrlKey: true });
+    const heading = screen.getByRole("heading", { name: "原文上下文" });
+    expect(heading).toHaveFocus();
+    fireEvent.keyDown(heading, key);
+    expect(row).toHaveFocus();
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    expect(source.scrollTop).toBe(41);
+    expect(
+      screen.getByRole("button", { name: "末个样本", pressed: true }),
+    ).toBeVisible();
+    expect(screen.getByText("原文选区 [8192, 8195) · 3 字节")).toBeVisible();
+    expect(byteField()).toHaveValue("8194");
+    expect(source.querySelector("[data-byte-target]")).toHaveTextContent("43");
+    expect(invoke).toHaveBeenCalledTimes(before);
+  });
+
+  it("returns on Escape before a source reply and follows the current pattern across replacement", async () => {
+    const late = deferred<unknown>();
+    let id = 0;
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return { ...doc, id: String(++id), groups: 2 };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page")
+        return {
+          total: 2,
+          rows: [group, { ...group, index: 1, logger: "second" }],
+        };
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page") {
+        if (args.index === 1) throw temporary;
+        return args.id === "1" ? late.promise : evidence;
+      }
+    });
+    render(<App />);
+    openFile();
+    const key = { key: "Escape" };
+    const open = { key: "Enter", ctrlKey: true };
+    const first = await screen.findByRole("button", { name: /orders.Service/ });
+    fireEvent.keyDown(first, open);
+    fireEvent.keyDown(screen.getByRole("heading", { name: "原文上下文" }), key);
+    expect(first).toHaveFocus();
+    await act(async () => late.resolve(evidence));
+    expect(first).toHaveFocus();
+    const second = resultRows("故障模式列表")[1];
+    fireEvent.keyDown(second, open);
+    const retry = await screen.findByRole("button", { name: "重试读取原文" });
+    retry.focus();
+    fireEvent.keyDown(retry, key);
+    expect(second).toHaveFocus();
+    openFile();
+    await waitFor(() => expect(first).not.toBeInTheDocument());
+    const next = await screen.findByRole("button", { name: /orders.Service/ });
+    fireEvent.keyDown(next, open);
+    const source = await screen.findByLabelText("日志原文");
+    source.focus();
+    fireEvent.keyDown(source, key);
+    expect(next).toHaveFocus();
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
+    ).toHaveLength(3);
+  });
+
   it("jumps to the reader only on explicit pattern actions and never waits for source bytes to move focus", async () => {
     const pending = deferred<unknown>();
     const invoke = bridge((cmd, args) => {
@@ -3796,6 +3921,9 @@ describe("desktop investigation", () => {
       name: "重试读取故障模式",
     });
     const back = screen.getByRole("button", { name: "返回所选模式" });
+    source.focus();
+    fireEvent.keyDown(source, { key: "Escape" });
+    expect(screen.getByRole("heading", { name: "故障模式" })).toHaveFocus();
     fireEvent.click(back);
     expect(screen.getByRole("heading", { name: "故障模式" })).toHaveFocus();
     fireEvent.click(retry);

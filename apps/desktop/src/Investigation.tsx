@@ -1984,15 +1984,44 @@ function SourcePanel({
       </button>
     );
   }
+  function handleReturn(event: KeyboardEvent<HTMLElement>) {
+    // Escape in an input belongs to its draft. Leave native selections
+    // alone so inspecting or copying text never moves focus to the list.
+    const target = event.target;
+    if (
+      event.key !== "Escape" ||
+      event.defaultPrevented ||
+      event.repeat ||
+      event.nativeEvent.isComposing ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      target !== document.activeElement ||
+      (target !== heading.current &&
+        target !== source.current &&
+        !(target instanceof HTMLButtonElement)) ||
+      window.getSelection()?.isCollapsed === false
+    )
+      return;
+    event.preventDefault();
+    returnToPattern();
+  }
   return (
-    <section className="panel evidence">
+    <section className="panel evidence" onKeyDown={handleReturn}>
       <header>
         <div>
           <div className="reader-title">
             <h2 ref={heading} tabIndex={-1}>
               原文上下文
             </h2>
-            <button onClick={returnToPattern}>返回所选模式</button>
+            <button
+              aria-keyshortcuts="Escape"
+              title="在原文面板按 Esc 返回所选模式"
+              onClick={returnToPattern}
+            >
+              返回所选模式 <kbd aria-hidden="true">Esc</kbd>
+            </button>
           </div>
           <p>
             <DirectionText field="logger" value={group.logger} /> · 全文件样本
