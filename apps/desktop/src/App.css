@@ -557,13 +557,21 @@ html:has(.patterns) {
   padding: 5px 7px;
 }
 .neighbors small {
-  display: block;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  column-gap: 0.65em;
   min-height: 1.4em;
   line-height: 1.4;
   font-size: inherit;
   font-weight: 600;
   word-break: keep-all;
   text-wrap: balance;
+}
+.neighbors small b {
+  color: #174587;
+  word-break: normal;
+  overflow-wrap: anywhere;
 }
 .neighbors button[aria-disabled="true"] {
   border-color: transparent;
@@ -1239,7 +1247,7 @@ html:has(.patterns) {
   /* Keep the pattern under the pointer between the two clicks. */
   .minute-navigation {
     display: grid;
-    min-height: 6.5rem;
+    min-height: 7.5rem;
   }
   .minute-hint {
     display: block;

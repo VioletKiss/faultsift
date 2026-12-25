@@ -248,10 +248,16 @@ struct MinuteTarget {
     pattern_page: usize,
 }
 #[derive(Serialize)]
+struct NeighborTarget {
+    #[serde(flatten)]
+    minute: MinuteTarget,
+    count: String,
+}
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Neighbors {
-    previous: Option<MinuteTarget>,
-    next: Option<MinuteTarget>,
+    previous: Option<NeighborTarget>,
+    next: Option<NeighborTarget>,
     count: String,
     global_page: usize,
 }
@@ -531,19 +537,23 @@ impl Document {
         })
     }
     fn minute_target(&self, start: i64, index: usize) -> Reply<MinuteTarget> {
+        self.minute_target_with_count(start, index)
+            .map(|(target, _)| target)
+    }
+    fn minute_target_with_count(&self, start: i64, index: usize) -> Reply<(MinuteTarget, u64)> {
         let end = start.checked_add(WIDTH).ok_or("时间桶超出范围")?;
         let bucket = self.locate_minute(start)?.exact.ok_or("时间桶不存在")?;
         // The global group index is a key, not its position in this minute.
-        let position = self
-            .timeline
-            .pattern_buckets(start..end)
+        let rows = self.timeline.pattern_buckets(start..end);
+        let position = rows
             .binary_search_by_key(&index, |row| row.group_index)
             .map_err(|_| "该时间桶中没有此模式")?;
-        Ok(MinuteTarget {
+        let target = MinuteTarget {
             start,
             timeline_page: bucket.page,
             pattern_page: position / GROUP_ROWS,
-        })
+        };
+        Ok((target, rows[position].occurrences))
     }
     pub fn pattern_activity(&self, index: usize) -> Reply<Activity> {
         let activity = self
@@ -571,7 +581,13 @@ impl Document {
             .timeline
             .pattern_neighbors(index, bucket)
             .ok_or("该时间桶中没有此模式")?;
-        let target = |start| self.minute_target(start, index);
+        let target = |start| -> Reply<NeighborTarget> {
+            let (minute, count) = self.minute_target_with_count(start, index)?;
+            Ok(NeighborTarget {
+                minute,
+                count: count.to_string(),
+            })
+        };
         Ok(Neighbors {
             previous: neighbors.previous_second.map(target).transpose()?,
             next: neighbors.next_second.map(target).transpose()?,

@@ -470,14 +470,19 @@ function Neighbors({
       <button
         aria-label={label}
         aria-disabled={!target}
-        aria-describedby={time ? `${hintId} ${hintId}-time` : hintId}
+        aria-describedby={
+          target ? `${hintId} ${hintId}-count ${hintId}-time` : hintId
+        }
         title={time}
         onClick={() => {
           if (target) step(target);
         }}
       >
         {label}
-        <small id={hintId}>{data && hint}</small>
+        <small>
+          <span id={hintId}>{data && hint}</span>
+          {target && <b id={hintId + "-count"}>{number(target.count)} 次</b>}
+        </small>
         {time && (
           <span hidden id={hintId + "-time"}>
             {time}

@@ -368,7 +368,9 @@ fn activity_targets_resolve_sparse_pages_and_minute_local_group_positions() {
         log.push_str(&row(minute, "other0", "failed"));
     }
     log.push_str(&row(46, "target", "failed").repeat(3));
-    log.push_str(&row(59, "target", "failed"));
+    log.push_str(&row(59, "target", "failed").repeat(2));
+    log.push_str(&row(59, "unrelated", "failed").repeat(4));
+    log.push_str(&row(59, "target", "failed").replace("1970-01-01", "1970-02-30"));
     log.push_str(&row(59, "target", "failed").replace("1970-01-01 00", "1969-12-31 23"));
     let f = Fixture::new(log.as_bytes());
     let d = f.document();
@@ -382,6 +384,7 @@ fn activity_targets_resolve_sparse_pages_and_minute_local_group_positions() {
     assert_eq!(target["tied"], false);
     let activity = tauri::ipc::InvokeError::from(d.pattern_activity(index).unwrap()).0;
     assert_eq!(activity["range"]["count"], "3");
+    assert_eq!(activity["untimed"], "1");
     // In file order the first sample is at the peak, and the last is before the epoch.
     for (sample, key) in [(Sample::First, "peak"), (Sample::Last, "first")] {
         let evidence = tauri::ipc::InvokeError::from(d.evidence(index, sample, 0).unwrap()).0;
@@ -391,16 +394,24 @@ fn activity_targets_resolve_sparse_pages_and_minute_local_group_positions() {
         |start| tauri::ipc::InvokeError::from(d.pattern_neighbors(index, start).unwrap()).0;
     let first = neighbors(-60);
     assert!(first.get("previous").unwrap().is_null());
-    assert_eq!(first["next"], activity["range"]["peak"]);
     assert_eq!(first["count"], "1");
     assert_eq!(first["globalPage"], 2);
     let peak = neighbors(46 * 60);
-    assert_eq!(peak["previous"], activity["range"]["first"]);
-    assert_eq!(peak["next"], activity["range"]["last"]);
     assert_eq!(peak["count"], "3");
     let last = neighbors(59 * 60);
-    assert_eq!(last["previous"], activity["range"]["peak"]);
+    assert_eq!(last["count"], "2");
     assert!(last.get("next").unwrap().is_null());
+    for (neighbor, key, count) in [
+        (&first["next"], "peak", "3"),
+        (&peak["previous"], "first", "1"),
+        (&peak["next"], "last", "2"),
+        (&last["previous"], "peak", "3"),
+    ] {
+        let mut expected = activity["range"][key].clone();
+        assert!(expected.get("count").is_none());
+        expected["count"] = count.into();
+        assert_eq!(neighbor, &expected);
+    }
     check_error(
         d.pattern_neighbors(index, 60).err().unwrap(),
         "other",
@@ -409,7 +420,7 @@ fn activity_targets_resolve_sparse_pages_and_minute_local_group_positions() {
     for (key, start, timeline_page, pattern_page, occurrences, distinct) in [
         ("first", -60, 0, 0, "1", 1),
         ("peak", 46 * 60, 1, 1, "23", 21),
-        ("last", 59 * 60, 1, 0, "1", 1),
+        ("last", 59 * 60, 1, 0, "6", 2),
     ] {
         let target = &activity["range"][key];
         assert_eq!(target["start"], start);
@@ -670,6 +681,9 @@ fn evidence_uses_the_selected_offset_timestamp_and_keeps_invalid_time_unavailabl
     let d = Document::open(&f.0, Profile::SpringModern, &OpenJob::default()).unwrap();
     let location = tauri::ipc::InvokeError::from(d.locate_minute(-60).unwrap()).0;
     assert_eq!(location["exact"]["start"], -60);
+    let neighbors = tauri::ipc::InvokeError::from(d.pattern_neighbors(0, -60).unwrap()).0;
+    assert_eq!(neighbors["next"]["start"], 0);
+    assert_eq!(neighbors["next"]["count"], "1");
     let evidence = |sample| tauri::ipc::InvokeError::from(d.evidence(0, sample, 0).unwrap()).0;
     assert_eq!(evidence(Sample::First)["sampleMinute"]["start"], -60);
     assert_eq!(

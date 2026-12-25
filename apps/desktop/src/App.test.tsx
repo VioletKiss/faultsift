@@ -58,6 +58,10 @@ const minute = (start: number, timelinePage = 0, patternPage = 0) => ({
   timelinePage,
   patternPage,
 });
+const neighbor = (target: ReturnType<typeof minute>, count = "1") => ({
+  ...target,
+  count,
+});
 const neighbors = { previous: null, next: null, count: "1", globalPage: 0 };
 const activity = {
   activeMinutes: 2,
@@ -1648,8 +1652,8 @@ describe("desktop investigation", () => {
         };
       if (cmd === "pattern_neighbors")
         return args.bucket === 0
-          ? { ...neighbors, previous: minute(-3600), globalPage: 1 }
-          : { ...neighbors, next: original, globalPage: 1 };
+          ? { ...neighbors, previous: neighbor(minute(-3600)), globalPage: 1 }
+          : { ...neighbors, next: neighbor(original), globalPage: 1 };
       if (cmd === "source_page")
         return {
           ...evidence,
@@ -3794,10 +3798,14 @@ describe("desktop investigation", () => {
           return {
             activeMinutes: 3,
             untimed: "0",
-            range: { first, last, peak: first, count: "1" },
+            range: { first, last, peak: last, count: "13" },
           };
         if (cmd === "pattern_neighbors")
-          return { ...neighbors, previous: first, next: last };
+          return {
+            ...neighbors,
+            previous: neighbor(first, "7"),
+            next: neighbor(last, "13"),
+          };
         if (cmd === "source_page") return evidence;
       });
       render(<App />);
@@ -3807,15 +3815,18 @@ describe("desktop investigation", () => {
       );
       fireEvent.click(await screen.findByText("orders.Service"));
       await screen.findByLabelText("日志原文");
-      for (const [name, distance, destination] of [
-        ["上一活跃分钟", earlier, previous],
-        ["下一活跃分钟", later, next],
+      for (const [name, distance, count, destination] of [
+        ["上一活跃分钟", earlier, "7 次", previous],
+        ["下一活跃分钟", later, "13 次", next],
       ]) {
         const button = screen.getByRole("button", { name });
         const time = destination + (utc ? " UTC" : " 日志本地时间");
         expect(within(button).getByText(distance)).toBeVisible();
+        expect(within(button).getByText(count)).toBeVisible();
         expect(button).toHaveAttribute("title", time);
-        expect(button).toHaveAccessibleDescription(distance + " " + time);
+        expect(button).toHaveAccessibleDescription(
+          [distance, count, time].join(" "),
+        );
       }
       expect(
         invoke.mock.calls.filter(([cmd]) => cmd === "pattern_neighbors"),
@@ -3824,6 +3835,48 @@ describe("desktop investigation", () => {
       ]);
     },
   );
+
+  it("keeps exact neighbor counts when another pattern's response arrives late", async () => {
+    const late = deferred<void>();
+    const huge = "9007199254740993";
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return { ...doc, groups: 2 };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page")
+        return {
+          total: 2,
+          rows: [group, { ...group, index: 1, logger: "other.Service" }],
+        };
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page") return evidence;
+      if (cmd === "pattern_neighbors") {
+        if (args.index === 0)
+          return late.promise.then(() => ({
+            ...neighbors,
+            next: neighbor(minute(120), "17"),
+          }));
+        return { ...neighbors, previous: neighbor(minute(0), huge) };
+      }
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(await screen.findByRole("button", { name: /^1970-01-01/ }));
+    fireEvent.click(await screen.findByText("orders.Service"));
+    fireEvent.click(screen.getByText("other.Service"));
+    const previous = screen.getByRole("button", { name: "上一活跃分钟" });
+    const exact = "9,007,199,254,740,993 次";
+    expect(await within(previous).findByText(exact)).toBeVisible();
+    await act(async () => late.resolve());
+    expect(previous).toHaveAccessibleDescription(
+      "早 1 分钟 " + exact + " 1970-01-01 00:00 日志本地时间",
+    );
+    const next = screen.getByRole("button", { name: "下一活跃分钟" });
+    expect(next).toHaveAccessibleDescription("已是最晚");
+    expect(next).not.toHaveTextContent("次");
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "pattern_neighbors"),
+    ).toHaveLength(2);
+  });
 
   it("uses file order for spacing from the selected minute across long local gaps", async () => {
     const invoke = await openScopedSample(({ sample }) => {
@@ -3887,7 +3940,9 @@ describe("desktop investigation", () => {
         return {
           ...neighbors,
           globalPage: 2,
-          [args.bucket === -3600 ? "next" : "previous"]: minute(0, 1, 1),
+          [args.bucket === -3600 ? "next" : "previous"]: neighbor(
+            minute(0, 1, 1),
+          ),
         };
       }
       if (cmd === "source_page") return evidence;
@@ -3907,7 +3962,7 @@ describe("desktop investigation", () => {
     expect(prev).toHaveAttribute("aria-disabled", "true");
     expect(prev).toHaveAccessibleDescription("已是最早");
     expect(next).toHaveAccessibleDescription(
-      "晚 1 小时 1970-01-01 00:00 日志本地时间",
+      "晚 1 小时 1 次 1970-01-01 00:00 日志本地时间",
     );
     fireEvent.click(prev);
     next.focus();
@@ -3918,7 +3973,7 @@ describe("desktop investigation", () => {
     for (const button of [prev, next]) {
       expect(button).not.toHaveAccessibleDescription();
       expect(button).not.toHaveAttribute("title");
-      expect(button).not.toHaveTextContent(/已是|小时/);
+      expect(button).not.toHaveTextContent(/已是|小时|次/);
     }
     fireEvent.click(next);
     expect(screen.getByRole("button", { name: "回到全文件" })).toBeDisabled();
@@ -3928,8 +3983,8 @@ describe("desktop investigation", () => {
     await act(async () =>
       middle.resolve({
         ...neighbors,
-        previous: first,
-        next: last,
+        previous: neighbor(first),
+        next: neighbor(last),
         globalPage: 2,
       }),
     );
@@ -3944,7 +3999,7 @@ describe("desktop investigation", () => {
     expect(prev).toHaveAttribute("aria-disabled", "false");
     expect(next).toHaveAccessibleDescription("已是最晚");
     expect(prev).toHaveAccessibleDescription(
-      "早 1 小时 1970-01-01 00:00 日志本地时间",
+      "早 1 小时 1 次 1970-01-01 00:00 日志本地时间",
     );
     prev.focus();
     fireEvent.click(prev);
@@ -4054,13 +4109,14 @@ describe("desktop investigation", () => {
         if (cmd === "source_page") return evidence;
         if (cmd === "pattern_activity") return activity;
         if (cmd === "pattern_neighbors") {
-          if (args.bucket === 60) return { ...neighbors, next: minute(120) };
+          if (args.bucket === 60)
+            return { ...neighbors, next: neighbor(minute(120), "7") };
           if (++calls === 1) throw temporary;
           return pending.promise.then(() => {
             if (result === "terminal")
               throw { kind: "other", message: "无法定位。" };
             if (result === "fail") throw temporary;
-            return { ...neighbors, previous: minute(60) };
+            return { ...neighbors, count: "7", previous: neighbor(minute(60)) };
           });
         }
       });
@@ -4074,10 +4130,12 @@ describe("desktop investigation", () => {
       );
       const source = await screen.findByLabelText("日志原文");
       const next = screen.getByRole("button", { name: "下一活跃分钟" });
+      expect(within(next).getByText("7 次")).toBeVisible();
       next.focus();
       fireEvent.click(next);
       const retry = { name: "重试读取相邻活跃分钟" };
       const failed = await screen.findByRole("button", retry);
+      expect(next).not.toHaveTextContent("7 次");
       expect(failed).toHaveFocus();
       fireEvent.click(failed);
       if (result !== "terminal") source.focus();
@@ -4089,6 +4147,14 @@ describe("desktop investigation", () => {
       } else {
         expect(source).toHaveFocus();
         expect(!!screen.queryByRole("button", retry)).toBe(result === "fail");
+        if (result === "recover") {
+          expect(next).toHaveAccessibleDescription("已是最晚");
+          expect(
+            screen.getByRole("button", { name: "上一活跃分钟" }),
+          ).toHaveAccessibleDescription(
+            "早 1 分钟 1 次 1970-01-01 00:01 日志本地时间",
+          );
+        }
       }
       expect(
         screen.getByRole("button", {

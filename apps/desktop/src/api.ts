@@ -91,6 +91,7 @@ export type ActivityMinute = {
   timelinePage: number;
   patternPage: number;
 };
+type NeighborMinute = ActivityMinute & { count: string };
 export type PatternActivity = {
   activeMinutes: number;
   untimed: string;
@@ -147,8 +148,8 @@ type Commands = {
   pattern_neighbors: [
     { id: string; index: number; bucket: number },
     {
-      previous: ActivityMinute | null;
-      next: ActivityMinute | null;
+      previous: NeighborMinute | null;
+      next: NeighborMinute | null;
       count: string;
       globalPage: number;
     },
