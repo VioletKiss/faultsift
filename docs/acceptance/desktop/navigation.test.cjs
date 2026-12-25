@@ -9,6 +9,7 @@ const { patternFixture, verifyRows, verifyPage } = require("./patterns.cjs");
 const {
   selectionCase,
   verifyPosition,
+  verifyRange,
   verifyReturn,
 } = require("./selection.cjs");
 const {
@@ -21,6 +22,7 @@ const {
   expectedPage,
   recordInput,
   verifyByte,
+  verifyClass,
   verifyNotices,
   verifyRead,
   verifyTransfer,
@@ -157,6 +159,35 @@ test("selection ranges span annotations and distinguish later occurrences and U+
   assert(literal.from > prelude.indexOf("\ufffd"));
 });
 
+test("the cause end must reveal the last text character or both hex digits in the actual token", () => {
+  for (const hex of [false, true]) {
+    const expected = { page: 4, jump: "end", hex };
+    const text = "SocketTimeoutException";
+    const token = {
+      kind: "cause",
+      offset: 0,
+      visible: true,
+      text: hex
+        ? Buffer.from(text).toString("hex").match(/../g).join(" ")
+        : text,
+      edge: hex ? "6e" : "n",
+    };
+    const state = { focused: true, tokens: [token] };
+    verifyClass(state, expected);
+    for (const patch of [
+      { visible: false },
+      { edge: hex ? "6" : "S" },
+      { offset: 1 },
+      { kind: "primary" },
+      { text: token.text.slice(1) },
+    ])
+      assert.throws(() =>
+        verifyClass({ ...state, tokens: [{ ...token, ...patch }] }, expected),
+      );
+    assert.throws(() => verifyClass({ ...state, focused: false }, expected));
+  }
+});
+
 test("a matching frame at the wrong offset or a surviving selection fails the step", () => {
   const { start } = expectedPage(0);
   const { address } = selectionCase(fixture, start, "repeated");
@@ -168,6 +199,50 @@ test("a matching frame at the wrong offset or a surviving selection fails the st
   assert.throws(() => verifyPosition({ ...state, collapsed: false }, address));
   assert.throws(() => verifyPosition(state, null));
   verifyPosition({ ...state, input: "" }, null);
+});
+
+test("endpoint expectations use original byte counts even for identical rendered replacements", () => {
+  const damaged = selectionCase(fixture, 0, "damaged");
+  const literal = selectionCase(fixture, 0, "literal");
+  assert.equal(damaged.text, literal.text);
+  assert.equal(
+    fixture.subarray(damaged.address, damaged.end).toString("hex"),
+    "e282",
+  );
+  assert.equal(
+    fixture.subarray(literal.address, literal.end).toString("hex"),
+    "efbfbd",
+  );
+  assert.equal(selectionCase(fixture, 207, "annotations").end, 406);
+  assert.equal(
+    fixture.indexOf("java.lang.IllegalSt", 387) + "java.lang.IllegalSt".length,
+    406,
+  );
+});
+
+test("selection status rejects stale ranges, shifted bounds, hidden labels and unusable controls", () => {
+  const range = selectionCase(fixture, 0, "damaged");
+  const start = { text: "选区首字节", available: true };
+  const end = { text: "选区末字节", available: true };
+  const state = {
+    label: "原文选区 [195, 197) · 2 字节",
+    rendered: true,
+    actions: [end],
+  };
+  verifyRange(state, range, 195);
+  verifyRange({ ...state, actions: [start] }, range, 196);
+  for (const change of [
+    { label: "原文选区 [195, 197) · 1 字节" },
+    { label: "原文选区 [194, 196) · 2 字节" },
+    { rendered: false },
+    { actions: [start] },
+    { actions: [] },
+    { actions: [{ ...end, available: false }] },
+  ])
+    assert.throws(() => verifyRange({ ...state, ...change }, range, 195));
+  verifyRange({ label: null, actions: [] }, range, null);
+  assert.throws(() => verifyRange(state, range, null));
+  assert.throws(() => verifyRange({ ...state, label: null }, range, null));
 });
 
 test("returning to text requires the correct character, button focus and visible position", () => {

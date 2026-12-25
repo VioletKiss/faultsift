@@ -26,6 +26,7 @@ const prelude = Buffer.concat([
   Buffer.from("\u2069\ufffd\n"), // A literal replacement character is valid.
 ]);
 assert.equal(prelude.length, 207);
+const primaryStart = Buffer.byteLength(header("17"));
 const prefix = header("17") + main + frame.repeat(650);
 const decoy = `\tSuppressed: ${cause}: ignored\n\t\tat other.run\nCaused by: `;
 const causeStart = 4 * pageSize - 9;
@@ -183,8 +184,39 @@ function render(bytes, hex) {
   return hex ? bytes.toString("hex").match(/../g).join(" ") : bytes.toString();
 }
 
+function verifyClass(state, { page, last = false, hex = false, jump = null }) {
+  // The primary class is on page one. The cause spans pages four and five.
+  const hasToken = !last && [0, 3, 4].includes(page);
+  assert.equal(state.tokens.length, hasToken ? 1 : 0);
+  if (!hasToken) {
+    assert.equal(jump, null);
+    return;
+  }
+  const [token] = state.tokens;
+  const { start, end, sampleStart } = expectedPage(page);
+  const origin = sampleStart + (page ? causeStart : primaryStart);
+  const from = Math.max(origin, start);
+  const to = Math.min(origin + (page ? cause : primary).length, end);
+  assert.equal(token.kind, page ? "cause" : "primary");
+  assert.equal(
+    token.offset,
+    hex ? (from - start) * 3 : fixture.toString("utf8", start, from).length,
+  );
+  assert(token.text === render(fixture.subarray(from, to), hex), "class bytes");
+  if (jump) {
+    const tail = jump === "end";
+    assert.equal(page, tail ? 4 : 3);
+    const at = sampleStart + causeStart + (tail ? cause.length - 1 : 0);
+    assert.equal(token.edge, render(fixture.subarray(at, at + 1), hex));
+    assert(
+      state.focused && token.visible,
+      "class edge visible with source focus",
+    );
+  }
+}
+
 // This function runs in the packaged document via Runtime.evaluate.
-function readEvidence() {
+function readEvidence(jump, hex) {
   const $ = (selector) => document.querySelector(selector);
   const source = $(".source-text");
   const mark = $(".source-text mark");
@@ -225,22 +257,46 @@ function readEvidence() {
     const range = document.createRange();
     range.selectNodeContents(mark);
     range.setEndBefore(node);
-    const offset = range.toString().length;
-    range.setStart(node.firstChild, 0);
-    range.setEnd(node.firstChild, 1);
-    const r = range.getBoundingClientRect();
-    const box = source.getBoundingClientRect();
-    return {
+    const token = {
       kind: node.dataset.class,
       text: node.textContent,
-      offset,
-      visible:
-        r.height > 0 &&
-        r.top >= Math.max(0, box.top) - 1 &&
-        r.bottom <= Math.min(innerHeight, box.bottom) + 1 &&
-        r.left >= box.left - 1 &&
-        r.right <= box.right + 1,
+      offset: range.toString().length,
     };
+    if (!jump) return token;
+    // A wrapped class can have just one edge in view. Measure the glyph
+    // or both hex digits, including separate line boxes if they wrap.
+    const tail = jump === "end";
+    const text = tail ? node.lastChild : node.firstChild;
+    const width = hex ? 2 : 1;
+    const at = tail ? text.length - width : 0;
+    range.setStart(text, at);
+    range.setEnd(text, at + width);
+    const box = source.getBoundingClientRect();
+    const rects = [...range.getClientRects()];
+    token.edge = range.toString();
+    token.visible =
+      node.checkVisibility({
+        visibilityProperty: true,
+        opacityProperty: true,
+      }) &&
+      rects.length > 0 &&
+      rects.every(
+        (r) =>
+          r.width > 0 &&
+          r.height > 0 &&
+          r.top >= Math.max(0, box.top) - 1 &&
+          r.bottom <=
+            Math.min(innerHeight, box.top + source.clientHeight) + 1 &&
+          r.left >= Math.max(0, box.left) - 1 &&
+          r.right <= Math.min(innerWidth, box.left + source.clientWidth) + 1 &&
+          node.contains(
+            document.elementFromPoint(
+              r.left + r.width / 2,
+              r.top + r.height / 2,
+            ),
+          ),
+      );
+    return token;
   });
   return {
     tokens,
@@ -552,7 +608,7 @@ async function verifyNavigation(
       page = 0,
       last = false,
       hex = false,
-      jump = false,
+      jump = null,
       control,
       disabled = false,
       address = null,
@@ -560,7 +616,6 @@ async function verifyNavigation(
     } = {},
   ) {
     const { start, end, sampleStart, sampleEnd } = expectedPage(page, last);
-    const local = start - sampleStart;
     const bytes = fixture.subarray(start, end);
     const selected = fixture.subarray(
       Math.max(start, sampleStart),
@@ -578,7 +633,9 @@ async function verifyNavigation(
       document.querySelector('.source-toolbar button')?.getAttribute('aria-pressed') === '${hex}'
     `,
     );
-    const state = await evaluate(`(${readEvidence})()`);
+    const state = await evaluate(
+      `(${readEvidence})(${JSON.stringify(jump)}, ${hex})`,
+    );
     assert(state.fits, name);
     if (control) {
       assert(state.control?.label.includes(control), name + " button focus");
@@ -651,33 +708,19 @@ async function verifyNavigation(
     verifyNotices(state, page, hex, address);
     if (address !== null) {
       const relative = address - sampleStart;
+      const within = (origin, token) =>
+        !last && relative >= origin && relative < origin + token.length;
       assert.equal(
         state.targets[0].kind,
-        !last && relative >= causeStart && relative < causeStart + cause.length
-          ? "cause"
-          : null,
+        within(primaryStart, primary)
+          ? "primary"
+          : within(causeStart, cause)
+            ? "cause"
+            : null,
       );
     }
 
-    // The primary class is on page one. The cause spans pages four and five.
-    const hasToken = !last && [0, 3, 4].includes(page);
-    assert.equal(state.tokens.length, hasToken ? 1 : 0);
-    if (hasToken) {
-      const token = state.tokens[0];
-      const origin = page ? causeStart : Buffer.byteLength(header("17"));
-      const from = Math.max(origin - local, 0);
-      const to = origin - local + (page ? cause : primary).length;
-      assert.equal(token.kind, page ? "cause" : "primary");
-      assert.equal(
-        token.offset,
-        hex ? from * 3 : selected.subarray(0, from).toString().length,
-      );
-      assert(
-        token.text === render(selected.subarray(from, to), hex),
-        name + " token bytes",
-      );
-      if (jump) assert(state.focused && token.visible, name + " token focus");
-    }
+    verifyClass(state, { page, last, hex, jump });
     checks.push({
       name,
       start,
@@ -748,14 +791,28 @@ async function verifyNavigation(
 
   await enter(".segmented button", "末个样本");
   await check("last sample", "17", { last: true });
-  await enter(".exception-detail button", "主链最深原因");
-  await check("cause start", "17", { page: 3, jump: true });
+  const causeEnd =
+    '.exception-detail button[aria-label="定位首个样本主链最深原因类名末尾"]';
+  await enter(causeEnd, "主链最深原因类名末尾");
+  await check("cause end from last", "17", { page: 4, jump: "end" });
+  await enter(".segmented button", "末个样本");
+  await check("last sample again", "17", { last: true });
+  await enter(".exception-detail button", "首个样本 · 主链最深原因");
+  await check("cause start", "17", { page: 3, jump: "start" });
   await enter(".source-nav button", "下一段");
   await check("cause end", "17", { page: 4 });
   await enter(".source-toolbar button", "十六进制");
   await check("hex end", "17", { page: 4, hex: true });
-  await enter(".exception-detail button", "主链最深原因");
-  await check("hex start", "17", { page: 3, hex: true, jump: true });
+  await enter(".exception-detail button", "首个样本 · 主链最深原因");
+  await check("hex start", "17", { page: 3, hex: true, jump: "start" });
+  await enter(causeEnd, "主链最深原因类名末尾");
+  await check("hex cause end", "17", { page: 4, hex: true, jump: "end" });
+  await enter(".exception-detail button", "首个样本 · 主链最深原因");
+  await check("hex cause start again", "17", {
+    page: 3,
+    hex: true,
+    jump: "start",
+  });
 
   async function submitByte(address) {
     const field = "document.querySelector('.byte-jump input')";
@@ -767,11 +824,12 @@ async function verifyNavigation(
     );
     pressEnter();
   }
-  async function checkAddress(name, address, page) {
+  async function checkAddress(name, address, page, beforeCheck) {
     await wait(
       name,
       `document.querySelector('.byte-jump [role=status]')?.textContent.startsWith('字节 ${address} ·')`,
     );
+    if (beforeCheck) await beforeCheck();
     await check(name, "17", { page, hex: true, address });
   }
   async function locate(name, address, page) {
@@ -816,6 +874,7 @@ async function verifyNavigation(
   await check("first invalid byte", "17", { page: -1, hex: true });
   await enter(".source-toolbar button", "十六进制");
   await check("notice text", "17", { page: -1 });
+  await selectText("damaged", -1);
   await selectText("literal", -1);
   await noticeJump(direction, "下一处", 197);
   await noticeJump(".direction-notice > button", "定位方向控制符", 192);
@@ -892,6 +951,7 @@ module.exports = {
   expectedPage,
   recordInput,
   verifyByte,
+  verifyClass,
   verifyNotices,
   verifyRead,
   verifyTransfer,

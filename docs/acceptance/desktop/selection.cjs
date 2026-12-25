@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const ranges = {
   annotations: { address: 306, bytes: 100, backward: true },
   repeated: { address: 4328, bytes: 8, click: true },
+  damaged: { address: 195, bytes: 2 },
   literal: { address: 203, bytes: 3 },
 };
 
@@ -12,7 +13,7 @@ function selectionCase(fixture, start, name) {
   const { address, bytes, backward = false, click = false } = ranges[name];
   const text = fixture.subarray(address, address + bytes).toString();
   const from = fixture.subarray(start, address).toString().length;
-  return { address, text, from, backward, click };
+  return { address, end: address + bytes, text, from, backward, click };
 }
 
 // Runs in the packaged document. Measure the returned character without
@@ -76,6 +77,47 @@ function verifyPosition(state, address) {
   assert.equal(state.collapsed, true, "old range survived the switch");
 }
 
+function verifyRange(state, { address, end }, at) {
+  if (at === null) {
+    assert.equal(state.label, null, "expired selection");
+    assert.deepEqual(state.actions, []);
+    return;
+  }
+  assert(address <= at && at < end);
+  assert.equal(
+    state.label,
+    `原文选区 [${address}, ${end}) · ${end - address} 字节`,
+  );
+  assert(state.rendered, "selection label hidden");
+  assert.deepEqual(state.actions, [
+    { text: at === end - 1 ? "选区首字节" : "选区末字节", available: true },
+  ]);
+}
+
+function readPosition() {
+  const label = document.querySelector(".byte-jump .selection-range");
+  const visible = (el) =>
+    el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
+    el.clientWidth > 0 &&
+    el.clientHeight > 0;
+  return {
+    input: document.querySelector(".byte-jump input").value,
+    collapsed: getSelection().isCollapsed,
+    label: label?.textContent ?? null,
+    rendered: !!label && visible(label),
+    actions: [...document.querySelectorAll(".byte-jump button")]
+      .filter((b) => b.textContent.includes("选区"))
+      .map((b) => ({
+        text: b.textContent,
+        available:
+          visible(b) &&
+          !b.disabled &&
+          b.tabIndex === 0 &&
+          b.getAttribute("aria-disabled") !== "true",
+      })),
+  };
+}
+
 function verifyReturn(state, text) {
   assert.equal(state.text, text);
   assert(state.focused, "mode button focus");
@@ -89,11 +131,8 @@ async function exerciseSelection(
   page,
   name,
 ) {
-  const { address, text, from, backward, click } = selectionCase(
-    fixture,
-    start,
-    name,
-  );
+  const range = selectionCase(fixture, start, name);
+  const { address, end, text, from, backward, click } = range;
   const prepared = await evaluate(
     `(${inspectText})(${from}, ${text.length}, ${backward})`,
   );
@@ -125,18 +164,15 @@ async function exerciseSelection(
       });
   } else key("Enter", 13, 2);
 
-  async function position(expected) {
-    verifyPosition(
-      await evaluate(`({
-      input: document.querySelector(".byte-jump input").value,
-      collapsed: getSelection().isCollapsed,
-    })`),
-      expected,
-    );
+  async function position(expected, retained = true) {
+    const state = await evaluate(`(${readPosition})()`);
+    verifyPosition(state, expected);
+    verifyRange(state, range, retained ? expected : null);
   }
-  async function located(label, expected) {
-    await checkAddress(name + label, expected, page);
-    await position(expected);
+  async function located(label, expected, retained = true) {
+    await checkAddress(name + label, expected, page, () =>
+      position(expected, retained),
+    );
   }
   await located(" selected", address);
   if (backward) {
@@ -144,6 +180,18 @@ async function exerciseSelection(
     await located(" right", address + 1);
     key("ArrowLeft", 37);
     await located(" left", address);
+  }
+  await enter(".byte-jump button", "选区末字节");
+  await located(" final byte", end - 1);
+  await enter(".byte-jump button", "选区首字节");
+  await located(" initial byte", address);
+  if (name === "damaged") {
+    // Leave the range, then return to the very same address without
+    // intervening focus or selection changes by the driver.
+    key("ArrowLeft", 37);
+    await located(" outside", address - 1, false);
+    key("ArrowRight", 39);
+    await located(" reentered", address, false);
   }
   await enter(".source-toolbar button", "十六进制");
   await wait(
@@ -163,5 +211,6 @@ module.exports = {
   exerciseSelection,
   selectionCase,
   verifyPosition,
+  verifyRange,
   verifyReturn,
 };
