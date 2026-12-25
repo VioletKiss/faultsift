@@ -155,6 +155,7 @@ describe("desktop investigation", () => {
     fireEvent.click(last);
     const notice = await screen.findByLabelText("原文编码提示");
     expect(notice).toHaveTextContent("本段首处无效 UTF-8 · 字节 123 · 样本内");
+    expect(notice).toHaveTextContent("0xf0 · 十进制 240 · 非 ASCII 字节");
     expect(screen.getByLabelText("原文字节范围")).toHaveTextContent(
       "样本行 1–1 · 字节 [123, 125)",
     );
@@ -1023,6 +1024,61 @@ describe("desktop investigation", () => {
     ).toBeVisible();
   });
 
+  it("describes raw bytes independently of text decoding, the first invalid sequence and draft edits", async () => {
+    const bytes = [
+      0, 1, 9, 10, 13, 27, 32, 60, 126, 127, 0xe7, 0x95, 0x8c, 255,
+    ];
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      bytes,
+      sampleEnd: "13",
+      selectedEnd: 13,
+      invalidUtf8: 13,
+    }));
+    const source = screen.getByLabelText("日志原文");
+    const original = source.textContent;
+    const notice = screen.getByLabelText("原文编码提示");
+    const calls = invoke.mock.calls.length;
+    const labels = [
+      "0x00 · 十进制 0 · NUL",
+      "0x01 · 十进制 1 · ASCII 控制符",
+      "0x09 · 十进制 9 · TAB（制表符）",
+      "0x0a · 十进制 10 · LF（换行）",
+      "0x0d · 十进制 13 · CR（回车）",
+      "0x1b · 十进制 27 · ESC（转义）",
+      "0x20 · 十进制 32 · 空格",
+      "0x3c · 十进制 60 · ASCII “<”",
+      "0x7e · 十进制 126 · ASCII “~”",
+      "0x7f · 十进制 127 · DEL（删除）",
+      "0xe7 · 十进制 231 · 非 ASCII 字节",
+      "0x95 · 十进制 149 · 非 ASCII 字节",
+      "0x8c · 十进制 140 · 非 ASCII 字节",
+      "0xff · 十进制 255 · 非 ASCII 字节",
+    ];
+    for (const [index, label] of labels.entries()) {
+      locateByte(String(index));
+      const status = within(byteField().closest("form")!).getByRole("status");
+      expect(status).toHaveTextContent(label);
+      expect(status).toHaveTextContent(
+        `字节 ${index} · ${index < 13 ? "样本内" : "样本外"}`,
+      );
+      expect(notice).toHaveTextContent(labels[13]);
+      expect(source.querySelector("[data-byte-target]")?.textContent).toBe(
+        label.slice(2, 4),
+      );
+    }
+    locateByte("0");
+    fireEvent.change(byteField(), { target: { value: "9" } });
+    expect(screen.getByText(labels[0])).toBeVisible();
+    locateByte("01");
+    expect(screen.getByText(labels[0])).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+    expect(screen.queryByText(labels[0])).toBeNull();
+    expect(notice).toHaveTextContent(labels[13]);
+    expect(source.textContent).toBe(original);
+    expect(invoke).toHaveBeenCalledTimes(calls);
+  });
+
   it("validates exact byte offsets and retains a local hex target across reader round trips", async () => {
     const invoke = await openScopedSample(() => evidence);
     expect(
@@ -1129,7 +1185,9 @@ describe("desktop investigation", () => {
     expect(source.textContent).toBe("42 43");
     expect(source.querySelector("[data-byte-target]")?.textContent).toBe("43");
     expect(screen.getByText(`字节 ${offset} · 样本外`)).toBeVisible();
+    expect(screen.getByText("0x43 · 十进制 67 · ASCII “C”")).toBeVisible();
     locateByte(end.evidence.start);
+    expect(screen.getByText("0x42 · 十进制 66 · ASCII “B”")).toBeVisible();
     expect(source.querySelector("[data-byte-target]")?.textContent).toBe("42");
     expect(source).toHaveFocus();
     const request = { id: doc.id, index: 0, sample: "last", offset };

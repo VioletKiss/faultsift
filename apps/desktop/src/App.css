@@ -925,8 +925,15 @@ html:has(.patterns) {
   border-radius: 4px;
 }
 .byte-jump [role="status"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   margin-left: auto;
   font-variant-numeric: tabular-nums;
+}
+.byte-value {
+  font-family: var(--mono);
+  font-weight: 600;
 }
 .byte-jump input[aria-invalid="true"] {
   border-color: #a7352b;

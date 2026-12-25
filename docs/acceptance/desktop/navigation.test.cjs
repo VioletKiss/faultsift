@@ -69,6 +69,7 @@ test("a matching byte at the wrong position cannot satisfy a jump", () => {
   const state = {
     targets: [target],
     addressLabel: "字节 6 · 样本外",
+    byteValue: "0x31 · 十进制 49 · ASCII “1”",
     focused: true,
   };
   verifyByte(state, 6, start, end, false);
@@ -80,6 +81,9 @@ test("a matching byte at the wrong position cannot satisfy a jump", () => {
     { targets: [{ ...target, visible: false }] },
     { addressLabel: "字节 6 · 样本内" },
     { addressLabel: "字节 0 · 样本外" },
+    { byteValue: null },
+    { byteValue: "0x31 · 十进制 6 · ASCII “1”" },
+    { byteValue: "0x30 · 十进制 49 · ASCII “1”" },
     { focused: false },
   ]) {
     assert.throws(
@@ -96,11 +100,13 @@ test("a retained marker uses page-relative hex coordinates and must clear with i
   const state = {
     targets: [{ text: "95", offset: 3, visible: true }],
     addressLabel: `字节 ${start + 1} · 样本内`,
+    byteValue: "0x95 · 十进制 149 · 非 ASCII 字节",
     focused: false,
   };
   verifyByte(state, start + 1, start, end, true, false);
   const cleared = (s) => verifyByte(s, null, start, end, false);
-  cleared({ targets: [], addressLabel: null });
+  cleared({ targets: [], addressLabel: null, byteValue: null });
+  assert.throws(() => cleared({ ...state, targets: [], addressLabel: null }));
   assert.throws(() => cleared({ ...state, targets: [] }));
   assert.throws(() => cleared({ ...state, addressLabel: null }));
 });

@@ -26,7 +26,7 @@ import {
   type Summary,
 } from "./api";
 import { MinuteLocator } from "./MinuteLocator";
-import { ByteJump } from "./ByteJump";
+import { ByteJump, ByteValue } from "./ByteJump";
 import { ResultRows } from "./ResultRows";
 import { useNavigationInput } from "./useNavigationInput";
 import { stamp } from "./minute";
@@ -1507,11 +1507,16 @@ function SourcePanel({
             <ByteJump
               key={address ?? ""}
               size={doc.bytes}
-              address={address}
-              selected={
-                targetByte !== null &&
-                targetByte >= data.selectedStart &&
-                targetByte < data.selectedEnd
+              target={
+                address !== null && targetByte !== null
+                  ? {
+                      address,
+                      value: data.bytes[targetByte],
+                      selected:
+                        targetByte >= data.selectedStart &&
+                        targetByte < data.selectedEnd,
+                    }
+                  : null
               }
               locate={locateByte}
             />
@@ -1529,6 +1534,7 @@ function SourcePanel({
                     ? "样本内"
                     : "样本外"}
                 </span>
+                <ByteValue value={data.bytes[data.invalidUtf8]} />
                 <button onClick={locateInvalid}>定位原始字节</button>
               </div>
             )}

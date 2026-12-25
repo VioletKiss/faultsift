@@ -78,6 +78,7 @@ function verifyByte(state, address, start, end, inside, reveal = true) {
   if (address === null) {
     assert.equal(state.targets.length, 0);
     assert.equal(state.addressLabel, null);
+    assert.equal(state.byteValue, null);
     return;
   }
   assert(Number.isInteger(address) && start <= address && address < end);
@@ -91,6 +92,12 @@ function verifyByte(state, address, start, end, inside, reveal = true) {
   assert.equal(
     state.addressLabel,
     `字节 ${address} · ${inside ? "样本内" : "样本外"}`,
+  );
+  const prefix = `0x${target.text} · 十进制 ${fixture[address]} · `;
+  assert(
+    state.byteValue?.startsWith(prefix) &&
+      state.byteValue.length > prefix.length,
+    "located byte value",
   );
   if (reveal)
     assert(state.focused && target.visible, "byte focus and visibility");
@@ -153,7 +160,9 @@ function readEvidence() {
   return {
     tokens,
     targets,
-    addressLabel: $(".byte-jump [role=status]")?.textContent ?? null,
+    addressLabel:
+      $(".byte-jump [role=status] .byte-address")?.textContent ?? null,
+    byteValue: $(".byte-jump [role=status] .byte-value")?.textContent ?? null,
     focused: document.activeElement === source,
     control: active && {
       label: active.textContent,
