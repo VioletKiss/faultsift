@@ -2017,7 +2017,12 @@ export function Investigation({
             </p>
           </div>
           {profileInfo}
-          <button className="primary" disabled={busy} onClick={open}>
+          <button
+            className="primary"
+            disabled={busy}
+            onKeyDown={preventRepeatedEnter}
+            onClick={open}
+          >
             重新选择文件
           </button>
         </section>

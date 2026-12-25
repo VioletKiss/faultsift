@@ -6,6 +6,7 @@ import {
   useState,
 } from "react";
 import { call, desktopFailure, type Progress } from "./api";
+import { preventRepeatedEnter } from "./useNavigationInput";
 
 const pollMs = 200;
 
@@ -90,7 +91,12 @@ export function OpenProgress({
             <progress aria-label="日志扫描进度" value={percent} max={100} />
           )}
         </div>
-        <button ref={cancelButton} disabled={stopping} onClick={cancel}>
+        <button
+          ref={cancelButton}
+          disabled={stopping}
+          onKeyDown={preventRepeatedEnter}
+          onClick={cancel}
+        >
           {stopping ? "取消中…" : "取消"}
         </button>
       </div>

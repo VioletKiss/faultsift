@@ -9,6 +9,7 @@ import {
 import { call, desktopFailure, type Profile, type Summary } from "./api";
 import { Investigation } from "./Investigation";
 import { OpenProgress } from "./OpenProgress";
+import { preventRepeatedEnter } from "./useNavigationInput";
 import "./App.css";
 
 const profileLabels: Record<Profile, string> = {
@@ -34,6 +35,7 @@ export default function App() {
   const cancelButton = useRef<HTMLButtonElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const previousId = useRef(doc?.id);
+  const restored = useRef(false);
   const opening = useRef<{
     origin: HTMLElement | null;
     initial: Element | null;
@@ -63,6 +65,7 @@ export default function App() {
       // disappeared while a page loaded or the old session became stale.
       start.origin?.focus();
       if (document.activeElement === document.body) openButton.current?.focus();
+      restored.current = document.activeElement !== focused;
     }
   }, [busy, registered, doc, error]);
   const open = useCallback(
@@ -143,6 +146,7 @@ export default function App() {
       <button
         className="primary"
         ref={openButton}
+        onKeyDown={preventRepeatedEnter}
         onClick={open}
         disabled={busy}
       >
@@ -151,7 +155,19 @@ export default function App() {
     </div>
   );
   return (
-    <div className="app">
+    <div
+      className="app"
+      onFocusCapture={() => {
+        restored.current = false;
+      }}
+      onKeyDownCapture={(event) => {
+        // Ctrl+O can return to any button or form while Cancel's Enter
+        // is still down. A new press or a focus change resumes normal paging.
+        if (!restored.current || event.key !== "Enter") return;
+        if (event.repeat) preventRepeatedEnter(event);
+        else restored.current = false;
+      }}
+    >
       <header className="topbar">
         <div className="identity">
           <span className="brand-icon" aria-hidden="true">
@@ -164,7 +180,12 @@ export default function App() {
         {doc ? (
           <div className="actions">
             {controls}
-            <button ref={closeButton} onClick={close} disabled={busy}>
+            <button
+              ref={closeButton}
+              onKeyDown={preventRepeatedEnter}
+              onClick={close}
+              disabled={busy}
+            >
               {operation === "close" ? "正在关闭…" : "关闭文件"}
             </button>
           </div>
@@ -189,6 +210,7 @@ export default function App() {
           </div>
           <button
             autoFocus
+            onKeyDown={preventRepeatedEnter}
             onClick={() => {
               setError(null);
               const trigger =

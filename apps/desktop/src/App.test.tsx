@@ -4641,6 +4641,66 @@ describe("desktop investigation", () => {
     },
   );
 
+  it.each(["close", "page", "input", "moved"])(
+    "does not pass the held cancel key to the restored Ctrl+O origin (%s)",
+    async (kind) => {
+      const invoke = await openScopedSample(() => evidence);
+      const result = deferred<null>();
+      invoke.mockImplementation(async (cmd) => {
+        if (cmd === "open_log") return result.promise;
+        if (cmd === "cancel_open") result.resolve(null);
+      });
+      const close = screen.getByRole("button", { name: "关闭文件" });
+      const next = screen.getByRole("button", { name: /下一段/ });
+      const origin =
+        kind === "close" ? close : kind === "page" ? next : byteField();
+      const source = screen.getByLabelText("日志原文");
+      fireEvent.change(byteField(), { target: { value: "123" } });
+      origin.focus();
+      fireEvent.keyDown(origin, { key: "o", ctrlKey: true });
+      const cancel = await screen.findByRole("button", { name: "取消" });
+      expect(cancel).toHaveFocus();
+      expect(fireEvent.keyDown(cancel, { key: "Enter" })).toBe(true);
+      fireEvent.click(cancel);
+      if (kind === "moved") next.focus();
+      await waitFor(() => expect(cancel).not.toBeInTheDocument());
+      const repeat = { key: "Enter", repeat: true };
+      if (kind === "moved") {
+        expect(next).toHaveFocus();
+        expect(fireEvent.keyDown(next, repeat)).toBe(true);
+      } else {
+        expect(origin).toHaveFocus();
+        expect(fireEvent.keyDown(origin, repeat)).toBe(false);
+        expect(fireEvent.keyDown(origin, repeat)).toBe(false);
+        expect(
+          fireEvent.keyDown(origin, { ...repeat, isComposing: true }),
+        ).toBe(true);
+        expect(fireEvent.keyDown(origin, { key: " ", repeat: true })).toBe(
+          true,
+        );
+        if (kind === "input") {
+          next.focus();
+          expect(fireEvent.keyDown(next, repeat)).toBe(true);
+        }
+        if (kind === "page") {
+          fireEvent.keyUp(next, { key: "Enter" });
+          expect(fireEvent.keyDown(next, { key: "Enter" })).toBe(true);
+          expect(fireEvent.keyDown(next, repeat)).toBe(true);
+        }
+      }
+      expect(byteField()).toHaveValue("123");
+      expect(screen.getByLabelText("日志原文")).toBe(source);
+      expect(
+        invoke.mock.calls.filter(([cmd]) => cmd === "cancel_open"),
+      ).toHaveLength(1);
+      expect(
+        invoke.mock.calls.some(
+          ([cmd]) => cmd === "close_log" || cmd === "source_at_byte",
+        ),
+      ).toBe(false);
+    },
+  );
+
   it("samples serially, freezes exact counts during cancellation and waits for the worker", async () => {
     vi.useFakeTimers();
     const result = deferred<null>();
@@ -4726,6 +4786,7 @@ describe("desktop investigation", () => {
     await act(async () => failure.resolve());
     expect(screen.getByRole("alert")).toHaveTextContent("retry");
     expect(screen.getByRole("button", { name: "取消" })).toHaveFocus();
+    expectFreshEnter(cancel);
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(cancels).toBe(2);
     expect(screen.queryByRole("alert")).toBeNull();
@@ -5070,6 +5131,7 @@ describe("desktop investigation", () => {
     expectOriginal();
     openFile();
     expect(await screen.findByRole("alert")).toHaveTextContent("打开日志失败");
+    expectFreshEnter(screen.getByRole("button", { name: "关闭提示" }));
     expectOriginal();
     expect(screen.getByRole("button", { name: "关闭提示" })).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "关闭提示" }));
@@ -5486,6 +5548,7 @@ describe("desktop investigation", () => {
     const close = await screen.findByRole("button", { name: "关闭文件" });
     fireEvent.click(close);
     expect(await screen.findByRole("alert")).toHaveTextContent("关闭文件失败");
+    expectFreshEnter(screen.getByRole("button", { name: "关闭提示" }));
     expect(screen.getByRole("button", { name: "关闭提示" })).toHaveFocus();
     expect(screen.getByText("orders.Service")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "关闭提示" }));
@@ -5581,6 +5644,9 @@ describe("desktop investigation", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(invoke.mock.calls.some(([, args]) => args.id === "13")).toBe(false);
     const choose = screen.getByRole("button", { name: "重新选择文件" });
+    expectFreshEnter(choose);
+    expectFreshEnter(screen.getByRole("button", { name: /打开日志/ }));
+    expectFreshEnter(screen.getByRole("button", { name: "关闭文件" }));
     fireEvent.click(choose);
     await waitFor(() => expect(choose).toHaveFocus());
   });
@@ -5593,12 +5659,15 @@ describe("desktop investigation", () => {
       if (cmd === "cancel_open") result.resolve(null);
     });
     render(<App />);
-    fireEvent.click(screen.getByRole("button", { name: /打开日志/ }));
+    const landing = screen.getByRole("button", { name: /打开日志/ });
+    expectFreshEnter(landing);
+    fireEvent.click(landing);
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("button", { name: "取消" })).toBeNull();
     registration.resolve();
     const cancel = await screen.findByRole("button", { name: "取消" });
     expect(cancel).toHaveFocus();
+    expectFreshEnter(cancel);
     fireEvent.click(cancel);
     await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
     expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
