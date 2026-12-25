@@ -127,6 +127,45 @@ export default function App() {
     }
     setDoc(null);
   };
+  const fileError = error
+    ? (resume?: () => void) => (
+        <div role="alert" className="banner error">
+          <div>
+            <strong>
+              {error.operation === "close"
+                ? "关闭文件失败"
+                : doc
+                  ? "打开日志失败，未切换文件"
+                  : "打开日志失败"}
+            </strong>
+            <p>{error.message}</p>
+          </div>
+          <button
+            autoFocus
+            onKeyDown={preventRepeatedEnter}
+            onClick={() => {
+              setError(null);
+              const trigger =
+                error.operation === "open" ? openButton : closeButton;
+              trigger.current?.focus();
+            }}
+          >
+            关闭提示
+          </button>
+          {error.operation === "open" && resume && (
+            <button
+              onKeyDown={preventRepeatedEnter}
+              onClick={() => {
+                resume();
+                setError(null);
+              }}
+            >
+              返回原文
+            </button>
+          )}
+        </div>
+      )
+    : undefined;
   const controls = (
     <div className="open-controls">
       <label>
@@ -201,28 +240,7 @@ export default function App() {
           cancelButton={cancelButton}
         />
       )}
-      {error && (
-        <div role="alert" className="banner error">
-          <div>
-            <strong>
-              {error.operation === "open" ? "打开日志失败" : "关闭文件失败"}
-            </strong>
-            <p>{error.message}</p>
-          </div>
-          <button
-            autoFocus
-            onKeyDown={preventRepeatedEnter}
-            onClick={() => {
-              setError(null);
-              const trigger =
-                error.operation === "open" ? openButton : closeButton;
-              trigger.current?.focus();
-            }}
-          >
-            关闭提示
-          </button>
-        </div>
-      )}
+      {!doc && fileError?.()}
       {doc ? (
         <Investigation
           doc={doc}
@@ -230,6 +248,7 @@ export default function App() {
           title={title}
           open={open}
           busy={busy}
+          fileError={fileError}
           profileInfo={
             <p className="profile-info" aria-live="polite" aria-atomic="true">
               <span className="current-profile">

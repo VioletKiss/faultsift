@@ -2247,6 +2247,7 @@ export function Investigation({
   doc,
   open,
   busy,
+  fileError,
   title: titleRef,
   profileInfo,
 }: {
@@ -2254,6 +2255,7 @@ export function Investigation({
   open: MouseEventHandler<HTMLButtonElement>;
   title: RefObject<HTMLHeadingElement | null>;
   busy: boolean;
+  fileError?: (resume?: () => void) => ReactNode;
   profileInfo: ReactNode;
 }) {
   // App keys this subtree by session ID. A failed replacement keeps this
@@ -2293,11 +2295,12 @@ export function Investigation({
     setGroup(row);
   }
   useLayoutEffect(() => {
-    // Focus the newly mounted heading once, independently of the file read.
+    // Wait for the heading to mount or the file alert to leave the layout.
+    // Neither path depends on completion of a source read.
     if (requestedPattern.current === group?.index)
       focusAndReveal(readerHeading.current, "start");
     requestedPattern.current = null;
-  }, [group]);
+  }, [group, fileError]);
   const step: Locate = ({ start, timelinePage, patternPage }) => {
     setPosition({ bucket: start, page: timelinePage });
     setPatternPage(patternPage);
@@ -2310,6 +2313,7 @@ export function Investigation({
         : "无法继续使用当前日志";
     return (
       <main className="workbench">
+        {fileError?.()}
         <section className={`panel recovery${invalid ? " invalid" : ""}`}>
           <div role={invalid ? "alert" : "status"}>
             <p className="file-kicker">
@@ -2338,6 +2342,13 @@ export function Investigation({
   }
   return (
     <main className="workbench">
+      {fileError?.(
+        group
+          ? () => {
+              requestedPattern.current = group.index;
+            }
+          : undefined,
+      )}
       <div className="file-heading">
         <div>
           {profileInfo}

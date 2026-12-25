@@ -331,6 +331,12 @@ kbd {
   margin: auto;
   padding: 20px 24px 28px;
 }
+.workbench > .banner.error {
+  margin-bottom: 14px;
+}
+.workbench > .banner.error > div {
+  flex: 1;
+}
 html:has(.patterns) {
   scrollbar-gutter: stable;
 }
