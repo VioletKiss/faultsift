@@ -682,7 +682,11 @@ describe("desktop investigation", () => {
       const pane = await step(previous);
       expect(pane.scrollTop).toBeGreaterThan(0);
       expect(previous).toHaveAttribute("aria-disabled", "true");
+      pane.scrollTop = 0;
+      fireEvent.scroll(pane);
+      expect(home).toHaveAttribute("aria-disabled", "true");
       pane.scrollTop = 57;
+      fireEvent.scroll(pane);
       fireEvent.click(previous);
       fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
       expect(pane.scrollTop).toBe(57);
@@ -700,6 +704,126 @@ describe("desktop investigation", () => {
     } finally {
       height.mockRestore();
     }
+  });
+
+  it("tracks a scrolled first sample page without processing its bytes on scroll", async () => {
+    let reads = 0;
+    const bytes = new Proxy(Array<number>(8192).fill(65), {
+      get(array, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+        return Reflect.get(array, key, receiver);
+      },
+    });
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      bytes,
+      sampleEnd: "8192",
+      selectedEnd: bytes.length,
+    }));
+    const before = invoke.mock.calls.length;
+    const home = screen.getByRole("button", { name: "回到样本" });
+    const pane = screen.getByLabelText("日志原文");
+    expect(reads).toBeGreaterThan(0);
+    fireEvent.change(byteField(), { target: { value: "123" } });
+    expect(home).toHaveAccessibleDescription("已在样本开头");
+    for (const hex of [false, true]) {
+      pane.focus();
+      reads = 0;
+      for (const y of [1, 45, 80, 1, 0, 220]) {
+        pane.scrollTop = y;
+        fireEvent.scroll(pane);
+        expect(home).toHaveAttribute("aria-disabled", String(y === 0));
+        expect(pane).toHaveFocus();
+        expect(reads).toBe(0);
+      }
+      home.focus();
+      fireEvent.click(home);
+      expect(screen.getByLabelText("日志原文")).toBe(pane);
+      expect(pane.scrollTop).toBe(0);
+      expect(home).toHaveFocus();
+      expect(home).toHaveAccessibleDescription("已在样本开头");
+      fireEvent.click(home);
+      expect(byteField()).toHaveValue("123");
+      fireEvent.click(
+        screen.getByRole("button", { name: "十六进制", pressed: hex }),
+      );
+    }
+    expect(invoke).toHaveBeenCalledTimes(before);
+  });
+
+  it("clears a confirmed first-page range at the top without moving the pager or reading again", async () => {
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      bytes: [65, 66, 67],
+      selectedEnd: 3,
+      sampleEnd: "3",
+    }));
+    const before = invoke.mock.calls.length;
+    const home = screen.getByRole("button", { name: "回到样本" });
+    const pane = screen.getByLabelText("日志原文");
+    pane.focus();
+    window.getSelection()!.selectAllChildren(pane);
+    fireEvent.keyDown(pane, { key: "Enter", ctrlKey: true });
+    pane.scrollTop = 0;
+    fireEvent.scroll(pane);
+    expect(screen.getByText("原文选区 [0, 3) · 3 字节")).toBeVisible();
+    expect(home).toHaveAttribute("aria-disabled", "false");
+    home.focus();
+    fireEvent.click(home);
+    expect(pane.querySelector("[data-byte-target]")).toBeNull();
+    expect(screen.queryByText(/原文选区/)).toBeNull();
+    expect(byteField()).toHaveValue("");
+    expect(pane.textContent).toBe("41 42 43");
+    expect(home).toHaveFocus();
+    expect(home).toHaveAttribute("aria-disabled", "true");
+    expect(invoke).toHaveBeenCalledTimes(before);
+  });
+
+  it("returns locally after an absolute first-page read and ignores a retired pane", async () => {
+    const pending = deferred<unknown>();
+    const head = {
+      ...evidence,
+      bytes: [65, 66],
+      sampleEnd: "2",
+      selectedEnd: 2,
+    };
+    const invoke = await openScopedSample(
+      ({ page }) =>
+        page
+          ? { ...head, start: "8192", selectedEnd: 0, previous: true }
+          : head,
+      () => pending.promise,
+    );
+    const home = screen.getByRole("button", { name: "回到样本" });
+    fireEvent.click(screen.getByRole("button", { name: "末个样本" }));
+    const old = await screen.findByLabelText("日志原文");
+    old.scrollTop = 90;
+    fireEvent.scroll(old);
+    fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+    await screen.findByLabelText("日志原文");
+    locateByte("1");
+    expect(home).toHaveAttribute("aria-disabled", "true");
+    const before = invoke.mock.calls.length;
+    fireEvent.click(home);
+    await act(async () => pending.resolve({ page: 0, evidence: head }));
+    const pane = screen.getByLabelText("日志原文");
+    expect(pane.querySelector("[data-byte-target]")).toHaveTextContent("42");
+    pane.scrollTop = 60;
+    fireEvent.scroll(pane);
+    expect(home).toHaveAttribute("aria-disabled", "false");
+    home.focus();
+    fireEvent.click(home);
+    expect(screen.getByLabelText("日志原文")).toBe(pane);
+    expect(pane.scrollTop).toBe(0);
+    expect(pane.textContent).toBe("41 42");
+    expect(pane.querySelector("[data-byte-target]")).toBeNull();
+    fireEvent.scroll(old);
+    expect(home).toHaveAttribute("aria-disabled", "true");
+    expect(home).toHaveFocus();
+    expect(
+      screen.getByRole("button", { name: "末个样本", pressed: true }),
+    ).toBeVisible();
+    expect(invoke).toHaveBeenCalledTimes(before);
   });
 
   it.each(["retry", "move", "replace"])(

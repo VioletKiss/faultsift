@@ -1828,6 +1828,56 @@ function DirectionNotice({
     </div>
   );
 }
+function SampleHome({
+  source,
+  page,
+  marked,
+  onReturn,
+}: {
+  source: RefObject<HTMLPreElement | null>;
+  page: number | null;
+  marked: boolean;
+  onReturn: () => void;
+}) {
+  const button = useRef<HTMLButtonElement>(null);
+  const [scrolled, setScrolled] = useState(false);
+  // Only this control needs to render when the first line leaves the pane.
+  // Read its initial position after Previous and jump layout effects run.
+  useEffect(() => {
+    const pane = source.current;
+    if (page !== 0 || !pane) {
+      setScrolled(false);
+      return;
+    }
+    const update = () => setScrolled(pane.scrollTop > 0);
+    update();
+    pane.addEventListener("scroll", update);
+    return () => pane.removeEventListener("scroll", update);
+  }, [page, source]);
+  useLayoutEffect(() => {
+    // Removing the byte status can move the pager above the viewport.
+    if (!marked && document.activeElement === button.current)
+      button.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [marked]);
+  const available = page !== null && (page !== 0 || marked || scrolled);
+  return (
+    <button
+      ref={button}
+      aria-disabled={!available}
+      title={page === 0 && !available ? "已在样本开头" : undefined}
+      onClick={() => {
+        if (!available) return;
+        if (page === 0 && source.current) {
+          source.current.scrollTop = 0;
+          setScrolled(false);
+        }
+        onReturn();
+      }}
+    >
+      回到样本
+    </button>
+  );
+}
 type SourcePosition = { request: number | string; alignEnd?: boolean };
 function SourcePanel({
   doc,
@@ -1892,8 +1942,7 @@ function SourcePanel({
   useLayoutEffect(() => {
     if (!data && !res.error) return;
     if (reader.current) reader.current.style.minHeight = "";
-    // Previous and Return can both land on page zero. Only Previous
-    // should show the lines immediately before the page we just left.
+    // Previous should show the lines immediately before the page we left.
     if (data && source.current)
       source.current.scrollTop = alignEnd ? source.current.scrollHeight : 0;
     const active = document.activeElement;
@@ -1998,6 +2047,13 @@ function SourcePanel({
     setSample(nextSample);
     navigate({ request: destination });
   }
+  function turnPage(destination: SourcePosition) {
+    const panel = reader.current;
+    if (panel)
+      panel.style.minHeight = panel.getBoundingClientRect().height + "px";
+    setMarker(null);
+    navigate(destination);
+  }
   function pageButton(
     label: string,
     destination: SourcePosition,
@@ -2011,12 +2067,7 @@ function SourcePanel({
         aria-disabled={!available}
         title={data && !available ? boundary : undefined}
         onClick={() => {
-          if (!available) return;
-          const panel = reader.current;
-          if (panel)
-            panel.style.minHeight = panel.getBoundingClientRect().height + "px";
-          setMarker(null);
-          navigate(destination);
+          if (available) turnPage(destination);
         }}
       >
         {label}
@@ -2233,12 +2284,17 @@ function SourcePanel({
           />
         )}
         <div>
-          {pageButton(
-            "回到样本",
-            { request: 0 },
-            !!data && (page !== 0 || !!alignEnd),
-            "已在样本开头",
-          )}
+          <SampleHome
+            source={source}
+            page={data ? page : null}
+            marked={!!located}
+            onReturn={() => {
+              // A byte lookup may already have loaded page zero. Keep its
+              // absolute request key so a local return never rereads it.
+              if (page === 0) setMarker(null);
+              else turnPage({ request: 0 });
+            }}
+          />
           {data && data.sampleEndPage > 0 && (
             <button
               title="查看当前样本最后一段的结尾"
