@@ -13,7 +13,16 @@ const main = primary + ": retry exhausted\n";
 
 // Byte offsets are relative to a nonzero sample start. Both the header and
 // the suppressed branch mention the same class before the real cause.
-const prelude = Buffer.from(header("03", " INFO"));
+const prelude = Buffer.concat([
+  Buffer.from(header("03", " INFO") + " ".repeat(11)),
+  Buffer.from([0xff]),
+  Buffer.from("\u202e"),
+  Buffer.from([0xe2, 0x82]), // One truncated sequence, not two errors.
+  Buffer.from("\u061c"),
+  Buffer.from([0xff]),
+  Buffer.from("\u2069\ufffd\n"), // A literal replacement character is valid.
+]);
+assert.equal(prelude.length, 207);
 const prefix = header("17") + main + frame.repeat(650);
 const decoy = `\tSuppressed: ${cause}: ignored\n\t\tat other.run\nCaused by: `;
 const causeStart = 4 * pageSize - 9;
@@ -103,6 +112,69 @@ function verifyByte(state, address, start, end, inside, reveal = true) {
     assert(state.focused && target.visible, "byte focus and visibility");
 }
 
+function verifyNotices(state, page, hex, address) {
+  if (page !== -1) {
+    assert.deepEqual(state.notices, []);
+    assert.deepEqual(state.invalid, []);
+    return;
+  }
+
+  // Absolute byte coordinates in the prelude, independent of the page bitmap.
+  function expected(label, kind, starts, codes = []) {
+    const from = address ?? starts[0];
+    const index = starts.indexOf(address);
+    const code = (i) => (codes[i] ? " · " + codes[i] : "");
+    const origin =
+      address === null
+        ? "从首处起"
+        : index < 0
+          ? `从字节 ${address} 起`
+          : `已定位第 ${index + 1} 处${code(index)}`;
+    function button(name, i) {
+      return {
+        label: name + kind,
+        title: i < 0 ? null : `定位到字节 ${starts[i]}${code(i)}`,
+        disabled: i < 0,
+      };
+    }
+    return {
+      label,
+      summary: "本段共 3 处 · " + origin,
+      buttons: [
+        button(
+          "上一处",
+          starts.findLastIndex((at) => at < from),
+        ),
+        button(
+          "下一处",
+          starts.findIndex((at) => at > from),
+        ),
+      ],
+    };
+  }
+  assert.deepEqual(state.notices, [
+    expected(
+      "本段首处无效 UTF-8 · 字节 191 · 样本外",
+      "无效 UTF-8",
+      [191, 195, 199],
+    ),
+    expected(
+      "本段首个方向控制符 U+202E · 字节 192 · 样本外",
+      "方向控制符",
+      [192, 197, 200],
+      ["U+202E", "U+061C", "U+2069"],
+    ),
+  ]);
+  assert.equal(state.invalid.length, hex ? 1 : 0);
+  if (hex) {
+    const [first] = state.invalid;
+    assert.equal(first.offset, 191 * 3);
+    assert.equal(first.text, "ff");
+    if (address === null)
+      assert(state.focused && first.visible, "first invalid byte reveal");
+  }
+}
+
 function render(bytes, hex) {
   if (!bytes.length) return "";
   return hex ? bytes.toString("hex").match(/../g).join(" ") : bytes.toString();
@@ -115,8 +187,8 @@ function readEvidence() {
   const mark = $(".source-text mark");
   const active = $(".source-nav button:focus");
   const rect = active?.getBoundingClientRect();
-  const targets = [...source.querySelectorAll("[data-byte-target]")].map(
-    (node) => {
+  const markers = (selector) =>
+    [...source.querySelectorAll(selector)].map((node) => {
       const range = document.createRange();
       range.selectNodeContents(source);
       range.setEndBefore(node);
@@ -134,8 +206,18 @@ function readEvidence() {
           r.left >= Math.max(0, box.left) - 1 &&
           r.right <= Math.min(innerWidth, box.right) + 1,
       };
-    },
-  );
+    });
+  const notices = [
+    ...document.querySelectorAll(".encoding-notice, .direction-notice"),
+  ].map((notice) => ({
+    label: notice.querySelector(":scope > span")?.textContent,
+    summary: notice.querySelector("[aria-live]")?.textContent,
+    buttons: [...notice.querySelectorAll("[role=group] button")].map((b) => ({
+      label: b.getAttribute("aria-label"),
+      title: b.getAttribute("title"),
+      disabled: b.disabled,
+    })),
+  }));
   const tokens = [...mark.querySelectorAll("[data-class]")].map((node) => {
     const range = document.createRange();
     range.selectNodeContents(mark);
@@ -159,7 +241,9 @@ function readEvidence() {
   });
   return {
     tokens,
-    targets,
+    targets: markers("[data-byte-target]"),
+    invalid: markers("[data-invalid-byte]"),
+    notices,
     addressLabel:
       $(".byte-jump [role=status] .byte-address")?.textContent ?? null,
     byteValue: $(".byte-jump [role=status] .byte-value")?.textContent ?? null,
@@ -544,6 +628,7 @@ async function verifyNavigation({ socket, evaluate }, pick, checks, lock) {
       address >= sampleStart && address < sampleEnd,
       reveal,
     );
+    verifyNotices(state, page, hex, address);
     if (address !== null) {
       const relative = address - sampleStart;
       assert.equal(
@@ -650,13 +735,16 @@ async function verifyNavigation({ socket, evaluate }, pick, checks, lock) {
     );
     pressEnter();
   }
-  async function locate(name, address, page) {
-    await submitByte(address);
+  async function checkAddress(name, address, page) {
     await wait(
       name,
       `document.querySelector('.byte-jump [role=status]')?.textContent.startsWith('字节 ${address} ·')`,
     );
     await check(name, "17", { page, hex: true, address });
+  }
+  async function locate(name, address, page) {
+    await submitByte(address);
+    await checkAddress(name, address, page);
   }
   const nested = prelude.length + causeStart + 2;
   await locate("inside cause", nested, 3);
@@ -677,6 +765,27 @@ async function verifyNavigation({ socket, evaluate }, pick, checks, lock) {
   await wait("past EOF", "!!document.querySelector('.byte-jump [role=alert]')");
   await check("reject past EOF", "17", retained);
   await locate("file start", 0, -1);
+  async function noticeJump(selector, label, address) {
+    await enter(selector, label);
+    await checkAddress(`${selector} ${label} ${address}`, address, -1);
+  }
+  const invalid = ".invalid-steps button";
+  const direction = ".direction-steps button";
+  await noticeJump(invalid, "下一处", 191);
+  await locate("inside malformed sequence", 196, -1);
+  await noticeJump(invalid, "上一处", 195);
+  await noticeJump(direction, "下一处", 197);
+  await noticeJump(direction, "上一处", 192);
+  await noticeJump(invalid, "上一处", 191);
+  await noticeJump(invalid, "下一处", 195);
+  await noticeJump(invalid, "下一处", 199);
+  await noticeJump(direction, "下一处", 200);
+  await enter(".encoding-notice > button", "定位原始字节");
+  await check("first invalid byte", "17", { page: -1, hex: true });
+  await enter(".source-toolbar button", "十六进制");
+  await check("notice text", "17", { page: -1 });
+  await noticeJump(direction, "下一处", 197);
+  await noticeJump(".direction-notice > button", "定位方向控制符", 192);
   await enter(".source-nav button", "回到样本");
   await check("clear marker on return", "17", {
     hex: true,
@@ -742,6 +851,7 @@ module.exports = {
   expectedPage,
   recordInput,
   verifyByte,
+  verifyNotices,
   verifyRead,
   verifyTransfer,
   verifyNavigation,

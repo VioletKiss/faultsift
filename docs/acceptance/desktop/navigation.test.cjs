@@ -10,6 +10,7 @@ const {
   expectedPage,
   recordInput,
   verifyByte,
+  verifyNotices,
   verifyRead,
   verifyTransfer,
 } = require("./navigation.cjs");
@@ -25,6 +26,15 @@ function scratch(t) {
 test("the fixture is small and spans multiple nominal source pages", () => {
   assert(Buffer.isBuffer(fixture));
   assert(fixture.length > 8192 && fixture.length < 128 * 1024);
+});
+
+test("the prelude interleaves malformed chunks and controls before a literal U+FFFD", () => {
+  const { sampleStart } = expectedPage(-1);
+  assert.equal(sampleStart, 207);
+  assert.equal(
+    fixture.subarray(191, sampleStart).toString("hex"),
+    "ffe280aee282d89cffe281a9efbfbd0a",
+  );
 });
 
 test("the page ranges cover the file and keep the split UTF-8 character intact", () => {
@@ -110,6 +120,95 @@ test("a retained marker uses page-relative hex coordinates and must clear with i
   assert.throws(() => cleared({ ...state, targets: [], addressLabel: null }));
   assert.throws(() => cleared({ ...state, targets: [] }));
   assert.throws(() => cleared({ ...state, addressLabel: null }));
+});
+
+const firstInvalid = { offset: 191 * 3, text: "ff", visible: true };
+const invalidLabel = "本段首处无效 UTF-8 · 字节 191 · 样本外";
+const controlLabel = "本段首个方向控制符 U+202E · 字节 192 · 样本外";
+function step(label, title) {
+  return { label, title, disabled: title === null };
+}
+
+test("the control at 197 follows one malformed chunk starting at 195", () => {
+  const invalid = {
+    label: invalidLabel,
+    summary: "本段共 3 处 · 从字节 197 起",
+    buttons: [
+      step("上一处无效 UTF-8", "定位到字节 195"),
+      step("下一处无效 UTF-8", "定位到字节 199"),
+    ],
+  };
+  const control = {
+    label: controlLabel,
+    summary: "本段共 3 处 · 已定位第 2 处 · U+061C",
+    buttons: [
+      step("上一处方向控制符", "定位到字节 192 · U+202E"),
+      step("下一处方向控制符", "定位到字节 200 · U+2069"),
+    ],
+  };
+  const check = (notices) =>
+    verifyNotices({ notices, invalid: [firstInvalid] }, -1, true, 197);
+  check([invalid, control]);
+  for (const notices of [
+    [invalid],
+    [control],
+    [{ ...invalid, summary: "本段共 4 处 · 从字节 197 起" }, control],
+    [invalid, { ...control, summary: "本段共 3 处 · 已定位第 1 处 · U+061C" }],
+    [invalid, { ...control, label: controlLabel.replace("样本外", "样本内") }],
+  ]) {
+    assert.throws(() => check(notices), { code: "ERR_ASSERTION" });
+  }
+  for (const [notice, button, patch] of [
+    [0, 0, { title: "定位到字节 196" }],
+    [0, 1, { disabled: true }],
+    [1, 0, { label: "下一处方向控制符" }],
+    [1, 1, { title: "定位到字节 200 · U+202E" }],
+  ]) {
+    const notices = structuredClone([invalid, control]);
+    Object.assign(notices[notice].buttons[button], patch);
+    assert.throws(() => check(notices), { code: "ERR_ASSERTION" });
+  }
+});
+
+test("first-invalid reveal requires the exact visible marker and clears off page", () => {
+  const summary = "本段共 3 处 · 从首处起";
+  const notices = [
+    {
+      label: invalidLabel,
+      summary,
+      buttons: [
+        step("上一处无效 UTF-8", null),
+        step("下一处无效 UTF-8", "定位到字节 195"),
+      ],
+    },
+    {
+      label: controlLabel,
+      summary,
+      buttons: [
+        step("上一处方向控制符", null),
+        step("下一处方向控制符", "定位到字节 197 · U+061C"),
+      ],
+    },
+  ];
+  const state = { notices, invalid: [firstInvalid], focused: true };
+  const check = (patch, page = -1, hex = true) =>
+    verifyNotices({ ...state, ...patch }, page, hex, null);
+  check({});
+  check({ invalid: [] }, -1, false);
+  check({ notices: [], invalid: [] }, 0);
+  assert.throws(() => check({}, -1, false));
+  assert.throws(() => check({ invalid: [] }, 0));
+  assert.throws(() => check({ notices: [] }, 0));
+  for (const patch of [
+    { focused: false },
+    { invalid: [] },
+    { invalid: [firstInvalid, firstInvalid] },
+    { invalid: [{ ...firstInvalid, visible: false }] },
+    { invalid: [{ ...firstInvalid, offset: 199 * 3 }] },
+    { invalid: [{ ...firstInvalid, text: "fe" }] },
+  ]) {
+    assert.throws(() => check(patch), { code: "ERR_ASSERTION" });
+  }
 });
 
 for (const retry of [true, false]) {
