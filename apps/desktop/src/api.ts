@@ -106,6 +106,7 @@ export type Evidence = {
   selectedStart: number;
   selectedEnd: number;
   invalidUtf8: number | null;
+  directionControl: { index: number; codePoint: number } | null;
   sampleEndPage: number;
   sampleMinute: ActivityMinute | null;
   sampleTime: string | null;

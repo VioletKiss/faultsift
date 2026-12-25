@@ -955,7 +955,8 @@ html:has(.patterns) {
 .source-ranges small {
   font-size: 0.8rem;
 }
-.encoding-notice {
+.encoding-notice,
+.direction-notice {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -966,7 +967,12 @@ html:has(.patterns) {
   color: #82233d;
   background: #fff0f2;
 }
-.encoding-notice button {
+.direction-notice {
+  color: #734409;
+  background: #fff4d9;
+}
+.encoding-notice button,
+.direction-notice button {
   margin-left: auto;
   padding: 4px 8px;
   color: inherit;

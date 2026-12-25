@@ -832,6 +832,89 @@ fn evidence_reports_invalid_utf8_in_context_before_and_after_the_sample() {
 }
 
 #[test]
+fn evidence_reports_the_first_direction_control_by_utf8_byte_index() {
+    let prefix = row(0, "L", "多字节");
+    for code in [
+        0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068,
+        0x2069,
+    ] {
+        let log = format!("{prefix}{}\u{200e}", char::from_u32(code).unwrap());
+        let f = Fixture::new(log.as_bytes());
+        let page = f.document().evidence(0, Sample::First, 0).unwrap();
+        assert_eq!(page.bytes, log.as_bytes());
+        assert_eq!(page.invalid_utf8, None);
+        let wire = tauri::ipc::InvokeError::from(page).0;
+        assert_eq!(
+            wire["directionControl"]["index"],
+            prefix.len(),
+            "U+{code:04X}"
+        );
+        assert_eq!(wire["directionControl"]["codePoint"], code);
+    }
+}
+
+#[test]
+fn evidence_ignores_rtl_text_nearby_marks_and_malformed_lookalikes() {
+    let mut log = row(0, "L", "שלום عربي \\u202e").into_bytes();
+    log.extend_from_slice(
+        "\u{61b}\u{61d}\u{200d}\u{2010}\u{2029}\u{202f}\u{2065}\u{206a}".as_bytes(),
+    );
+    let invalid = log.len();
+    log.extend_from_slice(b"\xe2\x80\xff\xae\xd8\x00\x9c\xe2\x81");
+    let f = Fixture::new(&log);
+    let page = f.document().evidence(0, Sample::First, 0).unwrap();
+    assert_eq!(page.invalid_utf8, Some(invalid));
+    let wire = tauri::ipc::InvokeError::from(page).0;
+    assert!(wire.get("directionControl").unwrap().is_null());
+}
+
+#[test]
+fn direction_controls_in_context_keep_original_indices_around_invalid_bytes() {
+    let mut log = "\u{061c}".as_bytes().to_vec();
+    log.extend_from_slice(b"\xff\n");
+    let anchor = log.len();
+    let selected = row(0, "L", "valid");
+    log.extend_from_slice(selected.as_bytes());
+    log.extend_from_slice(row(1, "M", "next").as_bytes());
+    let invalid = log.len() - anchor;
+    log.extend_from_slice(b"\xff\xe2\x82");
+    let index = log.len() - anchor;
+    log.extend_from_slice("\u{2069}".as_bytes());
+    let f = Fixture::new(&log);
+    let d = f.document();
+    let before = d.evidence(0, Sample::First, -1).unwrap();
+    assert_eq!(before.selected_start, before.bytes.len());
+    assert_eq!(before.direction_control.unwrap().index, 0);
+    assert_eq!(before.invalid_utf8, Some("\u{061c}".len()));
+    let page = d.evidence(0, Sample::First, 0).unwrap();
+    assert_eq!(page.selected_end, selected.len());
+    assert_eq!(page.invalid_utf8, Some(invalid));
+    let control = page.direction_control.unwrap();
+    assert_eq!(control.index, index);
+    assert_eq!(control.code_point, 0x2069);
+}
+
+#[test]
+fn direction_control_crossing_a_nominal_edge_belongs_only_to_the_adjusted_page() {
+    let mut log = row(0, "L", "failed").into_bytes();
+    log.resize(8190, b'a');
+    log.extend_from_slice("\u{202e}".as_bytes());
+    let f = Fixture::new(&log);
+    let d = f.document();
+    let first = d.evidence(0, Sample::First, 0).unwrap();
+    assert_eq!(first.bytes, &log[..8190]);
+    assert!(first.direction_control.is_none());
+    let found = d.source_at_byte(0, Sample::First, "8191").unwrap();
+    assert_eq!(found.page, 1);
+    assert_eq!(found.evidence.start, "8190");
+    assert_eq!(found.evidence.bytes, &log[8190..]);
+    assert_eq!(found.evidence.invalid_utf8, None);
+    let control = found.evidence.direction_control.unwrap();
+    assert_eq!(control.index, 0);
+    assert_eq!(control.code_point, 0x202e);
+}
+
+#[test]
 fn evidence_pages_are_byte_exact_across_unicode_binary_and_long_events() {
     let prefix = b"unheaded\n";
     let mut file = prefix.to_vec();

@@ -263,10 +263,17 @@ pub(crate) struct LocatedEvidence {
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct DirectionControl {
+    pub index: usize,
+    pub code_point: u32,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Evidence {
     pub start: String,
     pub bytes: Vec<u8>,
     pub invalid_utf8: Option<usize>,
+    pub direction_control: Option<DirectionControl>,
     pub sample_start: String,
     pub sample_end: String,
     pub selected_start: usize,
@@ -638,9 +645,11 @@ impl Document {
         }
         let mut bytes = vec![0; (end - start) as usize];
         self.snapshot.read_at(ByteOffset::new(start), &mut bytes)?;
+        let (invalid_utf8, direction_control) = text_notices(&bytes);
         Ok(Evidence {
             start: start.to_string(),
-            invalid_utf8: std::str::from_utf8(&bytes).err().map(|e| e.valid_up_to()),
+            invalid_utf8,
+            direction_control,
             bytes,
             sample_start: anchor.to_string(),
             sample_end: sample_end.to_string(),
@@ -657,6 +666,44 @@ impl Document {
             next: end < len,
         })
     }
+}
+
+// Use byte indices in the adjusted page. A lossy string would shift offsets
+// after malformed sequences, which can occur on either side of a control.
+fn text_notices(bytes: &[u8]) -> (Option<usize>, Option<DirectionControl>) {
+    let mut invalid = None;
+    let mut direction = None;
+    let mut start = 0;
+    for chunk in bytes.utf8_chunks() {
+        let valid = chunk.valid();
+        if direction.is_none() && !valid.is_ascii() {
+            // Unicode 17 PropList.txt, Bidi_Control.
+            direction = valid
+                .char_indices()
+                .find(|&(_, ch)| {
+                    matches!(
+                        ch,
+                        '\u{061c}'
+                            | '\u{200e}'..='\u{200f}'
+                            | '\u{202a}'..='\u{202e}'
+                            | '\u{2066}'..='\u{2069}'
+                    )
+                })
+                .map(|(index, ch)| DirectionControl {
+                    index: start + index,
+                    code_point: u32::from(ch),
+                });
+        }
+        start += valid.len();
+        if !chunk.invalid().is_empty() {
+            invalid.get_or_insert(start);
+            if direction.is_some() {
+                break;
+            }
+            start += chunk.invalid().len();
+        }
+    }
+    (invalid, direction)
 }
 
 // Preserve the header's wall clock. The separate timeline target may use UTC.

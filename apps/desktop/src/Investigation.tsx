@@ -1359,6 +1359,30 @@ function ExceptionDetail({
     </aside>
   );
 }
+function DirectionNotice({
+  data,
+  locate,
+}: {
+  data: Evidence;
+  locate: (offset: string) => void;
+}) {
+  if (!data.directionControl) return null;
+  const { index, codePoint } = data.directionControl;
+  const offset = (BigInt(data.start) + BigInt(index)).toString();
+  const code = "U+" + codePoint.toString(16).toUpperCase().padStart(4, "0");
+  return (
+    <div className="direction-notice" role="note" aria-label="原文方向提示">
+      <span>
+        本段首个方向控制符 <code>{code}</code> · 字节 {offset} ·{" "}
+        {index >= data.selectedStart && index < data.selectedEnd
+          ? "样本内"
+          : "样本外"}
+      </span>
+      <span>文字显示顺序可能与存储顺序不同。</span>
+      <button onClick={() => locate(offset)}>定位方向控制符</button>
+    </div>
+  );
+}
 function SourcePanel({
   doc,
   group,
@@ -1607,6 +1631,7 @@ function SourcePanel({
                 <button onClick={locateInvalid}>定位原始字节</button>
               </div>
             )}
+            <DirectionNotice data={data} locate={locateByte} />
             <Original
               data={data}
               hex={hex}

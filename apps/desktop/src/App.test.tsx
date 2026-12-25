@@ -74,6 +74,7 @@ const evidence = {
   sampleEnd: "1",
   bytes: [65],
   invalidUtf8: null,
+  directionControl: null,
   selectedStart: 0,
   selectedEnd: 1,
   sampleEndPage: 0,
@@ -193,6 +194,90 @@ describe("desktop investigation", () => {
       "样本行 1–1 · 字节 [0, 3)",
     );
     expect(screen.queryByLabelText("原文编码提示")).toBeNull();
+  });
+
+  it("locates a direction control past malformed bytes without changing the source or rereading it", async () => {
+    const start = 9007199254740993n;
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      start: String(start),
+      sampleStart: String(start),
+      sampleEnd: String(start + 8n),
+      bytes: [255, 231, 149, 140, 226, 128, 174, 65],
+      invalidUtf8: 0,
+      directionControl: { index: 4, codePoint: 0x202e },
+      selectedEnd: 8,
+      messageSpan: { start: 1, end: 7 },
+    }));
+    const calls = invoke.mock.calls.length;
+    const source = screen.getByLabelText("日志原文");
+    const text = "\ufffd界\u202eA";
+    expect(source.textContent).toBe(text);
+    const notice = screen.getByLabelText("原文方向提示");
+    expect(notice).toHaveTextContent(
+      "本段首个方向控制符 U+202E · 字节 9007199254740997 · 样本内",
+    );
+    expect(notice).toHaveTextContent("文字显示顺序可能与存储顺序不同");
+    expect(notice.textContent).not.toContain("\u202e");
+    const locate = within(notice).getByRole("button", {
+      name: "定位方向控制符",
+    });
+    for (let i = 0; i < 2; i++) {
+      locate.focus();
+      fireEvent.click(locate);
+      expect(source).toHaveFocus();
+      expect(byteField()).toHaveValue("9007199254740997");
+      expect(source.textContent).toBe("ff e7 95 8c e2 80 ae 41");
+      expect(
+        source.querySelector("mark [data-message] [data-byte-target]"),
+      ).toHaveTextContent("e2");
+      expect(source.querySelector("[data-invalid-byte]")).toHaveTextContent(
+        "ff",
+      );
+    }
+    fireEvent.keyDown(source, { key: "ArrowRight" });
+    expect(source.querySelector("[data-byte-target]")).toHaveTextContent("80");
+    fireEvent.click(screen.getByRole("button", { name: "定位原始字节" }));
+    expect(source.querySelector("[data-byte-target]")).toBeNull();
+    expect(notice).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+    expect(source.textContent).toBe(text);
+    expect(invoke).toHaveBeenCalledTimes(calls);
+  });
+
+  it("clears direction metadata on a failed context read and discards late retry results", async () => {
+    const late = deferred<unknown>();
+    let attempts = 0;
+    const page = {
+      ...evidence,
+      bytes: [65, 0xd8, 0x9c],
+      directionControl: { index: 1, codePoint: 0x061c },
+    };
+    const invoke = await openScopedSample(({ sample, page: number }) => {
+      if (sample === "last") return evidence;
+      if (!number) return page;
+      if (++attempts === 1) throw temporary;
+      return late.promise;
+    });
+    const calls = invoke.mock.calls.length;
+    expect(screen.getByLabelText("原文方向提示")).toHaveTextContent(
+      "U+061C · 字节 1 · 样本外",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "定位方向控制符" }));
+    const source = screen.getByLabelText("日志原文");
+    expect(source.querySelector("mark")).toHaveTextContent("41");
+    expect(source.querySelector("[data-byte-target]")).toHaveTextContent("d8");
+    expect(invoke).toHaveBeenCalledTimes(calls);
+    fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+    expect(screen.queryByLabelText("原文方向提示")).toBeNull();
+    const retry = await screen.findByRole("button", { name: "重试读取原文" });
+    expect(screen.queryByLabelText("原文方向提示")).toBeNull();
+    fireEvent.click(retry);
+    fireEvent.click(screen.getByRole("button", { name: "末个样本" }));
+    const current = await screen.findByLabelText("日志原文");
+    await act(async () => late.resolve(page));
+    expect(screen.queryByLabelText("原文方向提示")).toBeNull();
+    expect(current.textContent).toBe("41");
   });
 
   it("clears a context warning during loading, failure and successful retry", async () => {
