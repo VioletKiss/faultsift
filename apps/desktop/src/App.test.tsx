@@ -3754,6 +3754,99 @@ describe("desktop investigation", () => {
     expect(screen.queryByLabelText("日志原文")).toBeNull();
   });
 
+  it("skips reader controls without resetting scroll and reveals a confirmed byte despite an invalid draft", async () => {
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      bytes: [0xe7, 0x95, 0x8c, 65],
+      selectedEnd: 4,
+      sampleEnd: "4",
+    }));
+    const before = invoke.mock.calls.length;
+    const row = resultRows("故障模式列表")[0];
+    const source = screen.getByLabelText("日志原文");
+    const mode = screen.getByRole("button", { name: "十六进制" });
+    function skip(name: string) {
+      fireEvent.keyDown(row, { key: "Enter", ctrlKey: true });
+      expect(screen.getByRole("heading", { name: "原文上下文" })).toHaveFocus();
+      const button = screen.getByRole("button", { name });
+      button.focus();
+      expectFreshEnter(button);
+      fireEvent.click(button);
+      expect(source).toHaveFocus();
+    }
+    for (const hex of [false, true]) {
+      source.scrollTop = 80;
+      skip("跳到原文");
+      expect(source.scrollTop).toBe(80);
+      expect(mode).toHaveAttribute("aria-pressed", String(hex));
+      fireEvent.click(mode);
+    }
+    source.focus();
+    window.getSelection()!.selectAllChildren(source);
+    fireEvent.keyDown(source, { key: "Enter", ctrlKey: true });
+    fireEvent.keyDown(source, { key: "ArrowRight" });
+    const marker = source.querySelector("[data-byte-target]")!;
+    expect(marker).toHaveTextContent("95");
+    const box = vi
+      .spyOn(source, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(0, 200, 500, 200));
+    const byte = vi
+      .spyOn(marker, "getBoundingClientRect")
+      .mockImplementation(() => new DOMRect(0, 300 - source.scrollTop, 15, 15));
+    try {
+      source.scrollTop = 420;
+      locateByte("01");
+      expect(byteField()).toHaveAttribute("aria-invalid", "true");
+      skip("跳到标记");
+      expect(byteField()).toHaveValue("01");
+      expect(byteField()).toHaveAttribute("aria-invalid", "true");
+      expect(marker.getBoundingClientRect().top).toBeGreaterThanOrEqual(200);
+      expect(marker.getBoundingClientRect().bottom).toBeLessThanOrEqual(400);
+      expect(screen.getByText("U+754C · 第 2/3 字节")).toBeVisible();
+      expect(screen.getByText("原文选区 [0, 4) · 4 字节")).toBeVisible();
+    } finally {
+      box.mockRestore();
+      byte.mockRestore();
+    }
+    fireEvent.keyDown(source, { key: "ArrowRight" });
+    expect(byteField()).toHaveValue("2");
+    fireEvent.keyDown(source, { key: "Escape" });
+    expect(row).toHaveFocus();
+    expect(invoke).toHaveBeenCalledTimes(before);
+  });
+
+  it("skips to retry without activating it and ignores missing and retired source destinations", async () => {
+    const late = deferred<unknown>();
+    let reads = 0;
+    const invoke = await openScopedSample(({ sample, page }) => {
+      if (sample === "last") throw { kind: "other", message: "无法读取" };
+      if (!page) return evidence;
+      if (++reads === 1) throw temporary;
+      return late.promise;
+    });
+    const before = invoke.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+    const retry = await screen.findByRole("button", { name: "重试读取原文" });
+    const skip = screen.getByRole("button", { name: "跳到重试" });
+    skip.focus();
+    fireEvent.click(skip);
+    expect(retry).toHaveFocus();
+    expectFreshEnter(retry);
+    expect(reads).toBe(1);
+    fireEvent.click(retry);
+    expect(screen.getByRole("button", { name: "跳到原文" })).toBeDisabled();
+    const last = screen.getByRole("button", { name: "末个样本" });
+    last.focus();
+    fireEvent.click(last);
+    await screen.findByText("无法读取");
+    await act(async () => late.resolve(evidence));
+    expect(last).toHaveFocus();
+    expect(screen.getByRole("button", { name: "跳到原文" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "跳到重试" })).toBeNull();
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+    expect(invoke).toHaveBeenCalledTimes(before + 3);
+  });
+
   it("returns from the reader on Escape without disturbing selection, input drafts or evidence", async () => {
     const invoke = await openScopedSample(({ page }) => ({
       ...evidence,
@@ -3913,12 +4006,14 @@ describe("desktop investigation", () => {
     const reader = () => screen.getByRole("heading", { name: "原文上下文" });
     expect(reader()).toHaveFocus();
     expect(screen.queryByLabelText("日志原文")).toBeNull();
+    expect(screen.getByRole("button", { name: "跳到原文" })).toBeDisabled();
     expect(view).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "返回所选模式" }));
     expect(first).toHaveFocus();
     await act(async () => pending.resolve(evidence));
     expect(first).toHaveFocus();
     expect(screen.getByLabelText("日志原文")).toHaveTextContent("A");
+    expect(screen.getByRole("button", { name: "跳到原文" })).toBeEnabled();
 
     act(() => second.focus());
     fireEvent.click(second);
@@ -3928,6 +4023,7 @@ describe("desktop investigation", () => {
     expect(reader()).toHaveFocus();
     await screen.findByRole("button", { name: "重试读取原文" });
     expect(reader()).toHaveFocus();
+    expect(screen.getByRole("button", { name: "跳到重试" })).toBeEnabled();
     expect(second).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(screen.getByRole("button", { name: "返回所选模式" }));
     expect(second).toHaveFocus();

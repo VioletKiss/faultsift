@@ -2033,6 +2033,7 @@ function SourcePanel({
     event.preventDefault();
     returnToPattern();
   }
+  const canRetry = res.error?.kind === "retryable";
   return (
     <section className="panel evidence" onKeyDown={handleReturn}>
       <header>
@@ -2047,6 +2048,19 @@ function SourcePanel({
               onClick={returnToPattern}
             >
               返回所选模式 <kbd aria-hidden="true">Esc</kbd>
+            </button>
+            <button
+              disabled={!data && !canRetry}
+              onKeyDown={preventRepeatedEnter}
+              onClick={() => {
+                if (located) revealSource(source.current, "byte", true);
+                else
+                  focusAndReveal(
+                    canRetry ? retryButton.current : source.current,
+                  );
+              }}
+            >
+              {located ? "跳到标记" : canRetry ? "跳到重试" : "跳到原文"}
             </button>
           </div>
           <p>
