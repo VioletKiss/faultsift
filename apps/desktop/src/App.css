@@ -791,6 +791,15 @@ html:has(.patterns) {
   color: #542f22;
   font-family: var(--mono);
 }
+.class-edges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.class-edges button:last-child {
+  flex-shrink: 0;
+}
 .logger-detail strong,
 .message-detail strong {
   color: #20324a;

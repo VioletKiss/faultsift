@@ -202,9 +202,12 @@ struct ExceptionPreview {
     partial: bool,
 }
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ClassPreview {
     name: String,
     page: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end_page: Option<u64>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -468,12 +471,11 @@ impl Document {
         range: Option<ByteRange>,
     ) -> Reply<Option<ClassPreview>> {
         let Some(class) = range else { return Ok(None) };
-        if class.offset() < first.offset() || class.end() > first.end() || class.is_empty() {
-            return Err("异常类超出首样本范围".into());
-        }
+        let (page, end_page) = class_pages(first, class)?;
         Ok(Some(ClassPreview {
             name: self.preview(range, PREVIEW_BYTES)?,
-            page: (class.offset().get() - first.offset().get()) / CHUNK,
+            page,
+            end_page,
         }))
     }
     pub fn groups(&self, bucket: Option<i64>, page: usize) -> Reply<PatternPage> {
@@ -772,6 +774,17 @@ fn sample_end_page(length: u64) -> u64 {
     length.saturating_sub(1) / CHUNK
 }
 
+fn class_pages(first: ByteRange, class: ByteRange) -> Reply<(u64, Option<u64>)> {
+    if class.offset() < first.offset() || class.end() > first.end() || class.is_empty() {
+        return Err("异常类超出首样本范围".into());
+    }
+    // ASCII class bytes cannot move across a UTF-8 page adjustment.
+    let page = (class.offset().get() - first.offset().get()) / CHUNK;
+    let end = sample_end_page(class.end().get() - first.offset().get());
+    let truncated = class.length().get() > PREVIEW_BYTES as u64;
+    Ok((page, (truncated || page != end).then_some(end)))
+}
+
 fn parse_offset(input: &str, len: u64) -> Reply<u64> {
     if input.len() > 20
         || (input.len() > 1 && input.starts_with('0'))
@@ -902,6 +915,16 @@ mod tests {
         assert_eq!(sample_end_page(2 * CHUNK), 1);
         assert_eq!(sample_end_page((1_u64 << 53) + 1), 1_u64 << 40);
         assert_eq!(sample_end_page(u64::MAX), (1_u64 << 51) - 1);
+    }
+
+    #[test]
+    fn class_pages_keep_exact_relative_offsets_up_to_u64_max() {
+        let first = ByteRange::new(CHUNK.into(), (u64::MAX - CHUNK).into()).unwrap();
+        let class = ByteRange::new((u64::MAX - CHUNK).into(), CHUNK.into()).unwrap();
+        assert_eq!(
+            class_pages(first, class).unwrap(),
+            ((1_u64 << 51) - 3, Some((1_u64 << 51) - 2))
+        );
     }
 
     #[test]

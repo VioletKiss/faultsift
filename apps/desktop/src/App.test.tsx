@@ -876,6 +876,7 @@ describe("desktop investigation", () => {
     );
     const source = await screen.findByLabelText("日志原文");
     expect(source.textContent).toBe("界AB C�C");
+    expect(screen.queryByRole("button", { name: /类名末尾/ })).toBeNull();
     expect(source.querySelector("[data-class=primary]")?.textContent).toBe(
       "AB",
     );
@@ -918,6 +919,142 @@ describe("desktop investigation", () => {
     expect(
       invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
     ).toHaveLength(1);
+  });
+
+  it("reveals a truncated primary class end on page zero without reloading or keeping a byte marker", async () => {
+    const prefix = "A".repeat(192);
+    const bytes = [...new TextEncoder().encode(prefix + "Z: failed")];
+    const invoke = await openScopedSample(
+      () => ({
+        ...evidence,
+        bytes,
+        selectedEnd: bytes.length,
+        sampleEnd: String(bytes.length),
+        classSpans: [{ kind: "primary", start: 0, end: 193 }],
+      }),
+      undefined,
+      {
+        ...group,
+        exception: {
+          primary: { name: prefix + "…", page: 0, endPage: 0 },
+          cause: null,
+          partial: true,
+        },
+      },
+    );
+    const detail = screen.getByLabelText("模式异常信息");
+    expect(detail).toHaveTextContent("异常链部分识别");
+    expect(within(detail).getAllByRole("button")).toHaveLength(2);
+    const link = within(detail).getByRole("button", {
+      name: "定位首个样本主异常类名末尾",
+    });
+    const source = screen.getByLabelText("日志原文");
+    const before = invoke.mock.calls.length;
+    const token = source.querySelector("[data-class=primary]")!;
+    vi.spyOn(source, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 100, 60),
+    );
+    vi.spyOn(token, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 100, 400),
+    );
+    fireEvent.click(link);
+    expect(source).toHaveFocus();
+    expect(source.scrollTop).toBeGreaterThanOrEqual(340);
+    expect(token.textContent).toBe(prefix + "Z");
+    locateByte("191");
+    expect(source.querySelector("[data-byte-target]")).toBeInTheDocument();
+    fireEvent.click(link);
+    expect(source).toHaveFocus();
+    expect(source.querySelector("[data-byte-target]")).toBeNull();
+    expect(byteField()).toHaveValue("");
+    expect(source.querySelector("[data-class=primary]")?.textContent).toMatch(
+      /41 5a$/,
+    );
+    expect(invoke).toHaveBeenCalledTimes(before);
+  });
+
+  it("uses the split cause end in the first sample across retry, late errors and moved focus", async () => {
+    const retired = deferred<void>();
+    const ready = deferred<void>();
+    let attempts = 0;
+    const invoke = await openScopedSample(
+      async ({ sample, page }) => {
+        if (sample === "last" || page === 0) return evidence;
+        if (page === 2)
+          return {
+            ...evidence,
+            bytes: [66],
+            classSpans: [{ kind: "cause", start: 0, end: 1 }],
+          };
+        if (++attempts === 1) {
+          await retired.promise;
+          throw expired;
+        }
+        if (attempts === 2) throw temporary;
+        await ready.promise;
+        return {
+          ...evidence,
+          bytes: [67, 58],
+          selectedEnd: 2,
+          classSpans: [{ kind: "cause", start: 0, end: 1 }],
+        };
+      },
+      undefined,
+      {
+        ...group,
+        exception: {
+          primary: { name: "A", page: 0 },
+          cause: { name: "BC", page: 2, endPage: 3 },
+          partial: false,
+        },
+      },
+    );
+    const link = screen.getByRole("button", {
+      name: "定位首个样本主链最深原因类名末尾",
+    });
+    const start = screen.getByRole("button", {
+      name: /首个样本 · 主链最深原因 BC/,
+    });
+    expect(
+      screen.queryByRole("button", { name: "定位首个样本主异常类名末尾" }),
+    ).toBeNull();
+    fireEvent.click(link);
+    fireEvent.click(start);
+    const original = await screen.findByLabelText("日志原文");
+    await act(async () => retired.resolve());
+    expect(original).toHaveFocus();
+    expect(original.textContent).toBe("B");
+    fireEvent.click(screen.getByRole("button", { name: "末个样本" }));
+    fireEvent.click(await screen.findByRole("button", { name: "十六进制" }));
+    fireEvent.click(link);
+    const retry = await screen.findByRole("button", { name: "重试读取原文" });
+    expect(retry).toHaveFocus();
+    fireEvent.click(retry);
+    start.focus();
+    await act(async () => ready.resolve());
+    const target = await screen.findByLabelText("日志原文");
+    expect(start).toHaveFocus();
+    expect(
+      screen.getByRole("button", { name: "首个样本", pressed: true }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: /^1970-01-01 00:01/, pressed: true }),
+    ).toBeVisible();
+    expect(target.querySelector("[data-class=cause]")?.textContent).toBe("43");
+    fireEvent.click(link);
+    expect(target).toHaveFocus();
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd.startsWith("source_"))
+        .map(([cmd, args]) => [cmd, args.sample, args.page]),
+    ).toEqual([
+      ["source_page", "first", 0],
+      ["source_page", "first", 3],
+      ["source_page", "first", 2],
+      ["source_page", "last", 0],
+      ["source_page", "first", 3],
+      ["source_page", "first", 3],
+    ]);
   });
 
   it("uses first-sample coordinates from a last sample, even on retry and superseded jumps", async () => {

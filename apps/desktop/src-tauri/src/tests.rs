@@ -1184,6 +1184,7 @@ fn group_previews_preserve_the_primary_chain_and_partial_recognition() {
             if let Some(name) = name {
                 assert_eq!(class["name"], name);
                 assert_eq!(class["page"], 0);
+                assert!(class.get("endPage").is_none());
             } else {
                 assert!(class.is_null());
             }
@@ -1225,17 +1226,15 @@ fn assert_class_spans(
 #[test]
 fn class_previews_mark_truncation_only_beyond_192_bytes() {
     let class = "A".repeat(192);
-    let log = row(
-        0,
-        "L",
-        &format!("failed\n{class}\nCaused by: {class}Longer"),
-    );
+    let log = row(0, "L", &format!("failed\n{class}\nCaused by: {class}B"));
     let f = Fixture::new(log.as_bytes());
     let d = f.document();
     let page = tauri::ipc::InvokeError::from(d.groups(None, 0).unwrap()).0;
     let exception = &page["rows"][0]["exception"];
     assert_eq!(exception["primary"]["name"], class);
+    assert!(exception["primary"].get("endPage").is_none());
     assert_eq!(exception["cause"]["name"], format!("{class}…"));
+    assert_eq!(exception["cause"]["endPage"], 0);
     let primary = row(0, "L", "failed").len();
     let cause = primary + class.len() + "\nCaused by: ".len();
     assert_class_spans(
@@ -1245,7 +1244,7 @@ fn class_previews_mark_truncation_only_beyond_192_bytes() {
         0,
         &[
             ("primary", primary, primary + class.len()),
-            ("cause", cause, cause + class.len() + "Longer".len()),
+            ("cause", cause, cause + class.len() + 1),
         ],
     );
     assert_class_spans(&d, 0, Sample::Last, 0, &[]);
@@ -1269,13 +1268,34 @@ fn class_links_use_first_sample_pages_and_clip_spans_to_adjusted_byte_boundaries
     let exception = &page["rows"][0]["exception"];
     assert_eq!(exception["partial"], true);
     assert_eq!(exception["primary"]["page"], 1);
+    assert!(exception["primary"].get("endPage").is_none());
     assert_eq!(exception["cause"]["page"], 2);
+    assert_eq!(exception["cause"]["endPage"], 3);
     assert_class_spans(&d, 0, Sample::First, -1, &[]);
     assert_class_spans(&d, 0, Sample::First, 0, &[]);
     assert_class_spans(&d, 0, Sample::First, 1, &[("primary", 0, 7)]);
     // The UTF-8 scalar moves page 2's start back one byte. The cause straddles pages 2 and 3.
     assert_class_spans(&d, 0, Sample::First, 2, &[("cause", 8191, 8193)]);
     assert_class_spans(&d, 0, Sample::First, 3, &[("cause", 0, 2)]);
+}
+
+#[test]
+fn class_end_at_a_page_boundary_uses_the_global_first_samples_last_class_byte() {
+    let first = row(0, "L", "失败 traceId=a");
+    let last = row(1, "L", "失败 traceId=ab");
+    let class = "A".repeat(2 * 8192 - first.len());
+    let log = format!("prefix\n{first}{class}\n{last}{class}\n");
+    let f = Fixture::new(log.as_bytes());
+    let d = f.document();
+    let scoped = tauri::ipc::InvokeError::from(d.groups(Some(60), 0).unwrap()).0;
+    let group = &scoped["rows"][0];
+    assert_eq!(group["global"], "2");
+    let primary = &group["exception"]["primary"];
+    assert_eq!(primary["page"], 0);
+    assert_eq!(primary["endPage"], 1);
+    assert_class_spans(&d, 0, Sample::First, 1, &[("primary", 0, 8192)]);
+    assert_class_spans(&d, 0, Sample::First, 2, &[]);
+    assert_class_spans(&d, 0, Sample::Last, 2, &[]);
 }
 
 #[test]

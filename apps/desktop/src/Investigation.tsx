@@ -1504,8 +1504,9 @@ function Activity({
 }
 type HeaderField = "logger" | "message";
 type HeaderEdge = `${HeaderField}${"Start" | "End"}`;
+type ClassEdge = ClassKind | `${ClassKind}End`;
 type SourceTarget =
-  | ClassKind
+  | ClassEdge
   | HeaderEdge
   | "tail"
   | "segment"
@@ -1533,14 +1534,16 @@ function revealSource(
       messageStart: "mark [data-message]",
       messageEnd: "mark [data-message]",
       primary: 'mark [data-class="primary"]',
+      primaryEnd: 'mark [data-class="primary"]',
       cause: 'mark [data-class="cause"]',
+      causeEnd: 'mark [data-class="cause"]',
     };
     const mark = source.querySelector(selectors[target]);
     if (!mark) return;
     const token = mark.getBoundingClientRect();
     const viewport = source.getBoundingClientRect();
     source.scrollTop +=
-      target === "tail" || target === "messageEnd" || target === "loggerEnd"
+      target === "tail" || target.endsWith("End")
         ? token.bottom - viewport.bottom + 8
         : token.top - viewport.top - 32;
   }
@@ -1643,16 +1646,29 @@ function ExceptionDetail({
   jump,
 }: {
   exception: Group["exception"];
-  jump: (kind: ClassKind, page: number) => void;
+  jump: (kind: ClassEdge, page: number) => void;
 }) {
   if (!exception) return null;
   function link(kind: ClassKind, label: string) {
     const target = exception?.[kind];
     if (!target) return null;
-    return (
+    const start = (
       <button onClick={() => jump(kind, target.page)}>
         首个样本 · {label} <code>{target.name}</code>
       </button>
+    );
+    const { endPage } = target;
+    if (endPage === undefined) return start;
+    return (
+      <div className="class-edges">
+        {start}
+        <button
+          aria-label={`定位首个样本${label}类名末尾`}
+          onClick={() => jump(`${kind}End`, endPage)}
+        >
+          {label}类名末尾
+        </button>
+      </div>
     );
   }
   return (
@@ -1908,7 +1924,7 @@ function SourcePanel({
     setHex(true);
   }
   function jump(
-    target: ClassKind | HeaderEdge | "tail" | "segment",
+    target: ClassEdge | HeaderEdge | "tail" | "segment",
     destination: number | string,
   ) {
     // Only the first sample owns the representative's header and class ranges.
