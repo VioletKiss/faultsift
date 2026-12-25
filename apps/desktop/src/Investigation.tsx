@@ -41,10 +41,12 @@ import {
 type Invalidate = (failure: DesktopFailure) => void;
 type Locate = (minute: ActivityMinute) => void;
 type StepControl = RefObject<HTMLButtonElement | null>;
+type MinuteOrigin = "reader" | StepControl;
 type TimelinePosition = {
   page: number;
   bucket: number | null;
-  stepControl?: StepControl;
+  origin?: MinuteOrigin;
+  pendingHeight?: number;
 };
 type ScopeLink = {
   control: Ref<HTMLButtonElement>;
@@ -471,14 +473,20 @@ function Neighbors({
   // control until blur permanently relinquishes this step's window scroll.
   const stepping = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
-    if (!data || !ownsStep(stepping)) return;
+    if (!data) return;
     // A wrapping hint can push the already aligned minute below the window.
     // If the page arrives later, TimelinePanel handles the initial reveal.
     const row = selectedMinute.current;
     const list = row?.parentElement;
     if (!row || !list) return;
+    const focused = document.activeElement === row;
+    if (!focused && !ownsStep(stepping)) return;
     const target = row.getBoundingClientRect();
-    if (target.bottom <= window.innerHeight) return;
+    if (
+      target.bottom <= window.innerHeight ||
+      (focused && target.top >= window.innerHeight)
+    )
+      return;
     // Leave manual scrolling inside the list alone.
     const bounds = list.getBoundingClientRect();
     if (target.top < bounds.top - 1 || target.bottom > bounds.bottom + 1)
@@ -561,7 +569,7 @@ function Neighbors({
 
 // Align each list independently. Only scroll the window while focus
 // remains at the jump target or the controls that initiated the step.
-function revealRow(row: HTMLButtonElement | null, stepControl?: StepControl) {
+function revealRow(row: HTMLButtonElement | null, origin?: MinuteOrigin) {
   const list = row?.parentElement;
   if (!row || !list) return;
   if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop;
@@ -570,10 +578,17 @@ function revealRow(row: HTMLButtonElement | null, stepControl?: StepControl) {
     list.scrollTop + list.clientHeight
   )
     list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight;
-  if (
-    stepControl
-      ? ownsStep(stepControl)
-      : list.closest(".panel")?.querySelector(".peaks button:focus, h2:focus")
+  const panel = list.closest(".panel");
+  if (origin === "reader") {
+    // The heading and row can be more than a window apart. Scroll only
+    // as far as needed to keep the scoped pattern alongside the minute.
+    const heading = panel?.querySelector("h2:focus")?.getBoundingClientRect();
+    if (heading && heading.bottom >= 0 && heading.top < window.innerHeight)
+      focusAndReveal(row);
+  } else if (
+    origin
+      ? ownsStep(origin)
+      : panel?.querySelector(".peaks button:focus, h2:focus")
   ) {
     row.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }
@@ -667,7 +682,7 @@ function TimelinePanel({
   const data = res.data;
   const turn = usePageTurn(heading, page, selected, res);
   useLayoutEffect(() => {
-    revealRow(selectedRow.current, position.stepControl);
+    revealRow(selectedRow.current, position.origin);
   }, [position, data, selectedRow]);
   const peakButton = (
     series: "error" | "warn" | "pattern",
@@ -711,7 +726,12 @@ function TimelinePanel({
     </span>
   );
   return (
-    <section className="panel timeline">
+    <section
+      className="panel timeline"
+      style={{
+        minHeight: data || res.error ? undefined : position.pendingHeight,
+      }}
+    >
       <header>
         <div>
           <h2 tabIndex={-1} ref={heading}>
@@ -2459,9 +2479,15 @@ export function Investigation({
   }, [group, fileError]);
   function step(
     { start, timelinePage, patternPage }: ActivityMinute,
-    stepControl?: StepControl,
+    origin: MinuteOrigin,
   ) {
-    setPosition({ bucket: start, page: timelinePage, stepControl });
+    // A collapsing page can move a newly focused reader control out of
+    // view when the rows return, even if we leave keyboard focus alone.
+    const pendingHeight =
+      origin === "reader" && timelinePage !== position.page
+        ? heading.current?.closest("section")?.getBoundingClientRect().height
+        : undefined;
+    setPosition({ bucket: start, page: timelinePage, origin, pendingHeight });
     setPatternPage(patternPage);
   }
   if (invalid || doc.bytes === "0") {
@@ -2605,7 +2631,7 @@ export function Investigation({
           invalidate={setInvalid}
           locate={(target) => {
             heading.current?.focus();
-            step(target);
+            step(target, "reader");
           }}
         />
       ) : (
