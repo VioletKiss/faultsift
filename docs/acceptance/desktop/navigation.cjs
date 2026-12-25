@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { until } = require("../v0.1.0/run_desktop.cjs");
 const { exerciseReplacement } = require("./replacement.cjs");
-const { exerciseSelection } = require("./selection.cjs");
+const { exerciseReaderReturn, exerciseSelection } = require("./selection.cjs");
 const { exercisePatterns } = require("./patterns.cjs");
 
 const pageSize = 8192;
@@ -87,11 +87,40 @@ function expectedPage(page, last = false) {
   };
 }
 
+// Known sequences reached by the Spring Boot jumps. Keep malformed chunks
+// explicit because decoding them would yield the same text as the literal U+FFFD.
+function expectedUnit(address) {
+  for (const [start, sequence] of [
+    [191, [0xff]],
+    [192, "\u202e"],
+    [195, [0xe2, 0x82]],
+    [197, "\u061c"],
+    [199, [0xff]],
+    [200, "\u2069"],
+    [203, "\ufffd"],
+    [306, "调"],
+    [prelude.length + split, "界"],
+  ]) {
+    const bytes = Buffer.from(sequence);
+    const end = start + bytes.length;
+    if (address < start || address >= end) continue;
+    assert(fixture.subarray(start, end).equals(bytes), "fixture unit bytes");
+    const label =
+      typeof sequence === "string"
+        ? "U+" +
+          sequence.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")
+        : "无效 UTF-8";
+    return `${label} · 第 ${address - start + 1}/${bytes.length} 字节`;
+  }
+  assert.fail(`Unknown high byte at ${address}`);
+}
+
 function verifyByte(state, address, start, end, inside, reveal = true) {
   if (address === null) {
     assert.equal(state.targets.length, 0);
     assert.equal(state.addressLabel, null);
     assert.equal(state.byteValue, null);
+    assert.deepEqual(state.byteUnits, [], "stale UTF-8 detail");
     return;
   }
   assert(Number.isInteger(address) && start <= address && address < end);
@@ -107,11 +136,21 @@ function verifyByte(state, address, start, end, inside, reveal = true) {
     `字节 ${address} · ${inside ? "样本内" : "样本外"}`,
   );
   const prefix = `0x${target.text} · 十进制 ${fixture[address]} · `;
-  assert(
-    state.byteValue?.startsWith(prefix) &&
-      state.byteValue.length > prefix.length,
-    "located byte value",
-  );
+  if (fixture[address] >= 128) {
+    assert.equal(state.byteValue, prefix + "非 ASCII 字节");
+    assert.equal(state.byteUnits.length, 1, `UTF-8 detail at ${address}`);
+    const [unit] = state.byteUnits;
+    assert.equal(unit.text, expectedUnit(address));
+    assert(unit.rendered, "hidden UTF-8 detail");
+    if (reveal) assert(unit.visible, "clipped or obscured UTF-8 detail");
+  } else {
+    assert.deepEqual(state.byteUnits, [], "UTF-8 detail on ASCII");
+    assert(
+      state.byteValue?.startsWith(prefix) &&
+        state.byteValue.length > prefix.length,
+      "located byte value",
+    );
+  }
   if (reveal)
     assert(state.focused && target.visible, "byte focus and visibility");
 }
@@ -222,24 +261,45 @@ function readEvidence(jump, hex) {
   const mark = $(".source-text mark");
   const active = $(".source-nav button:focus");
   const rect = active?.getBoundingClientRect();
+  const rendered = (node, r) =>
+    r.width > 0 &&
+    r.height > 0 &&
+    node.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+  const visible = (node, r) =>
+    r.top >= -1 &&
+    r.bottom <= innerHeight + 1 &&
+    r.left >= -1 &&
+    r.right <= innerWidth + 1 &&
+    node.contains(
+      document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2),
+    );
+  const box = source.getBoundingClientRect();
+  const inSource = (node, r) =>
+    rendered(node, r) &&
+    visible(node, r) &&
+    r.top >= box.top - 1 &&
+    r.bottom <= box.top + source.clientHeight + 1 &&
+    r.left >= box.left - 1 &&
+    r.right <= box.left + source.clientWidth + 1;
+  const byteUnits = [...document.querySelectorAll(".byte-unit")].map((node) => {
+    const r = node.getBoundingClientRect();
+    return {
+      text: node.textContent,
+      rendered: !!node.closest(".byte-jump [role=status]") && rendered(node, r),
+      visible: visible(node, r),
+    };
+  });
   const markers = (selector) =>
     [...source.querySelectorAll(selector)].map((node) => {
       const range = document.createRange();
       range.selectNodeContents(source);
       range.setEndBefore(node);
       const r = node.getBoundingClientRect();
-      const box = source.getBoundingClientRect();
       return {
         text: node.textContent,
         offset: range.toString().length,
         kind: node.closest("[data-class]")?.dataset.class ?? null,
-        visible:
-          r.height > 0 &&
-          r.width > 0 &&
-          r.top >= Math.max(0, box.top) - 1 &&
-          r.bottom <= Math.min(innerHeight, box.bottom) + 1 &&
-          r.left >= Math.max(0, box.left) - 1 &&
-          r.right <= Math.min(innerWidth, box.right) + 1,
+        visible: inSource(node, r),
       };
     });
   const notices = [
@@ -271,35 +331,14 @@ function readEvidence(jump, hex) {
     const at = tail ? text.length - width : 0;
     range.setStart(text, at);
     range.setEnd(text, at + width);
-    const box = source.getBoundingClientRect();
     const rects = [...range.getClientRects()];
     token.edge = range.toString();
-    token.visible =
-      node.checkVisibility({
-        visibilityProperty: true,
-        opacityProperty: true,
-      }) &&
-      rects.length > 0 &&
-      rects.every(
-        (r) =>
-          r.width > 0 &&
-          r.height > 0 &&
-          r.top >= Math.max(0, box.top) - 1 &&
-          r.bottom <=
-            Math.min(innerHeight, box.top + source.clientHeight) + 1 &&
-          r.left >= Math.max(0, box.left) - 1 &&
-          r.right <= Math.min(innerWidth, box.left + source.clientWidth) + 1 &&
-          node.contains(
-            document.elementFromPoint(
-              r.left + r.width / 2,
-              r.top + r.height / 2,
-            ),
-          ),
-      );
+    token.visible = rects.length > 0 && rects.every((r) => inSource(node, r));
     return token;
   });
   return {
     tokens,
+    byteUnits,
     targets: markers("[data-byte-target]"),
     invalid: markers("[data-invalid-byte]"),
     notices,
@@ -777,9 +816,18 @@ async function verifyNavigation(
   await enter(".source-nav button", "回到样本");
   await check("sample start", "17", { control: "回到样本", disabled: true });
 
+  const readerTrip = (name, address, position) =>
+    exerciseReaderReturn(
+      { evaluate, wait, send, check },
+      recordInput,
+      name,
+      address,
+      position,
+    );
+  await readerTrip("sample start");
   async function selectText(name, page) {
     await exerciseSelection(
-      { evaluate, wait, send, enter, check, checkAddress },
+      { evaluate, wait, send, enter, check, checkAddress, readerTrip },
       fixture,
       expectedPage(page).start,
       page,

@@ -124,8 +124,124 @@ function verifyReturn(state, text) {
   assert(state.hit && state.visible, "returned character hidden");
 }
 
+// Run in WebView2. Neither leg may move focus or scroll from the driver.
+function watchReader(fromSource, record) {
+  const $ = (selector) => document.querySelector(selector);
+  const source = $(".source-text");
+  const row = $(".pattern[aria-pressed=true]");
+  const heading = $(".reader-title h2");
+  const scroll = source.scrollTop;
+  const origin = fromSource ? source : $(".source-nav button:focus");
+  if (!origin || document.activeElement !== origin)
+    throw Error("Wrong reader origin");
+  function visible(element, clip) {
+    const r = element.getBoundingClientRect();
+    const bounds = clip?.getBoundingClientRect();
+    return (
+      element.checkVisibility({
+        opacityProperty: true,
+        visibilityProperty: true,
+      }) &&
+      r.width > 0 &&
+      r.height > 0 &&
+      r.top >= Math.max(0, bounds?.top ?? 0) - 1 &&
+      r.left >= Math.max(0, bounds?.left ?? 0) - 1 &&
+      r.bottom <= Math.min(innerHeight, bounds?.bottom ?? innerHeight) + 1 &&
+      r.right <= Math.min(innerWidth, bounds?.right ?? innerWidth) + 1 &&
+      element.contains(
+        document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2),
+      )
+    );
+  }
+  let toRow = true;
+  let modifiers;
+  const events = [];
+  const types = ["keydown", "keyup", "click"];
+  function capture(event) {
+    if (event.type === "keydown")
+      modifiers =
+        event.ctrlKey === !toRow &&
+        !event.shiftKey &&
+        !event.metaKey &&
+        !event.altKey;
+    record(events, toRow ? origin : row, toRow ? row : heading, event);
+  }
+  for (const type of types) document.addEventListener(type, capture, true);
+  window.readerTrip = {
+    released: () => events.some(([type]) => type === "keyup"),
+    finish() {
+      const target = toRow ? row : heading;
+      const hint = $('.reader-title button[aria-keyshortcuts="Escape"] kbd');
+      const state = {
+        events: events.splice(0),
+        modifiers,
+        focused: document.activeElement === target,
+        visible: visible(target, toRow ? row.parentElement : null),
+        retained:
+          row === $(".pattern[aria-pressed=true]") &&
+          source === $(".source-text") &&
+          scroll === source.scrollTop,
+        scrolled: scroll > 0,
+        hint: hint?.textContent === "Esc" && visible(hint),
+      };
+      if (!toRow) {
+        for (const type of types)
+          document.removeEventListener(type, capture, true);
+        delete window.readerTrip;
+      }
+      toRow = false;
+      return state;
+    },
+  };
+}
+
+function verifyReader(state, toRow, scrolled) {
+  const key = toRow ? "Escape" : "Enter";
+  assert.deepEqual(
+    state.events,
+    [
+      ["keydown", "origin", key, false],
+      ["keyup", "destination", key, false],
+    ],
+    "reader input sequence",
+  );
+  assert(state.modifiers, "reader key modifiers");
+  assert(state.focused && state.visible, "reader destination");
+  assert(state.retained, "reader evidence or scroll changed");
+  if (scrolled) assert(state.scrolled, "expected a scrolled frame");
+  if (!toRow) assert(state.hint, "missing reader shortcut");
+}
+
+async function exerciseReaderReturn(
+  { evaluate, wait, send, check },
+  record,
+  name,
+  address = null,
+  position,
+) {
+  const hex = address !== null;
+  await evaluate(`(${watchReader})(${hex}, ${record})`);
+  for (const toRow of [true, false]) {
+    const label = name + (toRow ? " Escape" : " Ctrl+Enter");
+    const key = toRow ? "Escape" : "Enter";
+    for (const type of ["rawKeyDown", "keyUp"])
+      send("Input.dispatchKeyEvent", {
+        type,
+        key,
+        code: key,
+        windowsVirtualKeyCode: toRow ? 27 : 13,
+        modifiers: toRow ? 0 : 2,
+      });
+    await wait(label, "window.readerTrip.released()");
+    const state = await evaluate("window.readerTrip.finish()");
+    verifyReader(state, toRow, name === "repeated");
+    if (hex) await position(address);
+    await check(label, "17", { hex, address, reveal: false });
+  }
+}
+
 async function exerciseSelection(
-  { evaluate, wait, send, enter, check, checkAddress },
+  { evaluate, wait, send, enter, check, checkAddress, readerTrip },
   fixture,
   start,
   page,
@@ -185,6 +301,8 @@ async function exerciseSelection(
   await located(" final byte", end - 1);
   await enter(".byte-jump button", "选区首字节");
   await located(" initial byte", address);
+  if (name === "annotations" || name === "repeated")
+    await readerTrip(name, address, position);
   if (name === "damaged") {
     // Leave the range, then return to the very same address without
     // intervening focus or selection changes by the driver.
@@ -208,9 +326,11 @@ async function exerciseSelection(
 }
 
 module.exports = {
+  exerciseReaderReturn,
   exerciseSelection,
   selectionCase,
   verifyPosition,
   verifyRange,
+  verifyReader,
   verifyReturn,
 };

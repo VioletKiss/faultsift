@@ -10,6 +10,7 @@ const {
   selectionCase,
   verifyPosition,
   verifyRange,
+  verifyReader,
   verifyReturn,
 } = require("./selection.cjs");
 const {
@@ -311,6 +312,7 @@ test("a matching byte at the wrong position cannot satisfy a jump", () => {
     targets: [target],
     addressLabel: "字节 6 · 样本外",
     byteValue: "0x31 · 十进制 49 · ASCII “1”",
+    byteUnits: [],
     focused: true,
   };
   verifyByte(state, 6, start, end, false);
@@ -325,6 +327,7 @@ test("a matching byte at the wrong position cannot satisfy a jump", () => {
     { byteValue: null },
     { byteValue: "0x31 · 十进制 6 · ASCII “1”" },
     { byteValue: "0x30 · 十进制 49 · ASCII “1”" },
+    { byteUnits: [{ text: "无效 UTF-8 · 第 1/1 字节" }] },
     { focused: false },
   ]) {
     assert.throws(
@@ -336,20 +339,78 @@ test("a matching byte at the wrong position cannot satisfy a jump", () => {
   assert.throws(() => verifyByte(state, 6, start, 6, false));
 });
 
+test("each high byte needs the exact, visible UTF-8 detail for its fixture sequence", () => {
+  for (const [page, address, kind, position] of [
+    [-1, 191, "无效 UTF-8", "1/1"],
+    [-1, 192, "U+202E", "1/3"],
+    [-1, 194, "U+202E", "3/3"],
+    [-1, 195, "无效 UTF-8", "1/2"],
+    [-1, 196, "无效 UTF-8", "2/2"],
+    [-1, 197, "U+061C", "1/2"],
+    [-1, 199, "无效 UTF-8", "1/1"],
+    [-1, 200, "U+2069", "1/3"],
+    [-1, 203, "U+FFFD", "1/3"],
+    [-1, 205, "U+FFFD", "3/3"],
+    [0, 306, "U+8C03", "1/3"],
+    [0, 307, "U+8C03", "2/3"],
+    [3, 24781, "U+754C", "1/3"],
+    [3, 24782, "U+754C", "2/3"],
+  ]) {
+    const { start, end, sampleStart } = expectedPage(page);
+    const inside = address >= sampleStart;
+    const text = fixture[address].toString(16);
+    const label = `${kind} · 第 ${position} 字节`;
+    const wrongKind = kind === "无效 UTF-8" ? "U+FFFD" : "无效 UTF-8";
+    const unit = { text: label, rendered: true, visible: true };
+    const state = {
+      targets: [{ text, offset: (address - start) * 3, visible: true }],
+      addressLabel: `字节 ${address} · ${inside ? "样本内" : "样本外"}`,
+      byteValue: `0x${text} · 十进制 ${fixture[address]} · 非 ASCII 字节`,
+      byteUnits: [unit],
+      focused: true,
+    };
+    const check = (patch) =>
+      verifyByte({ ...state, ...patch }, address, start, end, inside);
+    check({});
+    for (const patch of [
+      { byteUnits: [] },
+      { byteUnits: [unit, unit] },
+      { byteUnits: [{ ...unit, rendered: false }] },
+      { byteUnits: [{ ...unit, visible: false }] },
+      { byteUnits: [{ ...unit, text: label.replace(position, "0/1") }] },
+      { byteUnits: [{ ...unit, text: label.replace(kind, wrongKind) }] },
+      { byteValue: state.byteValue.replace("非 ASCII 字节", "ASCII") },
+    ])
+      assert.throws(() => check(patch), { code: "ERR_ASSERTION" });
+  }
+});
+
 test("a retained marker uses page-relative hex coordinates and must clear with its label", () => {
   const { start, end } = expectedPage(3);
+  const unit = { text: "U+754C · 第 2/3 字节", rendered: true, visible: false };
   const state = {
     targets: [{ text: "95", offset: 3, visible: true }],
     addressLabel: `字节 ${start + 1} · 样本内`,
     byteValue: "0x95 · 十进制 149 · 非 ASCII 字节",
+    byteUnits: [unit],
     focused: false,
   };
-  verifyByte(state, start + 1, start, end, true, false);
+  const retained = (byteUnits) =>
+    verifyByte({ ...state, byteUnits }, start + 1, start, end, true, false);
+  retained([unit]);
+  assert.throws(() => retained([]));
+  assert.throws(() => retained([{ ...unit, rendered: false }]));
+  assert.throws(() => retained([{ ...unit, text: "U+754C · 第 1/3 字节" }]));
   const cleared = (s) => verifyByte(s, null, start, end, false);
-  cleared({ targets: [], addressLabel: null, byteValue: null });
-  assert.throws(() => cleared({ ...state, targets: [], addressLabel: null }));
-  assert.throws(() => cleared({ ...state, targets: [] }));
-  assert.throws(() => cleared({ ...state, addressLabel: null }));
+  const empty = {
+    targets: [],
+    addressLabel: null,
+    byteValue: null,
+    byteUnits: [],
+  };
+  cleared(empty);
+  for (const key of Object.keys(empty))
+    assert.throws(() => cleared({ ...empty, [key]: state[key] }));
 });
 
 const firstInvalid = { offset: 191 * 3, text: "ff", visible: true };
@@ -490,6 +551,50 @@ for (const retry of [true, false]) {
     }
   });
 }
+
+test("reader return needs trusted keys, visible destinations and the original scrolled selection", () => {
+  for (const toRow of [true, false]) {
+    const key = toRow ? "Escape" : "Enter";
+    const down = ["keydown", "origin", key, false];
+    const up = ["keyup", "destination", key, false];
+    const state = {
+      events: [down, up],
+      modifiers: true,
+      focused: true,
+      visible: true,
+      retained: true,
+      scrolled: true,
+      hint: !toRow,
+    };
+    verifyReader(state, toRow, true);
+    for (const events of [
+      [down, ["keyup", "origin", key, false]],
+      [["keydown", "other", key, false], up],
+      [["keydown", "origin", "untrusted"], up],
+      [down, ["click", "destination", "untrusted"], up],
+      [down, ["click", "destination", "", false], up],
+      [["keydown", "origin", key, true], up],
+      [down],
+    ]) {
+      assert.throws(
+        () => verifyReader({ ...state, events }, toRow, true),
+        /reader input sequence/,
+      );
+    }
+    for (const field of [
+      "modifiers",
+      "focused",
+      "visible",
+      "retained",
+      "scrolled",
+      ...(!toRow ? ["hint"] : []),
+    ])
+      assert.throws(
+        () => verifyReader({ ...state, [field]: false }, toRow, true),
+        { code: "ERR_ASSERTION" },
+      );
+  }
+});
 
 test("a held Enter must reach the destination without clicking or selecting it", () => {
   const down = ["keydown", "origin", "Enter", false];
