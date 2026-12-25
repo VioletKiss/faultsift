@@ -287,7 +287,107 @@ function verifyTransfer(state, forward, held, selected) {
   assert(state.retained, "source changed during scope navigation");
 }
 
-async function verifyNavigation({ socket, evaluate }, pick, checks) {
+// Run in WebView2. Keep the first replacement button's identity across repeat.
+function watchRead(retry, record) {
+  const $ = (selector) => document.querySelector(selector);
+  const root = $(retry ? ".evidence" : ".minute-locator");
+  const retryButton = () => $(".evidence .read-failure button:enabled");
+  const origin = retry ? retryButton() : root.querySelector("input");
+  if (!origin || document.activeElement !== origin)
+    throw Error("Wrong read control");
+  let destination = retry ? null : root.querySelector("button[type=submit]");
+  const source = $(".source-text");
+  const scroll = source?.scrollTop;
+  const events = [];
+  let loads = 0;
+  let repeated;
+  let released = false;
+  const loading = retry ? "正在读取原文…" : "正在定位分钟…";
+  const observer = new MutationObserver((changes) => {
+    for (const change of changes)
+      for (const node of change.addedNodes)
+        if (node.matches?.("[role=status]") && node.textContent === loading)
+          loads++;
+  });
+  observer.observe(root, { childList: true, subtree: true });
+  const types = ["keydown", "keyup", "click", "submit"];
+  function capture(event) {
+    // Read defaultPrevented after React has handled the event.
+    if (event.type === "keydown" && event.repeat) repeated = event;
+    if (event.type === "keyup") released = true;
+    record(events, origin, event.type === "submit" ? root : destination, event);
+  }
+  for (const type of types) document.addEventListener(type, capture, true);
+  window.readProbe = {
+    ready() {
+      if (!loads) return false;
+      if (!retry)
+        return document.activeElement === origin && !!$(".minute-options");
+      const next = retryButton();
+      if (!next || next === origin || next !== document.activeElement)
+        return false;
+      destination = next;
+      return true;
+    },
+    released: () => released,
+    finish() {
+      observer.disconnect();
+      for (const type of types)
+        document.removeEventListener(type, capture, true);
+      delete window.readProbe;
+      const control = retry ? destination : origin;
+      const rect = control.getBoundingClientRect();
+      return {
+        events,
+        loads,
+        prevented: repeated?.defaultPrevented,
+        focused: document.activeElement === control,
+        visible:
+          rect.width > 0 &&
+          rect.height > 0 &&
+          rect.top >= -1 &&
+          rect.bottom <= innerHeight + 1 &&
+          rect.left >= -1 &&
+          rect.right <= innerWidth + 1,
+        evidence: retry
+          ? !source &&
+            !$(".source-text, .byte-jump") &&
+            retryButton() === destination
+          : !!source &&
+            source === $(".source-text") &&
+            scroll === source.scrollTop,
+        options: [...document.querySelectorAll(".minute-options time")].map(
+          (t) => t.textContent,
+        ),
+      };
+    },
+  };
+}
+
+function verifyRead(state, retry) {
+  const active = retry ? "destination" : "origin";
+  assert.deepEqual(
+    state.events,
+    [
+      ["keydown", "origin", "Enter", false],
+      ["click", retry ? "origin" : "destination", "", false],
+      ...(retry ? [] : [["submit", "destination", "", false]]),
+      ["keydown", active, "Enter", true],
+      ["keyup", active, "Enter", false],
+    ],
+    "one native activation before release",
+  );
+  assert.equal(state.loads, 1, "one loading transition");
+  assert.equal(state.prevented, true, "repeated Enter must be cancelled");
+  assert(state.focused && state.visible, "read control focus and visibility");
+  assert(state.evidence, "failed read clears evidence and lookup retains it");
+  assert.deepEqual(
+    state.options,
+    retry ? [] : ["1970-01-01 00:03", "1970-01-01 00:17"],
+  );
+}
+
+async function verifyNavigation({ socket, evaluate }, pick, checks, lock) {
   // Keep input command IDs separate from connect()'s Runtime.evaluate IDs.
   let id = 100000;
   const send = (method, params) =>
@@ -590,6 +690,51 @@ async function verifyNavigation({ socket, evaluate }, pick, checks) {
   await enter(".source-toolbar button", "十六进制");
   await check("clear marker in text", "17", { page: 3 });
   await locate("file end", fixture.length - 1, 4);
+
+  async function heldRead(name, retry) {
+    await evaluate(`(${watchRead})(${retry}, ${recordInput})`);
+    const key = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 };
+    const down = { ...key, type: "keyDown", text: "\r" };
+    send("Input.dispatchKeyEvent", down);
+    try {
+      await wait(name + " result", "window.readProbe.ready()");
+      send("Input.dispatchKeyEvent", { ...down, autoRepeat: true });
+    } finally {
+      send("Input.dispatchKeyEvent", { ...key, type: "keyUp" });
+    }
+    await wait(name + " release", "window.readProbe.released()");
+    const state = await evaluate("window.readProbe.finish()");
+    verifyRead(state, retry);
+    checks.push({ name, events: state.events.length, loads: state.loads });
+  }
+
+  await lock(nested, async () => {
+    await submitByte(nested);
+    await wait(
+      "locked byte",
+      "!!document.querySelector('.evidence .read-failure button:focus')",
+    );
+    await heldRead("held source retry", true);
+  });
+  // Unlocking alone must not load the page. Activate the focused retry.
+  assert(
+    await evaluate(
+      "!!document.querySelector('.evidence .read-failure button:focus')",
+    ),
+  );
+  pressEnter();
+  await check("retry after unlock", "17", {
+    page: 3,
+    hex: true,
+    address: nested,
+  });
+
+  const field = "document.querySelector('.minute-locator input')";
+  await evaluate(`${field}.focus(); ${field}.select()`);
+  send("Input.insertText", { text: "1970-01-01 00:04" });
+  await wait("missing minute entry", `${field}.value === '1970-01-01 00:04'`);
+  await heldRead("held missing minute", false);
+  await check("marker after missing minute", "17", retained);
 }
 
 module.exports = {
@@ -597,6 +742,7 @@ module.exports = {
   expectedPage,
   recordInput,
   verifyByte,
+  verifyRead,
   verifyTransfer,
   verifyNavigation,
 };

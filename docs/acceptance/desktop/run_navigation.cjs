@@ -8,6 +8,55 @@ const path = require("node:path");
 const { connect, powershell, until } = require("../v0.1.0/run_desktop.cjs");
 const { fixture, verifyNavigation } = require("./navigation.cjs");
 
+async function withLockedByte(file, offset, test) {
+  assert(
+    Number.isSafeInteger(offset) && offset >= 0 && offset < fixture.length,
+  );
+  // The read-only helper holds one byte until stdin closes, including on
+  // driver exit. Its one-byte reply avoids partial reads of a readiness line.
+  const locker = spawn(
+    "powershell.exe",
+    [
+      "-NoLogo",
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      `$ErrorActionPreference = 'Stop'
+       $file = [IO.File]::Open($env:FS_FIXTURE, 'Open', 'Read', 'ReadWrite')
+       try {
+         $offset = [long]$env:FS_OFFSET
+         if ($offset -ge $file.Length) { throw 'Missing fixture byte' }
+         $file.Lock($offset, 1)
+         [Console]::Write('L')
+         $null = [Console]::ReadLine()
+         $file.Unlock($offset, 1)
+       } finally { $file.Dispose() }`,
+    ],
+    {
+      env: { ...process.env, FS_FIXTURE: file, FS_OFFSET: String(offset) },
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "inherit"],
+      timeout: 45000,
+    },
+  );
+  const closed = once(locker, "close");
+  const earlyExit = closed.then(() => {
+    throw new Error("Fixture lock released before the check finished");
+  });
+  try {
+    const [reply] = await Promise.race([
+      once(locker.stdout, "data"),
+      earlyExit,
+    ]);
+    assert.equal(reply.toString(), "L", "Fixture lock not confirmed");
+    await Promise.race([test(), earlyExit]);
+  } finally {
+    locker.stdin.end();
+    const [code] = await closed;
+    assert.equal(code, 0, "Fixture lock helper failed");
+  }
+}
+
 async function start(exe, profile) {
   const app = spawn(exe, [], {
     windowsHide: true,
@@ -95,7 +144,21 @@ async function main() {
             file,
           ]);
         }
-        await verifyNavigation(web, pick, report.checks);
+        try {
+          await verifyNavigation(web, pick, report.checks, (offset, test) =>
+            withLockedByte(file, offset, test),
+          );
+        } finally {
+          // Include one byte past the expected end to detect appended data.
+          const after = createHash("sha256");
+          const input = fs.createReadStream(file, { end: fixture.length });
+          for await (const chunk of input) after.update(chunk);
+          assert.equal(
+            after.digest("hex"),
+            report.fixtureSha256,
+            "Fixture changed",
+          );
+        }
         assert(report.checks.length > 0);
       },
     );

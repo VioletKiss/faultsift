@@ -10,6 +10,7 @@ const {
   expectedPage,
   recordInput,
   verifyByte,
+  verifyRead,
   verifyTransfer,
 } = require("./navigation.cjs");
 
@@ -110,6 +111,56 @@ test("a retained marker uses page-relative hex coordinates and must clear with i
   assert.throws(() => cleared({ ...state, targets: [] }));
   assert.throws(() => cleared({ ...state, addressLabel: null }));
 });
+
+for (const retry of [true, false]) {
+  const pathName = retry ? "source retry" : "minute lookup";
+  test(`held Enter triggers exactly one ${pathName} before release`, () => {
+    const down = ["keydown", "origin", "Enter", false];
+    const repeat = ["keydown", retry ? "destination" : "origin", "Enter", true];
+    const up = ["keyup", repeat[1], "Enter", false];
+    const click = ["click", retry ? "origin" : "destination", "", false];
+    const submit = ["submit", "destination", "", false];
+    const first = retry ? [down, click] : [down, click, submit];
+    const events = [...first, repeat, up];
+    const state = {
+      events,
+      loads: 1,
+      prevented: true,
+      focused: true,
+      visible: true,
+      evidence: true,
+      options: retry ? [] : ["1970-01-01 00:03", "1970-01-01 00:17"],
+    };
+    verifyRead(state, retry);
+    for (const invalid of [
+      [...first, up],
+      [...first, repeat],
+      [down, repeat, up],
+      [...first, ["keydown", "other", "Enter", true], up],
+      [...first, repeat, ["click", "destination", "", false], up],
+      [...first, repeat, ["click", "destination", "untrusted"], up],
+      [...first, repeat, submit, up],
+    ]) {
+      assert.throws(
+        () => verifyRead({ ...state, events: invalid }, retry),
+        /one native activation/,
+      );
+    }
+    for (const patch of [
+      { loads: 0 },
+      { loads: 2 },
+      { prevented: false },
+      { focused: false },
+      { visible: false },
+      { evidence: false },
+      { options: ["1970-01-01 00:04"] },
+    ]) {
+      assert.throws(() => verifyRead({ ...state, ...patch }, retry), {
+        code: "ERR_ASSERTION",
+      });
+    }
+  });
+}
 
 test("a held Enter must reach the destination without clicking or selecting it", () => {
   const down = ["keydown", "origin", "Enter", false];
