@@ -335,10 +335,26 @@ function LoadState({
     </div>
   );
 }
+// These are minute starts on the same UTC or civil axis, not event times.
+function minuteSpacing(current: number, target: number) {
+  const distance = Math.abs(target - current) / 60;
+  const days = Math.floor(distance / 1440);
+  const hours = Math.floor((distance % 1440) / 60);
+  const minutes = distance % 60;
+  return [
+    target < current ? "早" : "晚",
+    days && `${days.toLocaleString("zh-CN")} 天`,
+    hours && `${hours} 小时`,
+    minutes && `${minutes} 分钟`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
 function Neighbors({
   id,
   index,
   bucket,
+  utc,
   invalidate,
   step,
   showGlobal,
@@ -346,10 +362,12 @@ function Neighbors({
   id: string;
   index: number;
   bucket: number;
+  utc: boolean;
   invalidate: Invalidate;
   step: Locate;
   showGlobal: (page: number) => void;
 }) {
+  const description = useId();
   const { data, error, retry } = useRead(
     useCallback(
       () => call("pattern_neighbors", { id, index, bucket }),
@@ -359,17 +377,39 @@ function Neighbors({
   );
   if (error)
     return <LoadState label="相邻活跃分钟" error={error} retry={retry} />;
-  const direction = (label: string, target?: ActivityMinute | null) => (
-    <button
-      aria-disabled={!target}
-      title={target ? stamp(target.start).slice(0, -3) : undefined}
-      onClick={() => {
-        if (target) step(target);
-      }}
-    >
-      {label}
-    </button>
-  );
+  function direction(key: "previous" | "next") {
+    const previous = key === "previous";
+    const label = previous ? "上一活跃分钟" : "下一活跃分钟";
+    const target = data?.[key];
+    const time = target
+      ? `${stamp(target.start).slice(0, -3)} ${utc ? "UTC" : "日志本地时间"}`
+      : undefined;
+    const hint = target
+      ? minuteSpacing(bucket, target.start)
+      : previous
+        ? "已是最早"
+        : "已是最晚";
+    const hintId = description + key;
+    return (
+      <button
+        aria-label={label}
+        aria-disabled={!target}
+        aria-describedby={time ? `${hintId} ${hintId}-time` : hintId}
+        title={time}
+        onClick={() => {
+          if (target) step(target);
+        }}
+      >
+        {label}
+        <small id={hintId}>{data && hint}</small>
+        {time && (
+          <span hidden id={hintId + "-time"}>
+            {time}
+          </span>
+        )}
+      </button>
+    );
+  }
   return (
     <nav className="neighbors" aria-label="所选模式的活跃分钟">
       <p aria-live="polite" aria-atomic="true">
@@ -377,8 +417,8 @@ function Neighbors({
         {data ? <b>{number(data.count)} 次</b> : "读取中…"}
       </p>
       <div>
-        {direction("上一活跃分钟", data?.previous)}
-        {direction("下一活跃分钟", data?.next)}
+        {direction("previous")}
+        {direction("next")}
         <button
           disabled={!data}
           title="在全文件中定位此模式，保留当前样本和原文位置"
@@ -1737,6 +1777,7 @@ export function Investigation({
             position.bucket !== null && (
               <Neighbors
                 id={doc.id}
+                utc={doc.utc}
                 index={group.index}
                 bucket={position.bucket}
                 invalidate={setInvalid}

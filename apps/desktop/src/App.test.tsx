@@ -1643,6 +1643,76 @@ describe("desktop investigation", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it.each([
+    {
+      utc: true,
+      start: "1970-01-01 00:01",
+      previous: "1970-01-01 00:00",
+      earlier: "早 1 分钟",
+      next: "1970-01-02 02:04",
+      later: "晚 1 天 2 小时 3 分钟",
+    },
+    {
+      utc: false,
+      start: "2024-03-10 03:00",
+      previous: "2024-03-10 01:59",
+      earlier: "早 1 小时 1 分钟",
+      next: "2024-03-12 03:00",
+      later: "晚 2 天",
+    },
+  ])(
+    "describes active minute distances on the log axis at $start",
+    async ({ utc, start, previous, earlier, next, later }) => {
+      const seconds = (stamp: string) =>
+        Date.parse(stamp.replace(" ", "T") + ":00Z") / 1000;
+      const first = minute(seconds(previous)),
+        last = minute(seconds(next));
+      const invoke = bridge((cmd) => {
+        if (cmd === "open_log") return { ...doc, utc };
+        if (cmd === "timeline_page")
+          return {
+            total: 3,
+            rows: [first.start, seconds(start), last.start].map((start) => ({
+              ...timeline.rows[0],
+              start,
+            })),
+          };
+        if (cmd === "pattern_page") return patterns;
+        if (cmd === "pattern_activity")
+          return {
+            activeMinutes: 3,
+            untimed: "0",
+            range: { first, last, peak: first, count: "1" },
+          };
+        if (cmd === "pattern_neighbors")
+          return { ...neighbors, previous: first, next: last };
+        if (cmd === "source_page") return evidence;
+      });
+      render(<App />);
+      openFile();
+      fireEvent.click(
+        await screen.findByRole("button", { name: new RegExp("^" + start) }),
+      );
+      fireEvent.click(await screen.findByText("orders.Service"));
+      await screen.findByLabelText("日志原文");
+      for (const [name, distance, destination] of [
+        ["上一活跃分钟", earlier, previous],
+        ["下一活跃分钟", later, next],
+      ]) {
+        const button = screen.getByRole("button", { name });
+        const time = destination + (utc ? " UTC" : " 日志本地时间");
+        expect(within(button).getByText(distance)).toBeVisible();
+        expect(button).toHaveAttribute("title", time);
+        expect(button).toHaveAccessibleDescription(distance + " " + time);
+      }
+      expect(
+        invoke.mock.calls.filter(([cmd]) => cmd === "pattern_neighbors"),
+      ).toEqual([
+        ["pattern_neighbors", { id: doc.id, index: 0, bucket: seconds(start) }],
+      ]);
+    },
+  );
+
   it("steps through sparse minutes and reveals the same global row without reloading evidence", async () => {
     const middle = deferred<unknown>();
     const row = { ...group, index: 40 };
@@ -1694,12 +1764,21 @@ describe("desktop investigation", () => {
     const next = screen.getByRole("button", { name: "下一活跃分钟" });
     const prev = screen.getByRole("button", { name: "上一活跃分钟" });
     expect(prev).toHaveAttribute("aria-disabled", "true");
+    expect(prev).toHaveAccessibleDescription("已是最早");
+    expect(next).toHaveAccessibleDescription(
+      "晚 1 小时 1970-01-01 00:00 日志本地时间",
+    );
     fireEvent.click(prev);
     next.focus();
     fireEvent.click(next);
     expect(next).toHaveFocus();
     expect(next).toHaveAttribute("aria-disabled", "true");
     expect(prev).toHaveAttribute("aria-disabled", "true");
+    for (const button of [prev, next]) {
+      expect(button).not.toHaveAccessibleDescription();
+      expect(button).not.toHaveAttribute("title");
+      expect(button).not.toHaveTextContent(/已是|小时/);
+    }
     fireEvent.click(next);
     expect(screen.getByRole("button", { name: "回到全文件" })).toBeDisabled();
     expect(screen.getByLabelText("所选模式的活跃分钟")).toHaveTextContent(
@@ -1722,6 +1801,10 @@ describe("desktop investigation", () => {
     expect(next).toHaveFocus();
     expect(next).toHaveAttribute("aria-disabled", "true");
     expect(prev).toHaveAttribute("aria-disabled", "false");
+    expect(next).toHaveAccessibleDescription("已是最晚");
+    expect(prev).toHaveAccessibleDescription(
+      "早 1 小时 1970-01-01 00:00 日志本地时间",
+    );
     prev.focus();
     fireEvent.click(prev);
     await screen.findByRole("button", {
@@ -1797,6 +1880,7 @@ describe("desktop investigation", () => {
     const retry = await screen.findByRole("button", {
       name: "重试读取相邻活跃分钟",
     });
+    expect(screen.queryByRole("button", { name: "下一活跃分钟" })).toBeNull();
     const source = screen.getByLabelText("日志原文");
     const before = invoke.mock.calls.length;
     fireEvent.click(retry);
@@ -1804,6 +1888,8 @@ describe("desktop investigation", () => {
     expect(screen.getByLabelText("所选模式的活跃分钟")).toHaveTextContent(
       "9,007,199,254,740,993 次",
     );
+    expect(screen.getByText("已是最早")).toBeVisible();
+    expect(screen.getByText("已是最晚")).toBeVisible();
     expect(screen.getByLabelText("日志原文")).toBe(source);
     expect(invoke).toHaveBeenCalledTimes(before + 1);
     fireEvent.click(orders);
