@@ -1190,6 +1190,114 @@ describe("desktop investigation", () => {
     }
   });
 
+  it("shows distinct primary exceptions behind the same cause only within the current scope", async () => {
+    const cause = { name: "java.net.SocketTimeoutException", page: 0 };
+    const rows = ["api", "db"].map((service, index) => ({
+      ...group,
+      index,
+      exception: {
+        primary: { name: `app.${service}.DispatchException`, page: 0 },
+        cause,
+        partial: index === 1,
+      },
+    }));
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return { ...doc, groups: rows.length };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page")
+        return args.bucket === null
+          ? { total: 2, rows }
+          : { total: 1, rows: [rows[1]] };
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page") return evidence;
+    });
+    render(<App />);
+    openFile();
+    const first = await screen.findByRole("button", {
+      name: /主链最深原因 SocketTimeoutException 主异常 api\.DispatchException/,
+    });
+    const second = screen.getByRole("button", {
+      name: /部分识别 · 主链最深原因 SocketTimeoutException 主异常 db\.DispatchException/,
+    });
+    expect(
+      within(first).getByText("主链最深原因 SocketTimeoutException"),
+    ).toHaveAttribute("title", cause.name);
+    expect(
+      within(second).getByText("主异常 db.DispatchException"),
+    ).toHaveAttribute("title", rows[1].exception.primary.name);
+    const before = invoke.mock.calls.length;
+    act(() => first.focus());
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    expect(second).toHaveFocus();
+    expect(invoke).toHaveBeenCalledTimes(before);
+    fireEvent.keyDown(second, { key: "Enter", ctrlKey: true });
+    await screen.findByLabelText("日志原文");
+    expect(screen.getByLabelText("模式异常信息")).toHaveTextContent(
+      "主异常 app.db.DispatchException",
+    );
+    expect(screen.getByLabelText("模式异常信息")).toHaveTextContent(
+      "主链最深原因 java.net.SocketTimeoutException",
+    );
+    expect(invoke).toHaveBeenCalledWith("source_page", {
+      id: doc.id,
+      index: 1,
+      sample: "first",
+      page: 0,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^1970-01-01 00:01/ }));
+    expect(
+      await screen.findByText("部分识别 · SocketTimeoutException"),
+    ).toHaveAttribute("title", cause.name);
+    expect(screen.queryByText(/主异常 /)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "全部时间" }));
+    expect(
+      await screen.findByText("主异常 api.DispatchException"),
+    ).toBeVisible();
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "pattern_page"),
+    ).toHaveLength(3);
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
+    ).toHaveLength(1);
+  });
+
+  it("distinguishes a wrapper from a direct exception and leaves unrelated rows compact", async () => {
+    const type = (name: string) => ({ name, page: 0 });
+    const cause = type("app.Timeout");
+    const primary = type("app.Outer");
+    const chain = { primary, cause, partial: false };
+    const long = "org." + "x".repeat(188) + "…";
+    const rows = [
+      { ...group, exception: chain },
+      { ...group, exception: { primary: cause, cause: null, partial: false } },
+      { ...group, exception: { ...chain, primary: type(long), partial: true } },
+      { ...group, message: "different", exception: chain },
+      { ...group, logger: "another.Service", exception: chain },
+      { ...group, logger: "another.Service", exception: chain },
+      { ...group, exception: { ...chain, cause: type("db.Timeout") } },
+      { ...group, exception: { ...chain, primary: null, partial: true } },
+    ].map((row, index) => ({ ...row, index }));
+    bridge((cmd) => {
+      if (cmd === "open_log") return { ...doc, groups: rows.length };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return { total: rows.length, rows };
+    });
+    render(<App />);
+    openFile();
+    const list = await screen.findByLabelText("故障模式列表");
+    const buttons = within(list).getAllByRole("button");
+    expect(buttons[0]).toHaveAccessibleName(
+      /主链最深原因 app\.Timeout 主异常 Outer/,
+    );
+    expect(buttons[1]).toHaveTextContent("app.Timeout");
+    expect(buttons[2]).toHaveTextContent("部分识别 · 主链最深原因 app.Timeout");
+    expect(buttons[2]).toHaveTextContent("主异常 " + long);
+    expect(buttons[6]).toHaveTextContent("db.Timeout");
+    for (const i of [1, 3, 4, 5, 6, 7])
+      expect(buttons[i]).not.toHaveTextContent(/主异常|主链最深原因/);
+    expect(buttons[7]).toHaveTextContent("部分识别 · app.Timeout");
+  });
+
   it("labels partial evidence without inventing classes or treating a truncated package as a short name", async () => {
     const truncated = "org." + "a".repeat(188) + "…";
     const rows = [

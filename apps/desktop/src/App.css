@@ -743,7 +743,8 @@ html:has(.patterns) {
   font-variant-numeric: tabular-nums;
   color: #405b7c;
 }
-.pattern .exception-hint {
+.pattern .exception-hint,
+.pattern .exception-primary {
   color: #74422c;
   font: 0.8rem var(--mono);
 }

@@ -823,12 +823,11 @@ function exceptionName(exception: Group["exception"]) {
   return (exception?.cause ?? exception?.primary)?.name;
 }
 
-function exceptionHints(rows: Group[]) {
+function classHints(previews: (string | undefined)[]) {
   // Only compare distinct, complete names on this page. An ellipsis marks
   // a preview prefix, which may end in the middle of a package component.
   const names = new Map<string, string[]>();
-  for (const row of rows) {
-    const name = exceptionName(row.exception);
+  for (const name of previews) {
     if (!name || name.endsWith("…") || names.has(name)) continue;
     const parts = name.split(".");
     if (parts.every(Boolean)) names.set(name, parts.reverse());
@@ -849,21 +848,60 @@ function exceptionHints(rows: Group[]) {
   return hints;
 }
 
+function exceptionHints(rows: Group[]) {
+  const leading = classHints(rows.map((row) => exceptionName(row.exception)));
+  const primary = new Map<Group, string>();
+  // Compare only what is available in the list. Matching previews never
+  // imply the same pattern, and every action still uses the original row.
+  for (const row of rows) {
+    const cause = row.exception?.cause;
+    if (!cause || !row.exception?.primary || primary.has(row)) continue;
+    const peers = rows.filter(
+      (peer) =>
+        peer.logger === row.logger &&
+        peer.message === row.message &&
+        exceptionName(peer.exception) === cause.name,
+    );
+    if (peers.length < 2) continue;
+    // A direct exception has no wrapper, even if its name matches the cause.
+    const wrappers = peers.map(({ exception }) =>
+      exception?.cause ? exception.primary?.name : undefined,
+    );
+    if (new Set(wrappers).size < 2) continue;
+    const labels = classHints(wrappers);
+    peers.forEach((peer, index) => {
+      const name = wrappers[index];
+      if (name) primary.set(peer, labels.get(name) ?? name);
+    });
+  }
+  return { leading, primary };
+}
+
 function ExceptionHint({
-  exception,
+  row,
   hints,
 }: {
-  exception: Group["exception"];
-  hints: ReadonlyMap<string, string>;
+  row: Group;
+  hints: ReturnType<typeof exceptionHints>;
 }) {
+  const { exception } = row;
   if (!exception) return null;
   const name = exceptionName(exception);
-  const hint = name && (hints.get(name) ?? name);
+  const hint = name && (hints.leading.get(name) ?? name);
+  const primary = hints.primary.get(row);
   return (
-    <small className="exception-hint" title={name ?? undefined}>
-      {exception.partial && (hint ? "部分识别 · " : "部分识别")}
-      {hint}
-    </small>
+    <>
+      <small className="exception-hint" title={name}>
+        {exception.partial && (hint ? "部分识别 · " : "部分识别")}
+        {primary && "主链最深原因 "}
+        {hint}
+      </small>
+      {primary && (
+        <small className="exception-primary" title={exception.primary?.name}>
+          主异常 {primary}
+        </small>
+      )}
+    </>
   );
 }
 function focusAndReveal(
@@ -1133,7 +1171,7 @@ function PatternPanel({
                       Logger 已截断 · 起始字节 {g.loggerRange.start}
                     </small>
                   )}
-                  <ExceptionHint exception={g.exception} hints={hints} />
+                  <ExceptionHint row={g} hints={hints} />
                 </span>
                 <b>
                   {number(g.count)}
