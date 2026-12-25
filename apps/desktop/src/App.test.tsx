@@ -1063,6 +1063,133 @@ describe("desktop investigation", () => {
     expect(screen.queryByLabelText("模式异常信息")).toBeNull();
   });
 
+  it("qualifies colliding class names only against the visible pattern page", async () => {
+    const cause = "app.api.io.FaultException";
+    const primary = "app.db.io.FaultException";
+    const logger = group.logger;
+    const rows = [
+      {
+        ...group,
+        exception: {
+          primary: { name: "app.run.OtherException", page: 0 },
+          cause: { name: cause, page: 0 },
+          partial: false,
+        },
+      },
+      {
+        ...group,
+        index: 1,
+        exception: {
+          primary: { name: primary, page: 0 },
+          cause: null,
+          partial: true,
+        },
+      },
+    ];
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return { ...doc, groups: 21 };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") {
+        if (args.bucket !== null) return { total: 1, rows: [rows[0]] };
+        return {
+          total: 21,
+          rows:
+            args.page === 0
+              ? [
+                  ...rows,
+                  ...Array.from({ length: 18 }, (_, i) => ({
+                    ...group,
+                    index: i + 2,
+                    logger: "other." + i,
+                  })),
+                ]
+              : [{ ...rows[1], index: 20 }],
+        };
+      }
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page") return evidence;
+    });
+    render(<App />);
+    openFile();
+    const first = await screen.findByRole("button", {
+      name: /api\.io\.FaultException/,
+    });
+    const second = screen.getByRole("button", {
+      name: /部分识别 · db\.io\.FaultException/,
+    });
+    expect(first).toHaveTextContent(logger);
+    expect(first).toHaveTextContent(group.message);
+    expect(within(first).getByText("api.io.FaultException")).toHaveAttribute(
+      "title",
+      cause,
+    );
+    expect(
+      within(second).getByText("部分识别 · db.io.FaultException"),
+    ).toHaveAttribute("title", primary);
+    const before = invoke.mock.calls.length;
+    act(() => first.focus());
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    expect(second).toHaveFocus();
+    expect(invoke).toHaveBeenCalledTimes(before);
+    fireEvent.click(second);
+    await screen.findByLabelText("日志原文");
+    expect(screen.getByLabelText("模式异常信息")).toHaveTextContent(
+      "主异常 " + primary,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "模式下一页" }));
+    expect(
+      await screen.findByText("部分识别 · FaultException"),
+    ).toHaveAttribute("title", primary);
+    fireEvent.click(screen.getByRole("button", { name: "模式上一页" }));
+    expect(await screen.findByText("api.io.FaultException")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /1970-01-01 00:01/ }));
+    expect(await screen.findByText("FaultException")).toHaveAttribute(
+      "title",
+      cause,
+    );
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "pattern_page"),
+    ).toHaveLength(4);
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
+    ).toHaveLength(1);
+  });
+
+  it("keeps repeated, nested and incomplete exception names distinct without guessing components", async () => {
+    const truncated = "a.".repeat(96) + "…";
+    const cases = [
+      ["Timeout", "Timeout"],
+      ["com.Timeout", "com.Timeout"],
+      ["org.com.Timeout", "org.com.Timeout"],
+      ["net.Cache$Error", "Cache$Error"],
+      ["net.Cache$Error", "Cache$Error"],
+      ["a.b.timeout", "timeout"],
+      ["org.x.OtherException", "OtherException"],
+      ["org.partial.", "org.partial."],
+      [truncated, truncated],
+    ];
+    const rows = cases.map(([name], index) => ({
+      ...group,
+      index,
+      exception: { primary: { name, page: 0 }, cause: null, partial: false },
+    }));
+    bridge((cmd) => {
+      if (cmd === "open_log") return { ...doc, groups: rows.length };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return { total: rows.length, rows };
+    });
+    render(<App />);
+    openFile();
+    const buttons = await screen.findAllByRole("button", {
+      name: /orders.Service/,
+    });
+    expect(buttons).toHaveLength(cases.length);
+    for (const [index, button] of buttons.entries()) {
+      const [name, label] = cases[index];
+      expect(within(button).getByText(label)).toHaveAttribute("title", name);
+    }
+  });
+
   it("labels partial evidence without inventing classes or treating a truncated package as a short name", async () => {
     const truncated = "org." + "a".repeat(188) + "…";
     const rows = [

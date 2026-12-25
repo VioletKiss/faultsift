@@ -9,6 +9,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -818,13 +819,46 @@ function TimelinePanel({
     </section>
   );
 }
-function ExceptionHint({ exception }: { exception: Group["exception"] }) {
+function exceptionName(exception: Group["exception"]) {
+  return (exception?.cause ?? exception?.primary)?.name;
+}
+
+function exceptionHints(rows: Group[]) {
+  // Only compare distinct, complete names on this page. An ellipsis marks
+  // a preview prefix, which may end in the middle of a package component.
+  const names = new Map<string, string[]>();
+  for (const row of rows) {
+    const name = exceptionName(row.exception);
+    if (!name || name.endsWith("…") || names.has(name)) continue;
+    const parts = name.split(".");
+    if (parts.every(Boolean)) names.set(name, parts.reverse());
+  }
+  const hints = new Map<string, string>();
+  for (const [name, parts] of names) {
+    // Keep one component beyond the longest shared suffix, or the whole
+    // name if another class ends with all of its components.
+    let depth = 1;
+    for (const peer of names.values()) {
+      if (peer === parts) continue;
+      let common = 0;
+      while (common < parts.length && parts[common] === peer[common]) common++;
+      depth = Math.max(depth, common + 1);
+    }
+    hints.set(name, parts.slice(0, depth).reverse().join("."));
+  }
+  return hints;
+}
+
+function ExceptionHint({
+  exception,
+  hints,
+}: {
+  exception: Group["exception"];
+  hints: ReadonlyMap<string, string>;
+}) {
   if (!exception) return null;
-  const name = (exception.cause ?? exception.primary)?.name;
-  // A truncated package prefix is not a reliable simple class name.
-  const hint = name?.endsWith("…")
-    ? name
-    : name?.slice(name.lastIndexOf(".") + 1);
+  const name = exceptionName(exception);
+  const hint = name && (hints.get(name) ?? name);
   return (
     <small className="exception-hint" title={name ?? undefined}>
       {exception.partial && (hint ? "部分识别 · " : "部分识别")}
@@ -951,6 +985,7 @@ function PatternPanel({
     invalidate,
   );
   const data = res.data;
+  const hints = useMemo(() => exceptionHints(data?.rows ?? []), [data]);
   const turn = usePageTurn(heading, page, bucket, res);
   const frequent = data?.mostFrequent;
   const pending = useRef<{
@@ -1098,7 +1133,7 @@ function PatternPanel({
                       Logger 已截断 · 起始字节 {g.loggerRange.start}
                     </small>
                   )}
-                  <ExceptionHint exception={g.exception} />
+                  <ExceptionHint exception={g.exception} hints={hints} />
                 </span>
                 <b>
                   {number(g.count)}
