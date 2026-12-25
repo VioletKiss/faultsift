@@ -163,6 +163,34 @@ button.primary:enabled:hover {
 .open-progress {
   gap: 20px;
 }
+/* Reserve both label lines on compact screens so growing byte counts don't
+   shift the investigation. Leave room above keyboard scroll destinations. */
+html:has(.replacement-progress) {
+  --scan-height: 5.5rem;
+  scroll-padding-top: calc(var(--scan-height) + 6px);
+}
+html:has(.replacement-progress [role="alert"]) {
+  scroll-padding-top: calc(var(--scan-height) + 4rem + 6px);
+}
+.replacement-progress {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  box-shadow: 0 1px 0 #b7c9df;
+}
+.replacement-progress .open-progress {
+  min-height: var(--scan-height);
+  padding: 8px 16px;
+  gap: 12px;
+}
+.replacement-progress button {
+  min-width: 6rem;
+}
+@media (min-width: 960px) {
+  html:has(.replacement-progress) {
+    --scan-height: 4rem;
+  }
+}
 .scan {
   flex: 1;
   min-width: 0;

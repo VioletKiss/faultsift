@@ -4717,6 +4717,8 @@ describe("desktop investigation", () => {
       fireEvent.click(screen.getByRole("button", { name: /打开日志/ })),
     );
     expect(screen.getByRole("status")).toHaveTextContent("正在准备");
+    expect(screen.queryByText(/新文件 ·/)).toBeNull();
+    expect(document.querySelector(".replacement-progress")).toBeNull();
     await act(() => vi.advanceTimersByTimeAsync(199));
     expect(polls).toBe(0);
     await act(() => vi.advanceTimersByTimeAsync(1001));
@@ -4791,6 +4793,68 @@ describe("desktop investigation", () => {
     expect(cancels).toBe(2);
     expect(screen.queryByRole("alert")).toBeNull();
     await act(async () => result.resolve(null));
+  });
+
+  it("keeps one replacement banner and its cancellation error with the retained reader", async () => {
+    const invoke = await openScopedSample(() => evidence);
+    const source = screen.getByLabelText("日志原文");
+    source.scrollTop = 123;
+    const result = deferred<null>();
+    const total = "18446744073709551615";
+    let polls = 0,
+      cancels = 0;
+    invoke.mockImplementation(async (cmd) => {
+      if (cmd === "open_log") return result.promise;
+      if (cmd === "open_progress")
+        return {
+          scanned: ++polls === 1 ? "18446744073709551614" : total,
+          total,
+        };
+      if (cmd === "cancel_open" && ++cancels <= 2) throw temporary;
+    });
+    vi.useFakeTimers();
+    await act(async () => openFile());
+    const phase = screen.getByText("新文件 · 正在准备打开日志…");
+    const bar = phase.closest<HTMLElement>(".replacement-progress")!;
+    const cancel = within(bar).getByRole("button", { name: "取消" });
+    source.focus();
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(screen.getAllByRole("progressbar")).toHaveLength(1);
+    expect(within(bar).getByRole("status")).toHaveTextContent(
+      "已扫描 18,446,744,073,709,551,614 / 18,446,744,073,709,551,615 字节99.9%",
+    );
+    expect(phase).toHaveTextContent("新文件 · 正在扫描日志");
+    expect(source).toHaveFocus();
+    await act(async () => fireEvent.click(cancel));
+    expect(within(bar).getByRole("alert")).toHaveTextContent(
+      "取消失败，可重试",
+    );
+    expect(cancel).toBeEnabled();
+    expect(source).toHaveFocus();
+    // Model the browser dropping focus when it disables Cancel.
+    source.blur();
+    const focus = vi.spyOn(cancel, "focus");
+    await act(async () => fireEvent.click(cancel));
+    expect(cancel).toHaveFocus();
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    focus.mockRestore();
+    source.focus();
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(phase).toHaveTextContent("新文件 · 正在整理分析结果");
+    await act(async () => fireEvent.click(cancel));
+    expect(within(bar).queryByRole("alert")).toBeNull();
+    expect(cancel).toBeDisabled();
+    expect(phase).toHaveTextContent("新文件 · 正在取消");
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(polls).toBe(2);
+    await act(async () => result.resolve(null));
+    expect(bar).not.toBeInTheDocument();
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    expect(source).toHaveFocus();
+    expect(source.scrollTop).toBe(123);
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
+    ).toHaveLength(1);
   });
 
   it("honors a winning publication and isolates late progress and cancel errors from the next open", async () => {

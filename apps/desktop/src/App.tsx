@@ -49,7 +49,7 @@ export default function App() {
         start &&
         (focused === document.body || focused === start.initial)
       )
-        cancelButton.current?.focus();
+        cancelButton.current?.focus({ preventScroll: doc !== null });
       return;
     }
     opening.current = null;
@@ -197,6 +197,7 @@ export default function App() {
         <OpenProgress
           key={registered}
           request={registered}
+          replacing={doc !== null}
           cancelButton={cancelButton}
         />
       )}

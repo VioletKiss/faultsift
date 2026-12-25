@@ -13,9 +13,11 @@ const pollMs = 200;
 // A keyed instance lives exactly as long as its registered open request.
 export function OpenProgress({
   request,
+  replacing,
   cancelButton,
 }: {
   request: string;
+  replacing: boolean;
   cancelButton: RefObject<HTMLButtonElement | null>;
 }) {
   const [sample, setSample] = useState<Progress | null>(null);
@@ -24,9 +26,11 @@ export function OpenProgress({
   const cancelPending = useRef(false);
 
   useLayoutEffect(() => {
+    // The replacement button is already in view. Native focus scrolling
+    // would move the retained evidence when cancellation fails.
     if (error && document.activeElement === document.body)
-      cancelButton.current?.focus();
-  }, [error, cancelButton]);
+      cancelButton.current?.focus({ preventScroll: replacing });
+  }, [error, cancelButton, replacing]);
 
   useEffect(() => {
     let disposed = false;
@@ -73,12 +77,15 @@ export function OpenProgress({
       : scanned === total
         ? "正在整理分析结果…"
         : "正在扫描日志";
-  return (
+  const feedback = (
     <>
       <div className="banner open-progress" role="status">
         <div className="scan">
           <div className="scan-label">
-            <strong>{phase}</strong>
+            <strong>
+              {replacing && "新文件 · "}
+              {phase}
+            </strong>
             {sample && (
               <span aria-live="off">
                 已扫描 {scanned.toLocaleString("zh-CN")} /{" "}
@@ -106,5 +113,10 @@ export function OpenProgress({
         </p>
       )}
     </>
+  );
+  return replacing ? (
+    <div className="replacement-progress">{feedback}</div>
+  ) : (
+    feedback
   );
 }
