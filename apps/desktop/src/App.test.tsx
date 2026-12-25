@@ -1794,6 +1794,157 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(before);
   });
 
+  it("locates a backward source selection across message and class spans on Ctrl+Enter", async () => {
+    const bytes = [...new TextEncoder().encode("\ufeffA界🌐\r\nAB")];
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      bytes,
+      sampleStart: "3",
+      selectedStart: 3,
+      sampleEnd: "15",
+      selectedEnd: 15,
+      messageSpan: { start: 4, end: 11 },
+      classSpans: [{ kind: "primary", start: 13, end: 15 }],
+    }));
+    const before = invoke.mock.calls.length;
+    const pane = screen.getByLabelText("日志原文");
+    const mode = screen.getByRole("button", { name: "十六进制" });
+    expect(mode).toHaveAttribute(
+      "title",
+      expect.stringContaining("选区首字节"),
+    );
+    expect(mode).toHaveAttribute("aria-keyshortcuts", "Control+Enter");
+    const selection = window.getSelection()!;
+    const shortcut = { key: "Enter", ctrlKey: true };
+    pane.focus();
+    selection.setBaseAndExtent(
+      pane.querySelector("[data-class]")!.firstChild!,
+      2,
+      pane.querySelector("[data-message]")!.firstChild!,
+      1,
+    );
+    expect(fireEvent.copy(pane)).toBe(true);
+    for (const key of [
+      "repeat",
+      "altKey",
+      "shiftKey",
+      "metaKey",
+      "isComposing",
+    ])
+      expect(fireEvent.keyDown(pane, { ...shortcut, [key]: true })).toBe(true);
+    expect(selection.toString()).toBe("🌐\r\nAB");
+    expect(mode).toHaveAttribute("aria-pressed", "false");
+    const clear = vi.spyOn(selection, "removeAllRanges");
+    try {
+      expect(fireEvent.keyDown(pane, shortcut)).toBe(false);
+      expect(clear).toHaveBeenCalledOnce();
+    } finally {
+      clear.mockRestore();
+    }
+    // Returning focus can create a caret without selecting any hex text.
+    expect(selection.isCollapsed).toBe(true);
+    expect(selection.toString()).toBe("");
+    expect(pane).toHaveFocus();
+    expect(byteField()).toHaveValue("7");
+    expect(
+      pane.querySelector("[data-message] [data-byte-target]")?.textContent,
+    ).toBe("f0");
+    expect(pane.querySelector("[data-class]")?.textContent).toBe("41 42");
+    expect(screen.getByText("字节 7 · 样本内")).toBeVisible();
+    fireEvent.keyDown(pane, { key: "ArrowRight" });
+    expect(byteField()).toHaveValue("8");
+    fireEvent.click(mode);
+    expect(pane.textContent).toBe("\ufeffA界🌐\r\nAB");
+    expect(byteField()).toHaveValue("");
+    selection.selectAllChildren(pane);
+    fireEvent.click(mode);
+    expect(byteField()).toHaveValue("0");
+    expect(screen.getByText("字节 0 · 样本外")).toBeVisible();
+    fireEvent.keyDown(pane, { key: "ArrowRight" });
+    expect(byteField()).toHaveValue("1");
+    expect(invoke).toHaveBeenCalledTimes(before);
+  });
+
+  it("uses original bytes for selections after literal and malformed replacements across bitmap words", async () => {
+    const start = 9007199254740993n;
+    const bytes = [
+      ...new TextEncoder().encode("a".repeat(28) + "\ufffd"),
+      0x80,
+      0xf0,
+      0x90,
+      0x80,
+      65,
+      0xe2,
+      0x82,
+    ];
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      start: String(start),
+      bytes,
+      sampleStart: String(start),
+      sampleEnd: String(start + 38n),
+      selectedEnd: 38,
+      invalidUtf8: 31,
+      invalidUtf8Starts: [0x80000000, 17],
+    }));
+    const before = invoke.mock.calls.length;
+    const pane = screen.getByLabelText("日志原文");
+    const mode = screen.getByRole("button", { name: "十六进制" });
+    for (const [index, byte] of [
+      [27, 27],
+      [28, 28],
+      [29, 31],
+      [30, 32],
+      [31, 35],
+      [32, 36],
+    ]) {
+      const text = pane.querySelector("mark")!.firstChild!;
+      fireEvent.change(byteField(), { target: { value: "0" } });
+      window.getSelection()!.setBaseAndExtent(text, index, text, index + 1);
+      fireEvent.click(mode);
+      expect(byteField()).toHaveValue(String(start + BigInt(byte)));
+      expect(pane.querySelector("[data-byte-target]")?.textContent).toBe(
+        bytes[byte].toString(16),
+      );
+      expect(pane).toHaveFocus();
+      fireEvent.click(mode);
+      expect(pane.textContent).toBe("a".repeat(28) + "���A�");
+    }
+    expect(invoke).toHaveBeenCalledTimes(before);
+  });
+
+  it("ignores empty and cross-boundary selections and retires a selection with its page", async () => {
+    const invoke = await openScopedSample(({ page }) => ({
+      ...evidence,
+      bytes: [page ? 66 : 65],
+    }));
+    const pane = screen.getByLabelText("日志原文");
+    const mode = screen.getByRole("button", { name: "十六进制" });
+    const selection = window.getSelection()!;
+    for (const part of ["empty", "outside", "cross"]) {
+      pane.focus();
+      if (part === "empty") selection.collapse(pane, 0);
+      if (part === "outside") selection.selectAllChildren(mode);
+      if (part === "cross") selection.setBaseAndExtent(mode, 0, pane, 1);
+      expect(fireEvent.keyDown(pane, { key: "Enter", ctrlKey: true })).toBe(
+        true,
+      );
+      fireEvent.click(mode);
+      expect(pane.textContent).toBe("41");
+      expect(byteField()).toHaveValue("");
+      fireEvent.click(mode);
+    }
+    selection.selectAllChildren(pane);
+    fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+    const next = await screen.findByLabelText("日志原文");
+    fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+    expect(next.textContent).toBe("42");
+    expect(byteField()).toHaveValue("");
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
+    ).toHaveLength(2);
+  });
+
   it("reveals the confirmed byte in decoded text across annotations, malformed input and surrogate pairs", async () => {
     const base = 9007199254740993n;
     const bytes = [

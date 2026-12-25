@@ -31,6 +31,7 @@ import { ResultRows } from "./ResultRows";
 import { preventRepeatedEnter, useNavigationInput } from "./useNavigationInput";
 import { stamp } from "./minute";
 import { directionParts, filenameWarning, unicodeLabel } from "./direction";
+import { selectedSourceByte } from "./sourceSelection";
 
 type Invalidate = (failure: DesktopFailure) => void;
 type Locate = (minute: ActivityMinute) => void;
@@ -1276,18 +1277,21 @@ function SourceRanges({ data }: { data: Evidence }) {
     </div>
   );
 }
+const selectionHint = "选中原文后，点击十六进制或按 Ctrl+Enter 定位选区首字节";
 function Original({
   data,
   hex,
   source,
   target,
   located,
+  locateSelection,
 }: {
   data: Evidence;
   hex: boolean;
   source: Ref<HTMLPreElement>;
   target: number | null;
   located: ByteTarget | null;
+  locateSelection: () => boolean;
 }) {
   const { bytes, selectedStart: a, selectedEnd: b } = data;
   return (
@@ -1296,17 +1300,30 @@ function Original({
       className="source-text"
       tabIndex={0}
       aria-label="日志原文"
+      aria-description={hex ? undefined : selectionHint}
       aria-keyshortcuts={located ? "ArrowLeft ArrowRight" : undefined}
       onKeyDown={(event) => {
         if (
-          !located ||
-          (event.key !== "ArrowLeft" && event.key !== "ArrowRight") ||
           event.defaultPrevented ||
           event.nativeEvent.isComposing ||
-          event.ctrlKey ||
           event.altKey ||
           event.metaKey ||
-          event.shiftKey ||
+          event.shiftKey
+        )
+          return;
+        if (event.ctrlKey) {
+          if (
+            event.key === "Enter" &&
+            !event.repeat &&
+            event.currentTarget === document.activeElement &&
+            locateSelection()
+          )
+            event.preventDefault();
+          return;
+        }
+        if (
+          !located ||
+          (event.key !== "ArrowLeft" && event.key !== "ArrowRight") ||
           window.getSelection()?.isCollapsed === false
         )
           return;
@@ -1764,6 +1781,16 @@ function SourcePanel({
     if (offset >= 0n && offset < BigInt(doc.bytes))
       return () => locateByte(offset.toString());
   }
+  function locateSelection() {
+    if (hex || !data || !source.current) return false;
+    const offset = selectedSourceByte(source.current, data);
+    if (offset === null) return false;
+    // A range spanning annotations can survive the mode switch and
+    // suppress arrow-key steps as if the user had selected hex text.
+    window.getSelection()?.removeAllRanges();
+    locateByte(offset);
+    return true;
+  }
   const located =
     data && address !== null && targetByte !== null
       ? {
@@ -1898,8 +1925,11 @@ function SourcePanel({
               )}
               <button
                 aria-pressed={hex}
+                aria-keyshortcuts={hex ? undefined : "Control+Enter"}
+                title={hex ? "返回文本" : selectionHint}
                 onKeyDown={preventRepeatedEnter}
                 onClick={() => {
+                  if (locateSelection()) return;
                   if (hex && targetByte !== null)
                     textByte.current = { page: data, index: targetByte };
                   setAddress(null);
@@ -1952,6 +1982,7 @@ function SourcePanel({
               source={source}
               target={targetByte}
               located={located}
+              locateSelection={locateSelection}
             />
           </>
         ) : (
