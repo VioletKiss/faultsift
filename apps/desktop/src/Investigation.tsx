@@ -773,14 +773,20 @@ function unicodeLabel(codePoint: number) {
   return "U+" + codePoint.toString(16).toUpperCase().padStart(4, "0");
 }
 
-// Only annotate the bounded first-sample preview. Its decoded characters
-// cannot give us byte offsets, and the current source may be a different page.
-function PreviewText({
+const directionFlags = {
+  logger: "Logger 含方向控制符",
+  message: "消息含方向控制符",
+  filename: "文件名含方向控制符",
+};
+
+// Annotations belong only to the basename and bounded previews. Keep the
+// original source intact and never infer file offsets from displayed text.
+function DirectionText({
   value,
   field,
 }: {
   value: string;
-  field: "logger" | "message" | "detail";
+  field: keyof typeof directionFlags | "detail";
 }) {
   const parts = value.split(/(\p{Bidi_Control})/u);
   if (parts.length === 1)
@@ -796,9 +802,7 @@ function PreviewText({
   );
   return field !== "detail" ? (
     <>
-      <span className="direction-flag">
-        {field === "logger" ? "Logger 含方向控制符" : "消息含方向控制符"}
-      </span>{" "}
+      <span className="direction-flag">{directionFlags[field]}</span>{" "}
       <bdi>{annotated}</bdi>
     </>
   ) : (
@@ -978,10 +982,10 @@ function PatternPanel({
               >
                 <span>
                   <strong>
-                    <PreviewText field="logger" value={g.logger} />
+                    <DirectionText field="logger" value={g.logger} />
                   </strong>
                   <small>
-                    <PreviewText
+                    <DirectionText
                       field="message"
                       value={g.message || "（空消息）"}
                     />
@@ -1372,7 +1376,7 @@ function MessageDetail({
           >
             消息末尾
           </button>
-          <PreviewText field="detail" value={group.message} />
+          <DirectionText field="detail" value={group.message} />
         </>
       ) : (
         <span>首个样本 · 空消息</span>
@@ -1595,7 +1599,7 @@ function SourcePanel({
             <button onClick={returnToPattern}>返回所选模式</button>
           </div>
           <p>
-            <PreviewText field="logger" value={group.logger} /> · 全文件样本
+            <DirectionText field="logger" value={group.logger} /> · 全文件样本
           </p>
         </div>
         <div className="segmented" aria-label="全文件样本">
@@ -1788,7 +1792,9 @@ export function Investigation({
       <main className="workbench">
         <section className={`panel recovery${invalid ? " invalid" : ""}`}>
           <div role={invalid ? "alert" : "status"}>
-            <p className="file-kicker">{doc.name}</p>
+            <p className="file-kicker">
+              <DirectionText field="filename" value={doc.name} />
+            </p>
             <h1 ref={titleRef} tabIndex={-1}>
               {title}
             </h1>
@@ -1811,7 +1817,7 @@ export function Investigation({
         <div>
           {profileInfo}
           <h1 ref={titleRef} tabIndex={-1}>
-            {doc.name}
+            <DirectionText field="filename" value={doc.name} />
           </h1>
         </div>
         <div className="file-meta">

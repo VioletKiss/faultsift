@@ -4171,17 +4171,60 @@ describe("desktop investigation", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("日志已变化");
     expect(screen.getByRole("button", { name: /打开日志/ })).toBeEnabled();
   });
+  it.each(["empty", "expired", "changed"])(
+    "identifies a file with direction marks on the %s recovery screen",
+    async (state) => {
+      const name = "日志\u200e\u2066Arabic\u2069-U+202E.log";
+      const invoke = bridge((cmd) => {
+        if (cmd === "open_log")
+          return { ...doc, name, bytes: state === "empty" ? "0" : doc.bytes };
+        if (cmd === "timeline_page")
+          throw state === "expired" ? expired : changed;
+        if (cmd === "pattern_page") return patterns;
+      });
+      render(<App />);
+      openFile();
+      const heading = await screen.findByRole("heading", {
+        name: {
+          empty: "日志文件为空",
+          expired: "文件会话已失效",
+          changed: "无法继续使用当前日志",
+        }[state],
+      });
+      const card = screen.getByRole(state === "empty" ? "status" : "alert");
+      expect(card).toContainElement(heading);
+      expect(within(card).getByText("文件名含方向控制符")).toBeVisible();
+      const file = card.querySelector(".file-kicker")!;
+      expect(file.textContent).not.toMatch(/\p{Bidi_Control}/u);
+      expect(file.textContent).toContain(
+        "日志U+200EU+2066ArabicU+2069-U+202E.log",
+      );
+      expect(file.querySelectorAll(".direction-code")).toHaveLength(3);
+      expect(
+        screen.getByRole("button", { name: "重新选择文件" }),
+      ).toBeEnabled();
+      fireEvent.click(screen.getByRole("button", { name: "关闭文件" }));
+      expect(
+        await screen.findByRole("heading", { name: "打开日志" }),
+      ).toBeVisible();
+      expect(file).not.toBeInTheDocument();
+      expect(
+        invoke.mock.calls.filter(([cmd]) => cmd === "open_log"),
+      ).toHaveLength(1);
+    },
+  );
+
   it("keeps the active format and selected evidence until a replacement succeeds", async () => {
     let opens = 0;
     const invoke = bridge((cmd) => {
       if (cmd === "open_log") {
-        if (++opens === 1) return doc;
+        if (++opens === 1) return { ...doc, name: "日志\u200f-01.log" };
         if (opens === 2) throw changed;
         if (opens === 3) return null;
         return {
           ...doc,
           id: "13",
-          name: "next.log",
+          name: "next-שלום-U+200F.log",
           profile: "logback",
           events: "3",
           grouping: { ...zeroGrouping, eligible: "3" },
@@ -4195,6 +4238,11 @@ describe("desktop investigation", () => {
     });
     render(<App />);
     openFile();
+    const title = await screen.findByRole("heading", {
+      name: /文件名含方向控制符.*日志.*U\+200F.*-01\.log/,
+    });
+    expect(title).toHaveFocus();
+    expect(title).not.toHaveAccessibleName(/\p{Bidi_Control}/u);
     fireEvent.click(await screen.findByRole("button", { name: /1970-01-01/ }));
     fireEvent.click(
       await screen.findByRole("button", { name: /orders.Service/ }),
@@ -4203,6 +4251,10 @@ describe("desktop investigation", () => {
     const source = screen.getByLabelText("日志原文");
     const selector = screen.getByLabelText("下次打开的日志格式");
     function expectOriginal() {
+      expect(title).toBeVisible();
+      expect(title.querySelector(".direction-code")).toHaveTextContent(
+        "U+200F",
+      );
       expect(screen.getByText("当前格式 Spring Boot Modern")).toBeVisible();
       expect(screen.getByText("下次打开 Logback")).toBeVisible();
       expect(screen.getByLabelText("日志原文")).toBe(source);
@@ -4238,7 +4290,10 @@ describe("desktop investigation", () => {
       invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
     ).toHaveLength(1);
     openFile();
-    expect(await screen.findByText("next.log")).toHaveFocus();
+    const next = await screen.findByText("next-שלום-U+200F.log");
+    expect(next).toHaveFocus();
+    expect(next.querySelector(".direction-code")).toBeNull();
+    expect(title).not.toBeInTheDocument();
     expect(
       screen.getByText(untimedLabel).closest("details"),
     ).not.toHaveAttribute("open");
