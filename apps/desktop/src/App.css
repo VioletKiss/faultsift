@@ -971,6 +971,7 @@ html:has(.patterns) {
   color: #465b73;
 }
 .byte-jump,
+.sample-edges,
 .byte-steps,
 .byte-jump label {
   display: flex;
@@ -988,6 +989,10 @@ html:has(.patterns) {
 .byte-jump input,
 .byte-jump button {
   padding: 4px 8px;
+}
+.sample-edges button {
+  color: #174587;
+  border-color: #c6d5ea;
 }
 .byte-jump input {
   font: 0.85rem var(--mono);

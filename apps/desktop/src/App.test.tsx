@@ -1771,6 +1771,12 @@ describe("desktop investigation", () => {
     fireEvent.click(await screen.findByText("orders.Service"));
     const source = await screen.findByLabelText("日志原文");
     const calls = invoke.mock.calls.length;
+    for (const name of ["样本前一字节", "样本后一字节"]) {
+      const button = screen.getByRole("button", { name });
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+    }
+    expect(byteField()).toHaveValue("");
     locateByte("0");
     expect(screen.getByRole("button", { name: "上一字节" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "下一字节" })).toBeDisabled();
@@ -1778,6 +1784,141 @@ describe("desktop investigation", () => {
     fireEvent.keyDown(source, { key: "ArrowRight" });
     expect(byteField()).toHaveValue("0");
     expect(invoke).toHaveBeenCalledTimes(calls);
+  });
+
+  it("uses the exclusive sample end even on a repeated jump with an invalid draft", async () => {
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      sampleEnd: "2",
+      selectedEnd: 2,
+      bytes: [13, 10, 255, 66],
+      invalidUtf8: 2,
+    }));
+    const calls = invoke.mock.calls.length;
+    const source = screen.getByLabelText("日志原文");
+    const before = screen.getByRole("button", { name: "样本前一字节" });
+    expect(before).toBeDisabled();
+    expect(before).toHaveAttribute("title", "样本始于文件开头");
+    for (const draft of ["3", "02"]) {
+      if (draft === "02") {
+        locateByte(draft);
+        expect(screen.getByRole("alert")).toBeVisible();
+      } else {
+        fireEvent.change(byteField(), { target: { value: draft } });
+      }
+      const after = screen.getByRole("button", { name: "样本后一字节" });
+      expect(after).toHaveAttribute("title", "定位到字节 2");
+      fireEvent.click(after);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(byteField()).toHaveValue("2");
+      expect(screen.getByText("字节 2 · 样本外")).toBeVisible();
+      expect(source).toHaveFocus();
+      expect(
+        source.querySelector("[data-byte-target][data-invalid-byte]"),
+      ).toHaveTextContent("ff");
+    }
+    fireEvent.keyDown(source, { key: "ArrowLeft" });
+    expect(screen.getByText("字节 1 · 样本内")).toBeVisible();
+    expect(source.querySelector("mark [data-byte-target]")).toHaveTextContent(
+      "0a",
+    );
+    expect(invoke).toHaveBeenCalledTimes(calls);
+  });
+
+  it("jumps to both sides of an exact multi-page sample and drops retired context", async () => {
+    const start = 9007199254740995n;
+    const end = start + 8194n;
+    const sample = {
+      ...evidence,
+      start: String(start),
+      sampleStart: String(start),
+      sampleEnd: String(end),
+      bytes: Array(8192).fill(65),
+      selectedEnd: 8192,
+      sampleEndPage: 1,
+      previous: true,
+    };
+    const context = {
+      page: -1,
+      evidence: {
+        ...sample,
+        start: String(start - 8192n),
+        bytes: [...Array(8191).fill(66), 10],
+        selectedStart: 8192,
+      },
+    };
+    const last = {
+      ...evidence,
+      start: "18446744073709551614",
+      sampleStart: "18446744073709551614",
+      sampleEnd: "18446744073709551615",
+      previous: true,
+      next: false,
+    };
+    let attempts = 0;
+    const retry = deferred<void>();
+    const retired = deferred<void>();
+    const invoke = await openScopedSample(
+      (args) => (args.sample === "first" ? sample : last),
+      async ({ offset }) => {
+        if (offset === String(end))
+          return {
+            page: 1,
+            evidence: {
+              ...sample,
+              start: String(end - 2n),
+              bytes: [13, 10, 67],
+              selectedEnd: 2,
+            },
+          };
+        if (++attempts === 1) throw temporary;
+        await (attempts === 2 ? retry : retired).promise;
+        return context;
+      },
+    );
+    const before = () => screen.getByRole("button", { name: "样本前一字节" });
+    const after = () => screen.getByRole("button", { name: "样本后一字节" });
+    expect(before()).toHaveAttribute("title", `定位到字节 ${start - 1n}`);
+    fireEvent.click(before());
+    const failed = await screen.findByRole("button", { name: "重试读取原文" });
+    expect(failed).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "样本后一字节" })).toBeNull();
+    fireEvent.click(failed);
+    const switchSample = screen.getByRole("button", { name: "末个样本" });
+    switchSample.focus();
+    await act(async () => retry.resolve());
+    expect(switchSample).toHaveFocus();
+    expect(screen.getByText(`字节 ${start - 1n} · 样本外`)).toBeVisible();
+    expect(
+      screen.getByLabelText("日志原文").querySelector("[data-byte-target]"),
+    ).toHaveTextContent("0a");
+    expect(after()).toHaveAttribute("title", `定位到字节 ${end}`);
+    fireEvent.click(after());
+    const tail = await screen.findByLabelText("日志原文");
+    expect(tail).toHaveFocus();
+    expect(tail.textContent).toBe("0d 0a 43");
+    expect(tail.querySelector("[data-byte-target]")).toHaveTextContent("43");
+    expect(screen.getByText(`字节 ${end} · 样本外`)).toBeVisible();
+    fireEvent.click(before());
+    expect(screen.queryByRole("button", { name: "样本前一字节" })).toBeNull();
+    fireEvent.click(switchSample);
+    await screen.findByLabelText("日志原文");
+    await act(async () => retired.resolve());
+    expect(after()).toBeDisabled();
+    expect(after()).toHaveAttribute("title", "样本止于文件末尾");
+    expect(before()).toHaveAttribute(
+      "title",
+      "定位到字节 18446744073709551613",
+    );
+    expect(byteField()).toHaveValue("");
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "source_at_byte"),
+    ).toEqual(
+      [start - 1n, start - 1n, end, start - 1n].map((offset) => [
+        "source_at_byte",
+        { id: doc.id, index: 0, sample: "first", offset: String(offset) },
+      ]),
+    );
   });
 
   it("retries the exact adjacent byte across an adjusted boundary and retires a late step", async () => {

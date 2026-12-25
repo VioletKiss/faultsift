@@ -39,10 +39,14 @@ export type ByteTarget = {
 
 export function ByteJump({
   size,
+  sampleStart,
+  sampleEnd,
   target,
   locate,
 }: {
   size: string;
+  sampleStart: string;
+  sampleEnd: string;
   target: ByteTarget | null;
   locate: (offset: string) => void;
 }) {
@@ -56,6 +60,25 @@ export function ByteJump({
     }, []),
   );
   const errorId = useId();
+  function edge(label: string, offset: bigint, boundary: string) {
+    const available = offset >= 0n && offset < BigInt(size);
+    const value = offset.toString();
+    return (
+      <button
+        type="button"
+        title={available ? `定位到字节 ${value}` : boundary}
+        disabled={!available}
+        onClick={() => {
+          // Repeating a jump keeps the same form, even with an edited draft.
+          setDraft(value);
+          setInvalid(false);
+          locate(value);
+        }}
+      >
+        {label}
+      </button>
+    );
+  }
   return (
     <form
       className="byte-jump"
@@ -102,6 +125,10 @@ export function ByteJump({
         />
       </label>
       <button type="submit">定位字节</button>
+      <span className="sample-edges">
+        {edge("样本前一字节", BigInt(sampleStart) - 1n, "样本始于文件开头")}
+        {edge("样本后一字节", BigInt(sampleEnd), "样本止于文件末尾")}
+      </span>
       {target && (
         <span className="byte-steps">
           <button

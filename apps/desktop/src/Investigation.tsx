@@ -1863,6 +1863,8 @@ function SourcePanel({
             <ByteJump
               key={address ?? ""}
               size={doc.bytes}
+              sampleStart={data.sampleStart}
+              sampleEnd={data.sampleEnd}
               target={located}
               locate={locateByte}
             />
