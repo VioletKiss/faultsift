@@ -1862,7 +1862,10 @@ function SourcePanel({
   const reader = useRef<HTMLDivElement>(null);
   const navigation = useRef<HTMLElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
-  const pending = useRef<SourceTarget | "retry" | null>(null);
+  const pending = useRef<{
+    target: SourceTarget | "retry";
+    ownsFocus: boolean;
+  } | null>(null);
   const textByte = useRef<{ page: Evidence; index: number } | null>(null);
   const res = useRead(
     useCallback(async () => {
@@ -1900,12 +1903,12 @@ function SourcePanel({
   }, [data, res.error, alignEnd]);
   useLayoutEffect(() => {
     if (!pending.current) return;
-    const focused = document.activeElement === heading.current;
+    const { target, ownsFocus } = pending.current;
+    const focused = ownsFocus && document.activeElement === heading.current;
     if (!data) {
       if (res.error && focused) focusAndReveal(retryButton.current);
       return;
     }
-    const target = pending.current;
     pending.current = null;
     if (target === "retry") {
       if (focused) focusAndReveal(source.current);
@@ -1913,14 +1916,17 @@ function SourcePanel({
       revealSource(source.current, target, focused);
     }
   }, [data, res.error, hex, heading, address]);
+  function startJump(target: SourceTarget) {
+    heading.current?.focus({ preventScroll: true });
+    pending.current = { target, ownsFocus: true };
+  }
   function locateByte(offset: string, range = marker?.range) {
     if (!data) return;
     if (address === offset) {
       revealSource(source.current, "byte", true);
       return;
     }
-    heading.current?.focus({ preventScroll: true });
-    pending.current = "byte";
+    startJump("byte");
     if (
       range &&
       (BigInt(offset) < BigInt(range.start) ||
@@ -1966,8 +1972,7 @@ function SourcePanel({
       revealSource(source.current, "invalid", true);
       return;
     }
-    heading.current?.focus({ preventScroll: true });
-    pending.current = "invalid";
+    startJump("invalid");
     setHex(true);
   }
   function jump(
@@ -1988,8 +1993,7 @@ function SourcePanel({
       return;
     }
     if (samePage && res.error && res.error.kind !== "retryable") return;
-    heading.current?.focus({ preventScroll: true });
-    pending.current = target;
+    startJump(target);
     if (samePage && res.error) res.retry();
     setSample(nextSample);
     navigate({ request: destination });
@@ -2048,7 +2052,15 @@ function SourcePanel({
       <header>
         <div>
           <div className="reader-title">
-            <h2 ref={heading} tabIndex={-1}>
+            <h2
+              ref={heading}
+              tabIndex={-1}
+              onBlur={() => {
+                // Re-entering this heading is a new action. Keep the exact
+                // destination, but don't let the earlier read move focus.
+                if (pending.current) pending.current.ownsFocus = false;
+              }}
+            >
               原文上下文
             </h2>
             <button
@@ -2194,7 +2206,10 @@ function SourcePanel({
             retryButton={retryButton}
             retry={() => {
               // A retried jump still owns its exact byte or token destination.
-              pending.current ??= "retry";
+              pending.current = {
+                target: pending.current?.target ?? "retry",
+                ownsFocus: true,
+              };
               focusAndReveal(heading.current);
               res.retry();
             }}

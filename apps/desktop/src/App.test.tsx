@@ -4012,6 +4012,118 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(before);
   });
 
+  function reenterReader() {
+    const heading = screen.getByRole("heading", { name: "原文上下文" });
+    expect(heading).toHaveFocus();
+    fireEvent.keyDown(heading, { key: "Escape" });
+    const row = screen.getByRole("button", { name: /orders.Service/ });
+    expect(row).toHaveFocus();
+    fireEvent.keyDown(row, { key: "Enter", ctrlKey: true });
+    expect(heading).toHaveFocus();
+    return heading;
+  }
+
+  it.each(["success", "failure", "file alert"])(
+    "preserves a new reader entry during a pending byte jump (%s)",
+    async (outcome) => {
+      const read = deferred<void>();
+      const destination = {
+        page: 1,
+        evidence: {
+          ...evidence,
+          start: "8192",
+          bytes: [66, 67],
+          selectedEnd: 0,
+          previous: true,
+        },
+      };
+      let attempts = 0;
+      const invoke = await openScopedSample(
+        () => evidence,
+        async () => {
+          await read.promise;
+          if (++attempts === 1 && outcome === "failure") throw temporary;
+          return destination;
+        },
+      );
+      locateByte("8193");
+      const heading = screen.getByRole("heading", { name: "原文上下文" });
+      if (outcome === "file alert") {
+        invoke.mockResolvedValueOnce(undefined).mockRejectedValueOnce(changed);
+        fireEvent.keyDown(heading, { key: "o", ctrlKey: true });
+        fireEvent.click(
+          await screen.findByRole("button", { name: "返回原文" }),
+        );
+      } else reenterReader();
+      expect(heading).toHaveFocus();
+      const before = invoke.mock.calls.length;
+      await act(async () => read.resolve());
+      expect(heading).toHaveFocus();
+      expect(invoke).toHaveBeenCalledTimes(before);
+      if (outcome === "failure") {
+        fireEvent.click(screen.getByRole("button", { name: "跳到重试" }));
+        const retry = screen.getByRole("button", { name: "重试读取原文" });
+        expect(retry).toHaveFocus();
+        expect(invoke).toHaveBeenCalledTimes(before);
+        fireEvent.click(retry);
+        await screen.findByLabelText("日志原文");
+        expect(invoke.mock.calls.slice(before)).toEqual([
+          [
+            "source_at_byte",
+            { id: doc.id, index: 0, sample: "first", offset: "8193" },
+          ],
+        ]);
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: "跳到标记" }));
+        expect(invoke).toHaveBeenCalledTimes(before);
+      }
+      const pane = screen.getByLabelText("日志原文");
+      expect(pane).toHaveFocus();
+      expect(pane.querySelector("[data-byte-target]")).toHaveTextContent("43");
+      expect(byteField()).toHaveValue("8193");
+    },
+  );
+
+  it.each(["segment", "retry", "retry failure"])(
+    "preserves a new reader entry during a pending page read (%s)",
+    async (action) => {
+      const read = deferred<void>();
+      let attempts = 0;
+      const invoke = await openScopedSample(async ({ page }) => {
+        const sample = { ...evidence, sampleEndPage: 1, sampleEnd: "8193" };
+        if (!page) return sample;
+        if (++attempts === 1 && action !== "segment") throw temporary;
+        await read.promise;
+        if (action === "retry failure") throw temporary;
+        return { ...sample, start: "8192", previous: true, bytes: [66] };
+      });
+      if (action === "segment") {
+        fireEvent.change(screen.getByLabelText("样本段号"), {
+          target: { value: "2" },
+        });
+        fireEvent.click(screen.getByLabelText("跳转样本段号"));
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+        fireEvent.click(
+          await screen.findByRole("button", { name: "重试读取原文" }),
+        );
+      }
+      const before = invoke.mock.calls.length;
+      const heading = reenterReader();
+      await act(async () => read.resolve());
+      expect(heading).toHaveFocus();
+      if (action === "retry failure") {
+        expect(
+          screen.getByRole("button", { name: "重试读取原文" }),
+        ).toBeEnabled();
+      } else {
+        expect(screen.getByLabelText("日志原文")).toHaveTextContent("B");
+        expect(screen.getByLabelText("样本段号")).toHaveValue("2");
+      }
+      expect(invoke).toHaveBeenCalledTimes(before);
+    },
+  );
+
   it("returns on Escape before a source reply and follows the current pattern across replacement", async () => {
     const late = deferred<unknown>();
     let id = 0;
