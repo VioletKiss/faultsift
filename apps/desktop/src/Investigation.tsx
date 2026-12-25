@@ -769,6 +769,45 @@ function GroupingDetails({ doc }: { doc: Summary }) {
     </details>
   );
 }
+function unicodeLabel(codePoint: number) {
+  return "U+" + codePoint.toString(16).toUpperCase().padStart(4, "0");
+}
+
+// Only annotate the bounded first-sample preview. Its decoded characters
+// cannot give us byte offsets, and the current source may be a different page.
+function PreviewText({
+  value,
+  field,
+}: {
+  value: string;
+  field: "logger" | "message" | "detail";
+}) {
+  const parts = value.split(/(\p{Bidi_Control})/u);
+  if (parts.length === 1)
+    return field === "detail" ? <code dir="auto">{value}</code> : value;
+  const annotated = parts.map((part, index) =>
+    index % 2 ? (
+      <bdi className="direction-code" key={index} dir="ltr">
+        {unicodeLabel(part.codePointAt(0)!)}
+      </bdi>
+    ) : (
+      part
+    ),
+  );
+  return field !== "detail" ? (
+    <>
+      <span className="direction-flag">
+        {field === "logger" ? "Logger 含方向控制符" : "消息含方向控制符"}
+      </span>{" "}
+      <bdi>{annotated}</bdi>
+    </>
+  ) : (
+    <>
+      <span className="direction-flag">预览中的方向控制符已用 U+ 码位标出</span>
+      <code dir="auto">{annotated}</code>
+    </>
+  );
+}
 function PatternPanel({
   doc,
   invalidate,
@@ -938,8 +977,15 @@ function PatternPanel({
                 }}
               >
                 <span>
-                  <strong>{g.logger}</strong>
-                  <small>{g.message || "（空消息）"}</small>
+                  <strong>
+                    <PreviewText field="logger" value={g.logger} />
+                  </strong>
+                  <small>
+                    <PreviewText
+                      field="message"
+                      value={g.message || "（空消息）"}
+                    />
+                  </small>
                   <ExceptionHint exception={g.exception} />
                 </span>
                 <b>
@@ -1326,7 +1372,7 @@ function MessageDetail({
           >
             消息末尾
           </button>
-          <code dir="auto">{group.message}</code>
+          <PreviewText field="detail" value={group.message} />
         </>
       ) : (
         <span>首个样本 · 空消息</span>
@@ -1369,7 +1415,7 @@ function DirectionNotice({
   if (!data.directionControl) return null;
   const { index, codePoint } = data.directionControl;
   const offset = (BigInt(data.start) + BigInt(index)).toString();
-  const code = "U+" + codePoint.toString(16).toUpperCase().padStart(4, "0");
+  const code = unicodeLabel(codePoint);
   return (
     <div className="direction-notice" role="note" aria-label="原文方向提示">
       <span>
@@ -1548,7 +1594,9 @@ function SourcePanel({
             </h2>
             <button onClick={returnToPattern}>返回所选模式</button>
           </div>
-          <p>{group.logger} · 全文件样本</p>
+          <p>
+            <PreviewText field="logger" value={group.logger} /> · 全文件样本
+          </p>
         </div>
         <div className="segmented" aria-label="全文件样本">
           {(["first", "last"] as const).map((s) => (

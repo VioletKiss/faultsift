@@ -648,6 +648,21 @@ html:has(.patterns) {
   color: #74422c;
   font: 0.8rem var(--mono);
 }
+.direction-flag,
+.direction-code {
+  background: #fff4d9;
+  color: #734409;
+  border-radius: 3px;
+  padding: 0 4px;
+  font-weight: 600;
+}
+.direction-code {
+  display: inline-block;
+  white-space: nowrap;
+  font-family: var(--mono);
+  margin-inline: 2px;
+  box-shadow: inset 0 0 0 1px #c88b39;
+}
 .message-detail,
 .exception-detail {
   display: flex;

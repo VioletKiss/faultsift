@@ -959,6 +959,223 @@ describe("desktop investigation", () => {
       screen.getByRole("button", { name: "定位首个样本消息" + edge }),
     );
 
+  it.each([false, true])(
+    "keeps raw logger controls out of the row name with message controls = %s",
+    async (both) => {
+      const logger = "orders.\u202eService";
+      const message = both ? "Invalid \u2068name" : "Invalid name";
+      const bytes = Array.from(
+        new TextEncoder().encode(logger + " - " + message),
+      );
+      const invoke = bridge((cmd) => {
+        if (cmd === "open_log")
+          return { ...doc, profile: both ? "log4j2" : "logback" };
+        if (cmd === "timeline_page") return timeline;
+        if (cmd === "pattern_page")
+          return {
+            total: 1,
+            rows: [
+              {
+                ...group,
+                logger,
+                message,
+                messageRange: {
+                  start: "20",
+                  end: String(bytes.length),
+                  truncated: false,
+                },
+              },
+            ],
+          };
+        if (cmd === "pattern_activity") return activity;
+        if (cmd === "source_page")
+          return {
+            ...evidence,
+            bytes,
+            selectedEnd: bytes.length,
+            sampleEnd: String(bytes.length),
+            directionControl: { index: 7, codePoint: 0x202e },
+          };
+      });
+      render(<App />);
+      openFile();
+      const row = await screen.findByRole("button", { name: /orders\./ });
+      expect(row).not.toHaveAccessibleName(/\p{Bidi_Control}/u);
+      expect(row).toHaveAccessibleName(
+        /Logger 含方向控制符.*orders\..*U\+202E.*Service/,
+      );
+      expect(row.querySelector("small .direction-flag")?.textContent).toBe(
+        both ? "消息含方向控制符" : undefined,
+      );
+      if (both) expect(row).toHaveAccessibleName(/消息含方向控制符.*U\+2068/);
+      fireEvent.click(row);
+      const source = await screen.findByLabelText("日志原文");
+      expect(source.textContent).toBe(logger + " - " + message);
+      const heading = screen
+        .getByRole("heading", { name: "原文上下文" })
+        .closest("header")!;
+      expect(heading.textContent).not.toMatch(/\p{Bidi_Control}/u);
+      expect(heading.querySelector(".direction-code")).toHaveTextContent(
+        "U+202E",
+      );
+      const preview = screen.getByLabelText("首个样本消息");
+      expect(preview.querySelector(".direction-code")?.textContent).toBe(
+        both ? "U+2068" : undefined,
+      );
+      expect(
+        invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
+      ).toHaveLength(1);
+    },
+  );
+
+  it("isolates each preview direction control and keeps raw evidence and jumps intact", async () => {
+    const labels = [
+      "061C",
+      "200E",
+      "200F",
+      "202A",
+      "202B",
+      "202C",
+      "202D",
+      "202E",
+      "2066",
+      "2067",
+      "2068",
+      "2069",
+      "2069",
+    ];
+    const controls = labels
+      .map((hex) => String.fromCodePoint(parseInt(hex, 16)))
+      .join("");
+    const prefix = "שלום عربي U+202E \\u202e ";
+    const message = prefix + controls + "123";
+    const bytes = Array.from(new TextEncoder().encode(":" + message));
+    const index = new TextEncoder().encode(":" + prefix).length;
+    const invoke = await openScopedSample(
+      () => ({
+        ...evidence,
+        bytes,
+        sampleEnd: String(bytes.length),
+        selectedEnd: bytes.length,
+        messageSpan: { start: 1, end: bytes.length },
+        directionControl: { index, codePoint: 0x061c },
+      }),
+      undefined,
+      {
+        ...group,
+        message,
+        messageRange: {
+          start: "1",
+          end: String(bytes.length),
+          truncated: false,
+        },
+      },
+    );
+    const before = invoke.mock.calls.length;
+    const row = screen.getByRole("button", {
+      name: /orders.Service.*含方向控制符/,
+    });
+    const detail = screen.getByRole("group", { name: "首个样本消息" });
+    expect(row.querySelector("small")?.textContent).toMatch(
+      /^消息含方向控制符/,
+    );
+    expect(detail).toHaveTextContent("预览中的方向控制符已用 U+ 码位标出");
+    for (const region of [row, detail]) {
+      expect(region.textContent).toContain(prefix);
+      expect(region.textContent).not.toMatch(/\p{Bidi_Control}/u);
+      const codes = region.querySelectorAll("bdi.direction-code[dir=ltr]");
+      expect(Array.from(codes, (code) => code.textContent)).toEqual(
+        labels.map((hex) => "U+" + hex),
+      );
+    }
+    const source = screen.getByLabelText("日志原文");
+    expect(source.querySelector("[data-message]")?.textContent).toBe(message);
+    fireEvent.click(screen.getByRole("button", { name: "定位方向控制符" }));
+    expect(byteField()).toHaveValue(String(index));
+    jumpMessage("末尾");
+    expect(source).toHaveFocus();
+    expect(source.querySelector("[data-byte-target]")).toBeNull();
+    expect(source.textContent).toBe(
+      bytes.map((b) => b.toString(16).padStart(2, "0")).join(" "),
+    );
+    expect(invoke).toHaveBeenCalledTimes(before);
+  });
+
+  it("marks only the supplied first preview and preserves truncation when a different sample is shown", async () => {
+    const prefix = "א".repeat(95);
+    const message = prefix + "\u061c…";
+    const first = {
+      ...evidence,
+      bytes: Array.from(new TextEncoder().encode(prefix + "\u061c123")),
+      selectedEnd: 195,
+      sampleEnd: "195",
+      messageSpan: { start: 0, end: 195 },
+      directionControl: { index: 190, codePoint: 0x061c },
+    };
+    const invoke = await openScopedSample(
+      ({ sample }) => (sample === "last" ? evidence : first),
+      () => ({ page: 0, evidence: first }),
+      {
+        ...group,
+        message,
+        messageRange: { start: "0", end: "195", truncated: true },
+      },
+    );
+    const detail = screen.getByRole("group", { name: "首个样本消息" });
+    expect(detail).toHaveTextContent("预览已截断");
+    expect(detail).toHaveTextContent("字节 [0, 195)");
+    fireEvent.click(screen.getByRole("button", { name: "末个样本" }));
+    expect(await screen.findByLabelText("日志原文")).toHaveTextContent("A");
+    expect(screen.queryByLabelText("原文方向提示")).toBeNull();
+    expect(detail.querySelector("code")?.textContent).toBe(prefix + "U+061C…");
+    jumpMessage("开头");
+    expect(await screen.findByLabelText("原文方向提示")).toHaveTextContent(
+      "U+061C",
+    );
+    expect(invoke).toHaveBeenLastCalledWith("source_at_byte", {
+      id: doc.id,
+      index: 0,
+      sample: "first",
+      offset: "0",
+    });
+  });
+
+  it("leaves ordinary RTL, literal labels and an escaped code intact even if the page has a control elsewhere", async () => {
+    const message = "שלום عربي U+202E \\u202e �";
+    const bytes = Array.from(new TextEncoder().encode(message));
+    await openScopedSample(
+      () => ({
+        ...evidence,
+        bytes: [...bytes, 0xe2, 0x80, 0xae],
+        selectedEnd: bytes.length,
+        sampleEnd: String(bytes.length),
+        directionControl: { index: bytes.length, codePoint: 0x202e },
+      }),
+      undefined,
+      {
+        ...group,
+        message,
+        messageRange: {
+          start: "0",
+          end: String(bytes.length),
+          truncated: false,
+        },
+      },
+    );
+    expect(screen.getByLabelText("原文方向提示")).toHaveTextContent("样本外");
+    expect(
+      screen
+        .getByRole("button", { name: /orders.Service/ })
+        .querySelector("small")?.textContent,
+    ).toBe(message);
+    expect(
+      screen.getByLabelText("首个样本消息").querySelector("code")?.textContent,
+    ).toBe(message);
+    expect(
+      document.querySelector(".direction-code, .direction-flag"),
+    ).toBeNull();
+  });
+
   it("keeps a literal ellipsis, invalid bytes and exception spans distinct on local message jumps", async () => {
     const invoke = await openScopedSample(
       () => ({
