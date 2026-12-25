@@ -109,7 +109,12 @@ export type Evidence = {
   invalidUtf8: number | null;
   // Only sent for multiple invalid chunks. Bit j of word i marks byte 32*i+j.
   invalidUtf8Starts?: number[];
-  directionControl: { index: number; codePoint: number } | null;
+  directionControl: {
+    index: number;
+    codePoint: number;
+    // Same bitmap layout, only for multiple direction controls.
+    starts?: number[];
+  } | null;
   sampleEndPage: number;
   sampleMinute: ActivityMinute | null;
   sampleTime: string | null;

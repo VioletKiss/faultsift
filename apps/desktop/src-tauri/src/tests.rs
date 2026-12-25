@@ -899,6 +899,12 @@ fn evidence_reports_the_first_direction_control_by_utf8_byte_index() {
             "U+{code:04X}"
         );
         assert_eq!(wire["directionControl"]["codePoint"], code);
+        let second = prefix.len() + char::from_u32(code).unwrap().len_utf8();
+        let words = wire["directionControl"]["starts"].as_array().unwrap();
+        let indices: Vec<_> = (0..log.len())
+            .filter(|i| words[i / 32].as_u64().unwrap() & (1 << (i % 32)) != 0)
+            .collect();
+        assert_eq!(indices, [prefix.len(), second]);
     }
 }
 
@@ -961,6 +967,35 @@ fn direction_control_crossing_a_nominal_edge_belongs_only_to_the_adjusted_page()
     let control = found.evidence.direction_control.unwrap();
     assert_eq!(control.index, 0);
     assert_eq!(control.code_point, 0x202e);
+    assert!(
+        tauri::ipc::InvokeError::from(control)
+            .0
+            .get("starts")
+            .is_none()
+    );
+}
+
+#[test]
+fn direction_starts_span_invalid_chunks_and_word_edges_on_an_adjusted_page() {
+    let mut log = row(0, "L", "failed").into_bytes();
+    log.resize(8190, b'a');
+    log.extend_from_slice("\u{202e}".as_bytes());
+    log.extend_from_slice(b"\xff\xe2\x80\xff");
+    log.resize(8190 + 31, b'a');
+    log.extend_from_slice("\u{061c}\u{2069}".as_bytes());
+    log.extend_from_slice(b"\xe2\x81");
+    let f = Fixture::new(&log);
+    let d = f.document();
+    let next = d.source_at_byte(0, Sample::First, "8222").unwrap();
+    assert_eq!(next.page, 1);
+    let wire = tauri::ipc::InvokeError::from(next.evidence).0;
+    assert_eq!(wire["start"], "8190");
+    assert_eq!(wire["directionControl"]["index"], 0);
+    assert_eq!(wire["directionControl"]["codePoint"], 0x202e);
+    assert_eq!(wire["directionControl"]["starts"][0], 0x8000_0001u32);
+    assert_eq!(wire["directionControl"]["starts"][1], 2);
+    assert_eq!(wire["invalidUtf8Starts"][0], 0b101_1000);
+    assert_eq!(wire["invalidUtf8Starts"][1], 16);
 }
 
 #[test]

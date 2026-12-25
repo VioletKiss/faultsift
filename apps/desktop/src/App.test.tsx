@@ -309,6 +309,134 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(reads);
   });
 
+  it("keeps distinct direction and malformed sequence positions for a shared exact byte target", async () => {
+    const base = 9007199254740993n;
+    const offset = (index: number) => String(base + BigInt(index));
+    const bytes = [
+      0xd8,
+      0x9c,
+      255,
+      ...Array(28).fill(65),
+      0xe2,
+      0x80,
+      0xae,
+      0xd8,
+      0x9c,
+      0x80,
+      0xe2,
+      0x81,
+      0xa9,
+    ];
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      start: offset(0),
+      sampleStart: offset(0),
+      sampleEnd: offset(34),
+      selectedEnd: 34,
+      bytes,
+      messageSpan: { start: 3, end: 34 },
+      directionControl: {
+        index: 0,
+        codePoint: 0x061c,
+        starts: [0x80000001, 36],
+      },
+      invalidUtf8: 2,
+      invalidUtf8Starts: [4, 16],
+    }));
+    const source = screen.getByLabelText("日志原文");
+    const text = source.textContent;
+    const calls = invoke.mock.calls.length;
+    const controls = screen.getByLabelText("本段方向控制符");
+    const invalid = screen.getByLabelText("本段无效 UTF-8 序列");
+    const previous = within(controls).getByRole("button", {
+      name: "上一处方向控制符",
+    });
+    const next = within(controls).getByRole("button", {
+      name: "下一处方向控制符",
+    });
+    const check = (index: number, ordinal: number, code: string) => {
+      expect(source).toHaveFocus();
+      expect(controls).toHaveTextContent(
+        `本段共 4 处 · 已定位第 ${ordinal} 处 · U+${code}`,
+      );
+      expect(controls.textContent).not.toMatch(/\p{Bidi_Control}/u);
+      expect(invalid).toHaveTextContent(
+        "本段共 2 处 · 从字节 " + offset(index) + " 起",
+      );
+      expect(byteField()).toHaveValue(offset(index));
+      expect(source.querySelector("[data-byte-target]")).toHaveTextContent(
+        bytes[index].toString(16),
+      );
+      expect(source.querySelector("[data-invalid-byte]")).toHaveTextContent(
+        "ff",
+      );
+      expect(
+        within(byteField().closest("form")!).getByRole("status"),
+      ).toHaveTextContent(index < 34 ? "样本内" : "样本外");
+    };
+    expect(previous).toBeDisabled();
+    expect(next).toHaveAccessibleDescription(
+      "定位到字节 " + offset(31) + " · U+202E",
+    );
+    fireEvent.click(next);
+    check(31, 2, "202E");
+    expect(
+      source.querySelector("[data-message] [data-byte-target]"),
+    ).toHaveTextContent("e2");
+    fireEvent.keyDown(source, { key: "ArrowRight" });
+    expect(controls).toHaveTextContent("从字节 " + offset(32) + " 起");
+    fireEvent.click(previous);
+    check(31, 2, "202E");
+    fireEvent.change(byteField(), { target: { value: "7" } });
+    fireEvent.click(next);
+    check(34, 3, "061C");
+    fireEvent.click(
+      within(invalid).getByRole("button", { name: "下一处无效 UTF-8" }),
+    );
+    expect(invalid).toHaveTextContent("已定位第 2 处");
+    expect(controls).toHaveTextContent("从字节 " + offset(36) + " 起");
+    fireEvent.click(next);
+    check(37, 4, "2069");
+    expect(next).toBeDisabled();
+    expect(next).not.toHaveAttribute("title");
+    fireEvent.click(screen.getByRole("button", { name: "定位方向控制符" }));
+    check(0, 1, "061C");
+    expect(previous).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+    expect(controls).toHaveTextContent("从首处起");
+    expect(source.textContent).toBe(text);
+    expect(invoke).toHaveBeenCalledTimes(calls);
+  });
+
+  it("can reach the last of thousands of controls with one pair of buttons", async () => {
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      bytes: Array(4096).fill([0xd8, 0x9c]).flat(),
+      selectedEnd: 8192,
+      sampleEnd: "8192",
+      directionControl: {
+        index: 0,
+        codePoint: 0x061c,
+        starts: Array(256).fill(0x55555555),
+      },
+    }));
+    const reads = invoke.mock.calls.length;
+    const steps = screen.getByLabelText("本段方向控制符");
+    expect(within(steps).getAllByRole("button")).toHaveLength(2);
+    locateByte("8189");
+    const next = screen.getByRole("button", { name: "下一处方向控制符" });
+    fireEvent.click(next);
+    expect(next).toBeDisabled();
+    expect(steps).toHaveTextContent(
+      "本段共 4,096 处 · 已定位第 4,096 处 · U+061C",
+    );
+    expect(byteField()).toHaveValue("8190");
+    expect(
+      screen.getByLabelText("日志原文").querySelectorAll("span"),
+    ).toHaveLength(1);
+    expect(invoke).toHaveBeenCalledTimes(reads);
+  });
+
   it("locates a direction control past malformed bytes without changing the source or rereading it", async () => {
     const start = 9007199254740993n;
     const invoke = await openScopedSample(() => ({
@@ -327,6 +455,7 @@ describe("desktop investigation", () => {
     const text = "\ufffd界\u202eA";
     expect(source.textContent).toBe(text);
     const notice = screen.getByLabelText("原文方向提示");
+    expect(screen.queryByLabelText("本段方向控制符")).toBeNull();
     expect(notice).toHaveTextContent(
       "本段首个方向控制符 U+202E · 字节 9007199254740997 · 样本内",
     );
@@ -363,8 +492,8 @@ describe("desktop investigation", () => {
     let attempts = 0;
     const page = {
       ...evidence,
-      bytes: [65, 0xd8, 0x9c, 255, 255],
-      directionControl: { index: 1, codePoint: 0x061c },
+      bytes: [65, 0xd8, 0x9c, 255, 255, 0xe2, 0x80, 0x8f],
+      directionControl: { index: 1, codePoint: 0x061c, starts: [34] },
       invalidUtf8: 3,
       invalidUtf8Starts: [24],
     };
@@ -388,6 +517,10 @@ describe("desktop investigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "下一处无效 UTF-8" }));
     expect(byteField()).toHaveValue("3");
     expect(screen.getByLabelText("原文方向提示")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "下一处方向控制符" }));
+    expect(screen.getByLabelText("本段方向控制符")).toHaveTextContent(
+      "已定位第 2 处 · U+200F",
+    );
     expect(invoke).toHaveBeenCalledTimes(calls);
     fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
     expect(screen.queryByLabelText("原文方向提示")).toBeNull();

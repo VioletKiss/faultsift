@@ -1474,23 +1474,30 @@ function ExceptionDetail({
     </aside>
   );
 }
-function InvalidSteps({
+function NoticeSteps({
+  kind,
   data,
   target,
   locate,
 }: {
+  kind: "invalid" | "direction";
   data: Evidence;
   target: number | null;
   locate: (offset: string) => void;
 }) {
-  if (!data.invalidUtf8Starts || data.invalidUtf8 === null) return null;
-  const from = target ?? data.invalidUtf8;
+  const direction = kind === "direction";
+  const first = direction ? data.directionControl?.index : data.invalidUtf8;
+  const starts = direction
+    ? data.directionControl?.starts
+    : data.invalidUtf8Starts;
+  if (!starts || first == null) return null;
+  const from = target ?? first;
   let previous: number | undefined;
   let next: number | undefined;
   let count = 0;
   let ordinal = 0;
   // Read the page bitmap directly, without a list or marker per sequence.
-  for (const [i, word] of data.invalidUtf8Starts.entries()) {
+  for (const [i, word] of starts.entries()) {
     if (!word) continue;
     for (let bit = 0; bit < 32; bit++) {
       if (!(word & (1 << bit))) continue;
@@ -1503,11 +1510,25 @@ function InvalidSteps({
   }
   const address = (index: number) =>
     (BigInt(data.start) + BigInt(index)).toString();
+  function code(index: number) {
+    if (!direction) return "";
+    // Only decode at a Rust-verified control start. All such scalars use
+    // two or three bytes, regardless of malformed bytes on either side.
+    const scalar = bytesText(
+      data.bytes.slice(index, index + 3),
+      false,
+    ).codePointAt(0)!;
+    return " · " + unicodeLabel(scalar);
+  }
   function step(label: string, index?: number) {
     return (
       <button
-        aria-label={label + "无效 UTF-8"}
-        title={index !== undefined ? `定位到字节 ${address(index)}` : undefined}
+        aria-label={label + (direction ? "方向控制符" : "无效 UTF-8")}
+        title={
+          index !== undefined
+            ? `定位到字节 ${address(index)}${code(index)}`
+            : undefined
+        }
         disabled={index === undefined}
         onClick={() => index !== undefined && locate(address(index))}
       >
@@ -1517,16 +1538,16 @@ function InvalidSteps({
   }
   return (
     <div
-      className="invalid-steps"
+      className={kind + "-steps"}
       role="group"
-      aria-label="本段无效 UTF-8 序列"
+      aria-label={direction ? "本段方向控制符" : "本段无效 UTF-8 序列"}
     >
       <span aria-live="polite" aria-atomic="true">
         本段共 {count.toLocaleString("zh-CN")} 处 ·{" "}
         {target === null
           ? "从首处起"
           : ordinal
-            ? `已定位第 ${ordinal.toLocaleString("zh-CN")} 处`
+            ? `已定位第 ${ordinal.toLocaleString("zh-CN")} 处${code(target)}`
             : `从字节 ${address(target)} 起`}
       </span>
       {step("上一处", previous)}
@@ -1537,9 +1558,11 @@ function InvalidSteps({
 
 function DirectionNotice({
   data,
+  target,
   locate,
 }: {
   data: Evidence;
+  target: number | null;
   locate: (offset: string) => void;
 }) {
   if (!data.directionControl) return null;
@@ -1556,6 +1579,12 @@ function DirectionNotice({
       </span>
       <span>文字显示顺序可能与存储顺序不同。</span>
       <button onClick={() => locate(offset)}>定位方向控制符</button>
+      <NoticeSteps
+        kind="direction"
+        data={data}
+        target={target}
+        locate={locate}
+      />
     </div>
   );
 }
@@ -1807,14 +1836,19 @@ function SourcePanel({
                 </span>
                 <ByteValue value={data.bytes[data.invalidUtf8]} />
                 <button onClick={locateInvalid}>定位原始字节</button>
-                <InvalidSteps
+                <NoticeSteps
+                  kind="invalid"
                   data={data}
                   target={targetByte}
                   locate={locateByte}
                 />
               </div>
             )}
-            <DirectionNotice data={data} locate={locateByte} />
+            <DirectionNotice
+              data={data}
+              target={targetByte}
+              locate={locateByte}
+            />
             <Original
               data={data}
               hex={hex}

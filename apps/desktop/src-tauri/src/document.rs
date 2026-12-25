@@ -267,6 +267,8 @@ pub(crate) struct LocatedEvidence {
 pub(crate) struct DirectionControl {
     pub index: usize,
     pub code_point: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    starts: Vec<u32>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -678,40 +680,49 @@ impl Document {
 // Use byte indices in the adjusted page. A lossy string would shift offsets
 // after malformed sequences, which can occur on either side of a control.
 fn text_notices(bytes: &[u8]) -> (Option<usize>, Vec<u32>, Option<DirectionControl>) {
+    // Allocate on the second occurrence. Each word represents 32 bytes in
+    // the adjusted page, with the earliest byte at bit 0.
+    let record = |words: &mut Vec<u32>, first: usize, index: usize| {
+        if words.is_empty() {
+            words.resize(bytes.len().div_ceil(32), 0);
+            words[first / 32] |= 1 << (first % 32);
+        }
+        words[index / 32] |= 1 << (index % 32);
+    };
     let mut invalid: Option<usize> = None;
     let mut starts = Vec::new();
-    let mut direction = None;
+    let mut direction: Option<DirectionControl> = None;
     let mut start = 0;
     for chunk in bytes.utf8_chunks() {
         let valid = chunk.valid();
-        if direction.is_none() && !valid.is_ascii() {
+        if !valid.is_ascii() {
             // Unicode 17 PropList.txt, Bidi_Control.
-            direction = valid
-                .char_indices()
-                .find(|&(_, ch)| {
-                    matches!(
-                        ch,
-                        '\u{061c}'
-                            | '\u{200e}'..='\u{200f}'
-                            | '\u{202a}'..='\u{202e}'
-                            | '\u{2066}'..='\u{2069}'
-                    )
-                })
-                .map(|(index, ch)| DirectionControl {
-                    index: start + index,
-                    code_point: u32::from(ch),
-                });
+            for (offset, ch) in valid.char_indices() {
+                if !matches!(
+                    ch,
+                    '\u{061c}'
+                        | '\u{200e}'..='\u{200f}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2066}'..='\u{2069}'
+                ) {
+                    continue;
+                }
+                let index = start + offset;
+                if let Some(control) = &mut direction {
+                    record(&mut control.starts, control.index, index);
+                } else {
+                    direction = Some(DirectionControl {
+                        index,
+                        code_point: u32::from(ch),
+                        starts: Vec::new(),
+                    });
+                }
+            }
         }
         start += valid.len();
         if !chunk.invalid().is_empty() {
             if let Some(first) = invalid {
-                // Only multi-error pages need a bitmap. Bit 0 is the first byte
-                // of each 32-byte block, including the adjusted page prefix.
-                if starts.is_empty() {
-                    starts.resize(bytes.len().div_ceil(32), 0u32);
-                    starts[first / 32] |= 1 << (first % 32);
-                }
-                starts[start / 32] |= 1 << (start % 32);
+                record(&mut starts, first, start);
             } else {
                 invalid = Some(start);
             }
@@ -782,6 +793,28 @@ fn source_window(anchor: u64, page: i64, len: u64) -> Reply<std::ops::Range<u64>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mixed_notice_bitmaps_are_disjoint_and_bounded_on_dense_pages() {
+        let mut bytes = "\u{061c}".repeat(4096).into_bytes();
+        bytes.extend_from_slice(b"\xff\x80\xff");
+        let (first, invalid, control) = text_notices(&bytes);
+        let control = control.unwrap();
+        assert_eq!(control.index, 0);
+        assert_eq!(first, Some(8192));
+        assert_eq!(invalid.len(), 257);
+        assert_eq!(control.starts.len(), 257);
+        assert!(invalid[..256].iter().all(|&word| word == 0));
+        assert_eq!(invalid[256], 7);
+        assert!(
+            control.starts[..256]
+                .iter()
+                .all(|&word| word == 0x5555_5555)
+        );
+        assert_eq!(control.starts[256], 0);
+        let json = tauri::ipc::InvokeError::from((invalid, control.starts)).0;
+        assert!(json.to_string().len() < 6144);
+    }
+
     #[test]
     fn invalid_sequence_starts_use_chunk_boundaries_and_bounded_words() {
         let mut bytes = vec![0xff];
