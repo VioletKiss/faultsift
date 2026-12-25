@@ -7,6 +7,7 @@ const { probePort, connect } = require("../v0.1.0/run_desktop.cjs");
 const { runIsolated } = require("./run_navigation.cjs");
 const { patternFixture, verifyRows, verifyPage } = require("./patterns.cjs");
 const { verifyReaderKey } = require("./reader.cjs");
+const { verifyMinute } = require("./minutes.cjs");
 const {
   selectionCase,
   verifyPosition,
@@ -817,6 +818,105 @@ test("local return must activate once, clear the marker and stay focused at the 
       assert.throws(() =>
         verifyReaderKey({ ...state, ...change }, mode, "home"),
       );
+  }
+});
+
+const earlier = {
+  label: "上一活跃分钟",
+  disabled: "false",
+  title: "1970-01-01 00:03 UTC",
+  hint: "早 14 分钟",
+  count: "2 次",
+  description: ["早 14 分钟", "2 次", "1970-01-01 00:03 UTC"],
+};
+const latest = {
+  label: "下一活跃分钟",
+  disabled: "true",
+  title: null,
+  hint: "已是最晚",
+  count: null,
+  description: ["已是最晚"],
+};
+const reached = {
+  selected: "1970-01-01 00:17",
+  current: "此模式 · 1970-01-01 00:17 · 1 次",
+  directions: [earlier, latest],
+  focus: "下一活跃分钟",
+  indicator: true,
+  insideList: true,
+  insideWindow: true,
+};
+
+test("minute previews distinguish the current scope, neighbor and boundary", () => {
+  const check = (patch) =>
+    verifyMinute({ ...reached, ...patch }, "17", "下一活跃分钟");
+  check({});
+  for (const change of [
+    { label: "下一活跃分钟" },
+    { disabled: "true" },
+    { title: "1970-01-01 00:17 UTC" },
+    { hint: "晚 14 分钟" },
+    { count: "1 次" },
+    { count: null },
+    { description: [earlier.hint, null, earlier.title] },
+    { description: [earlier.hint, earlier.title] },
+    { description: [earlier.hint, "1 次", earlier.title] },
+  ]) {
+    assert.throws(
+      () => check({ directions: [{ ...earlier, ...change }, latest] }),
+      /neighbor previews/,
+    );
+  }
+  for (const change of [
+    { count: "1 次" },
+    { disabled: "false" },
+    { description: ["已是最晚", earlier.title] },
+  ]) {
+    assert.throws(
+      () => check({ directions: [earlier, { ...latest, ...change }] }),
+      /neighbor previews/,
+    );
+  }
+  assert.throws(() => check({ current: "此模式 · 1970-01-01 00:17 · 2 次" }), {
+    code: "ERR_ASSERTION",
+  });
+});
+
+test("minute jumps and steps require distinct focus and a fully visible row", () => {
+  const state = {
+    ...reached,
+    selected: "1970-01-01 00:03",
+    current: "此模式 · 1970-01-01 00:03 · 2 次",
+    directions: [
+      {
+        ...latest,
+        label: "上一活跃分钟",
+        hint: "已是最早",
+        description: ["已是最早"],
+      },
+      {
+        label: "下一活跃分钟",
+        disabled: "false",
+        title: "1970-01-01 00:17 UTC",
+        hint: "晚 14 分钟",
+        count: "1 次",
+        description: ["晚 14 分钟", "1 次", "1970-01-01 00:17 UTC"],
+      },
+    ],
+  };
+  for (const focus of ["row", "上一活跃分钟"]) {
+    const check = (patch) =>
+      verifyMinute({ ...state, focus, ...patch }, "03", focus);
+    check({});
+    for (const patch of [
+      { selected: reached.selected },
+      { focus: focus === "row" ? "上一活跃分钟" : "row" },
+      { focus: null },
+      { indicator: false },
+      { insideList: false },
+      { insideWindow: false },
+    ])
+      assert.throws(() => check(patch), { code: "ERR_ASSERTION" });
   }
 });
 

@@ -4,6 +4,7 @@ const { exerciseReplacement } = require("./replacement.cjs");
 const { exerciseReaderReturn, exerciseSelection } = require("./selection.cjs");
 const { exerciseReaderKeys } = require("./reader.cjs");
 const { exercisePatterns } = require("./patterns.cjs");
+const { checkMinute } = require("./minutes.cjs");
 
 const pageSize = 8192;
 const primary = "java.lang.IllegalStateException";
@@ -423,18 +424,26 @@ function recordInput(events, origin, destination, event) {
   else events.push([event.type, at, event.key ?? "", !!event.repeat]);
 }
 
-function watchTransfer(forward, held, record) {
+function watchTransfer(forward, held, record, fromSample) {
   const $ = (selector) => document.querySelector(selector);
   const minute = $(".bucket[aria-pressed=true]");
   const pattern = $(".pattern");
   const source = $(".source-text");
   const scroll = source?.scrollTop;
-  const destination = forward ? pattern : minute;
-  const origin = held
+  let destination = forward ? pattern : minute;
+  let origin = held
     ? $(forward ? ".timeline .scope-link" : ".panel.patterns .scope-link")
     : forward
       ? minute
       : pattern;
+  if (fromSample) {
+    origin = $(".sample-minute button");
+    destination = [...document.querySelectorAll(".bucket")].find(
+      (b) => b.querySelector("time").textContent === "1970-01-01 00:17",
+    );
+    if (origin?.textContent !== "定位样本分钟" || destination === minute)
+      throw Error("Expected a distinct sample minute");
+  }
   if (!origin || !destination) throw Error("Missing scope controls");
   if (held) origin.focus();
   if (document.activeElement !== origin) throw Error("Wrong scope origin");
@@ -625,35 +634,43 @@ async function verifyNavigation(
     pressEnter();
   }
 
-  async function transfer(forward, held, selected) {
+  async function transfer({ forward, held, selected, fromSample = false }) {
     const direction = forward ? "ArrowRight" : "ArrowLeft";
-    const name = [
-      selected ? "marker" : "unselected",
-      direction,
-      held ? "held Enter" : "arrow",
-    ].join(" ");
+    const name = fromSample
+      ? "sample minute held Enter"
+      : [
+          selected ? "marker" : "unselected",
+          direction,
+          held ? "held Enter" : "arrow",
+        ].join(" ");
     const key = held ? "Enter" : direction;
     const input = {
       key,
       code: key,
       windowsVirtualKeyCode: held ? 13 : forward ? 39 : 37,
     };
-    await evaluate(`(${watchTransfer})(${forward}, ${held}, ${recordInput})`);
+    await evaluate(
+      `(${watchTransfer})(${forward}, ${held}, ${recordInput}, ${fromSample})`,
+    );
     send("Input.dispatchKeyEvent", {
       ...input,
       type: held ? "keyDown" : "rawKeyDown",
       text: held ? "\r" : "",
     });
-    await wait(name + " arrival", "window.scopeTransfer.arrived()");
-    if (held)
-      send("Input.dispatchKeyEvent", {
-        ...input,
-        type: "keyDown",
-        text: "\r",
-        autoRepeat: true,
-      });
-    send("Input.dispatchKeyEvent", { ...input, type: "keyUp" });
+    try {
+      await wait(name + " arrival", "window.scopeTransfer.arrived()");
+      if (held)
+        send("Input.dispatchKeyEvent", {
+          ...input,
+          type: "keyDown",
+          text: "\r",
+          autoRepeat: true,
+        });
+    } finally {
+      send("Input.dispatchKeyEvent", { ...input, type: "keyUp" });
+    }
     await wait(name + " release", "window.scopeTransfer.released()");
+    if (fromSample) await check("sample minute", "17");
     const state = await evaluate("window.scopeTransfer.finish()");
     verifyTransfer(state, forward, held, selected);
     checks.push({ name, count: state.count, events: state.events.length });
@@ -663,8 +680,8 @@ async function verifyNavigation(
     // Start on the selected minute before opening evidence. On the return
     // from the reader, start on the selected pattern instead.
     for (const held of [false, true]) {
-      await transfer(!selected, held, selected);
-      await transfer(selected, held, selected);
+      await transfer({ forward: !selected, held, selected });
+      await transfer({ forward: selected, held, selected });
     }
   }
 
@@ -822,10 +839,23 @@ async function verifyNavigation(
   );
   await enter(".pattern", logger);
   await check("global", null);
+  const minuteChecks = { evaluate, wait, checks };
   await enter(".activity button", "最早");
   await check("earliest", "03");
+  await checkMinute(minuteChecks, "earliest preview", "03", "row");
   await enter(".neighbors button", "下一活跃分钟");
   await check("next active", "17");
+  await checkMinute(minuteChecks, "next preview", "17", "下一活跃分钟");
+  await enter(".neighbors button", "上一活跃分钟");
+  await check("previous active", "03");
+  await checkMinute(minuteChecks, "previous preview", "03", "上一活跃分钟");
+  await transfer({
+    forward: false,
+    held: true,
+    selected: true,
+    fromSample: true,
+  });
+  await checkMinute(minuteChecks, "sample preview", "17", "row");
 
   // Focus just once. Subsequent key presses must work on the retained button.
   const next = "下一段";
