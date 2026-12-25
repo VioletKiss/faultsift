@@ -26,7 +26,7 @@ import {
   type Summary,
 } from "./api";
 import { MinuteLocator } from "./MinuteLocator";
-import { ByteJump, ByteValue } from "./ByteJump";
+import { ByteJump, type ByteTarget, ByteValue } from "./ByteJump";
 import { ResultRows } from "./ResultRows";
 import { useNavigationInput } from "./useNavigationInput";
 import { stamp } from "./minute";
@@ -1058,11 +1058,13 @@ function Original({
   hex,
   source,
   target,
+  located,
 }: {
   data: Evidence;
   hex: boolean;
   source: Ref<HTMLPreElement>;
   target: number | null;
+  located: ByteTarget | null;
 }) {
   const { bytes, selectedStart: a, selectedEnd: b } = data;
   return (
@@ -1071,6 +1073,25 @@ function Original({
       className="source-text"
       tabIndex={0}
       aria-label="日志原文"
+      aria-keyshortcuts={located ? "ArrowLeft ArrowRight" : undefined}
+      onKeyDown={(event) => {
+        if (
+          !located ||
+          (event.key !== "ArrowLeft" && event.key !== "ArrowRight") ||
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          event.ctrlKey ||
+          event.altKey ||
+          event.metaKey ||
+          event.shiftKey ||
+          window.getSelection()?.isCollapsed === false
+        )
+          return;
+        event.preventDefault();
+        if (event.repeat) return;
+        if (event.key === "ArrowLeft") located.previous?.();
+        else located.next?.();
+      }}
     >
       {pageSlice(data, 0, a, hex, target)}
       {hex && a > 0 && a < bytes.length ? " " : ""}
@@ -1376,6 +1397,23 @@ function SourcePanel({
     setHex(true);
     if (!containsByte(data, offset)) setRequest(offset);
   }
+  function adjacentByte(delta: bigint) {
+    if (address === null) return;
+    const offset = BigInt(address) + delta;
+    if (offset >= 0n && offset < BigInt(doc.bytes))
+      return () => locateByte(offset.toString());
+  }
+  const located =
+    data && address !== null && targetByte !== null
+      ? {
+          address,
+          value: data.bytes[targetByte],
+          selected:
+            targetByte >= data.selectedStart && targetByte < data.selectedEnd,
+          previous: adjacentByte(-1n),
+          next: adjacentByte(1n),
+        }
+      : null;
   function locateInvalid() {
     setAddress(null);
     if (hex) {
@@ -1507,17 +1545,7 @@ function SourcePanel({
             <ByteJump
               key={address ?? ""}
               size={doc.bytes}
-              target={
-                address !== null && targetByte !== null
-                  ? {
-                      address,
-                      value: data.bytes[targetByte],
-                      selected:
-                        targetByte >= data.selectedStart &&
-                        targetByte < data.selectedEnd,
-                    }
-                  : null
-              }
+              target={located}
               locate={locateByte}
             />
             {data.invalidUtf8 != null && (
@@ -1543,6 +1571,7 @@ function SourcePanel({
               hex={hex}
               source={source}
               target={targetByte}
+              located={located}
             />
           </>
         ) : (

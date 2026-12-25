@@ -29,13 +29,21 @@ export function ByteValue({ value }: { value: number }) {
   );
 }
 
+export type ByteTarget = {
+  address: string;
+  value: number;
+  selected: boolean;
+  previous?: () => void;
+  next?: () => void;
+};
+
 export function ByteJump({
   size,
   target,
   locate,
 }: {
   size: string;
-  target: { address: string; value: number; selected: boolean } | null;
+  target: ByteTarget | null;
   locate: (offset: string) => void;
 }) {
   const address = target?.address;
@@ -94,6 +102,34 @@ export function ByteJump({
         />
       </label>
       <button type="submit">定位字节</button>
+      {target && (
+        <span className="byte-steps">
+          <button
+            type="button"
+            aria-label="上一字节"
+            title={
+              target.previous
+                ? "在原文中按左方向键查看上一字节"
+                : "已到文件开头"
+            }
+            disabled={!target.previous}
+            onClick={target.previous}
+          >
+            ← 上一字节
+          </button>
+          <button
+            type="button"
+            aria-label="下一字节"
+            title={
+              target.next ? "在原文中按右方向键查看下一字节" : "已到文件末尾"
+            }
+            disabled={!target.next}
+            onClick={target.next}
+          >
+            下一字节 →
+          </button>
+        </span>
+      )}
       {target && (
         <span role="status">
           <span className="byte-address">

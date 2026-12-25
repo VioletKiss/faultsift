@@ -1136,6 +1136,156 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(before);
   });
 
+  it("steps from the confirmed byte without reading, interfering with selection or following drafts", async () => {
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      bytes: [13, 10, 0],
+      sampleEnd: "2",
+      selectedEnd: 2,
+    }));
+    const source = screen.getByLabelText("日志原文");
+    const calls = invoke.mock.calls.length;
+    const next = () => screen.getByRole("button", { name: "下一字节" });
+    const previous = () => screen.getByRole("button", { name: "上一字节" });
+    const right = { key: "ArrowRight" };
+    source.focus();
+    expect(fireEvent.keyDown(source, right)).toBe(true);
+    expect(screen.queryByRole("button", { name: "下一字节" })).toBeNull();
+    locateByte("0");
+    expect(source).toHaveFocus();
+    expect(previous()).toBeDisabled();
+    fireEvent.keyDown(source, { key: "ArrowLeft" });
+    for (const modifier of [
+      "ctrlKey",
+      "altKey",
+      "shiftKey",
+      "metaKey",
+      "isComposing",
+    ]) {
+      expect(fireEvent.keyDown(source, { ...right, [modifier]: true })).toBe(
+        true,
+      );
+    }
+    fireEvent.keyDown(source, { ...right, repeat: true });
+    const selected = window.getSelection()!;
+    selected.selectAllChildren(source);
+    expect(fireEvent.keyDown(source, right)).toBe(true);
+    expect(selected.toString()).toBe("0d 0a 00");
+    selected.removeAllRanges();
+    expect(byteField()).toHaveValue("0");
+    fireEvent.keyDown(source, right);
+    expect(byteField()).toHaveValue("1");
+    expect(screen.getByText("0x0a · 十进制 10 · LF（换行）")).toBeVisible();
+    locateByte("01");
+    expect(fireEvent.keyDown(byteField(), right)).toBe(true);
+    fireEvent.click(next());
+    expect(byteField()).toHaveValue("2");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("字节 2 · 样本外")).toBeVisible();
+    expect(source.querySelector("[data-byte-target]")).toHaveTextContent("00");
+    fireEvent.click(previous());
+    expect(source).toHaveFocus();
+    expect(byteField()).toHaveValue("1");
+    expect(invoke).toHaveBeenCalledTimes(calls);
+    fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+    expect(source).not.toHaveAttribute("aria-keyshortcuts");
+    expect(screen.queryByRole("button", { name: "上一字节" })).toBeNull();
+  });
+
+  it("disables both steps for a single file byte", async () => {
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return { ...doc, bytes: "1" };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page") return { ...evidence, next: false };
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(await screen.findByText("orders.Service"));
+    const source = await screen.findByLabelText("日志原文");
+    const calls = invoke.mock.calls.length;
+    locateByte("0");
+    expect(screen.getByRole("button", { name: "上一字节" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "下一字节" })).toBeDisabled();
+    fireEvent.keyDown(source, { key: "ArrowLeft" });
+    fireEvent.keyDown(source, { key: "ArrowRight" });
+    expect(byteField()).toHaveValue("0");
+    expect(invoke).toHaveBeenCalledTimes(calls);
+  });
+
+  it("retries the exact adjacent byte across an adjusted boundary and retires a late step", async () => {
+    const start = 9007199254740993n;
+    const edge = start + 8191n;
+    const page = {
+      ...evidence,
+      start: String(start),
+      sampleStart: String(start),
+      sampleEnd: String(edge + 3n),
+      bytes: Array(8191).fill(65),
+      selectedEnd: 8191,
+      sampleEndPage: 1,
+    };
+    const second = {
+      page: 1,
+      evidence: {
+        ...page,
+        start: String(edge),
+        bytes: [0xe7, 0x95, 0x8c],
+        selectedEnd: 3,
+        previous: true,
+      },
+    };
+    const incoming = deferred<void>(),
+      late = deferred<void>();
+    let reads = 0;
+    const invoke = await openScopedSample(
+      ({ sample }) => (sample === "first" ? page : evidence),
+      async ({ offset }) => {
+        if (offset === String(edge - 1n)) return { page: 0, evidence: page };
+        if (++reads === 1) throw temporary;
+        await (reads === 2 ? incoming : late).promise;
+        return second;
+      },
+    );
+    locateByte(String(edge - 1n));
+    const step = (key: string) =>
+      fireEvent.keyDown(screen.getByLabelText("日志原文"), { key });
+    step("ArrowRight");
+    expect(screen.queryByLabelText("文件字节偏移")).toBeNull();
+    const retry = await screen.findByRole("button", { name: "重试读取原文" });
+    expect(retry).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "下一字节" })).toBeNull();
+    fireEvent.click(retry);
+    const last = screen.getByRole("button", { name: "末个样本" });
+    last.focus();
+    await act(async () => incoming.resolve());
+    expect(last).toHaveFocus();
+    expect(byteField()).toHaveValue(String(edge));
+    const source = screen.getByLabelText("日志原文");
+    expect(source.querySelector("[data-byte-target]")).toHaveTextContent("e7");
+    source.focus();
+    step("ArrowRight");
+    expect(source.querySelector("[data-byte-target]")).toHaveTextContent("95");
+    step("ArrowLeft");
+    step("ArrowLeft");
+    expect(await screen.findByLabelText("文件字节偏移")).toHaveValue(
+      String(edge - 1n),
+    );
+    expect(screen.getByLabelText("日志原文")).toHaveFocus();
+    step("ArrowRight");
+    fireEvent.click(last);
+    await screen.findByLabelText("日志原文");
+    await act(async () => late.resolve());
+    expect(byteField()).toHaveValue("");
+    expect(screen.queryByRole("button", { name: "上一字节" })).toBeNull();
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === "source_at_byte")
+        .map(([, args]) => args.offset),
+    ).toEqual([edge, edge, edge - 1n, edge].map(String));
+  });
+
   it("retries the exact last byte and continues paging without stale targets or late focus changes", async () => {
     const offset = "18446744073709551614";
     const last = {
@@ -1186,6 +1336,11 @@ describe("desktop investigation", () => {
     expect(source.querySelector("[data-byte-target]")?.textContent).toBe("43");
     expect(screen.getByText(`字节 ${offset} · 样本外`)).toBeVisible();
     expect(screen.getByText("0x43 · 十进制 67 · ASCII “C”")).toBeVisible();
+    expect(screen.getByRole("button", { name: "下一字节" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "上一字节" }));
+    expect(byteField()).toHaveValue(end.evidence.start);
+    fireEvent.keyDown(source, { key: "ArrowRight" });
+    expect(byteField()).toHaveValue(offset);
     locateByte(end.evidence.start);
     expect(screen.getByText("0x42 · 十进制 66 · ASCII “B”")).toBeVisible();
     expect(source.querySelector("[data-byte-target]")?.textContent).toBe("42");
