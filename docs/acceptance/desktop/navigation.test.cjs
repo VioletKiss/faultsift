@@ -5,7 +5,13 @@ const os = require("node:os");
 const path = require("node:path");
 const { probePort, connect } = require("../v0.1.0/run_desktop.cjs");
 const { runIsolated } = require("./run_navigation.cjs");
-const { fixture, expectedPage, verifyByte } = require("./navigation.cjs");
+const {
+  fixture,
+  expectedPage,
+  recordInput,
+  verifyByte,
+  verifyTransfer,
+} = require("./navigation.cjs");
 
 function scratch(t) {
   const prefix = path.join(os.tmpdir(), "faultsift-nav-");
@@ -97,6 +103,117 @@ test("a retained marker uses page-relative hex coordinates and must clear with i
   cleared({ targets: [], addressLabel: null });
   assert.throws(() => cleared({ ...state, targets: [] }));
   assert.throws(() => cleared({ ...state, addressLabel: null }));
+});
+
+test("a held Enter must reach the destination without clicking or selecting it", () => {
+  const down = ["keydown", "origin", "Enter", false];
+  const click = ["click", "origin", "", false];
+  const repeat = ["keydown", "destination", "Enter", true];
+  const up = ["keyup", "destination", "Enter", false];
+  const before = {
+    events: [down, click, repeat, up],
+    focused: true,
+    visible: true,
+    minute: "1970-01-01 00:03",
+    count: "2 / 3",
+    selected: "false",
+    evidence: false,
+    retained: true,
+  };
+  const check = (patch) =>
+    verifyTransfer({ ...before, ...patch }, true, true, false);
+  check({});
+  for (const events of [
+    [down, click, up],
+    [down, click, repeat],
+    [down, click, ["keydown", "origin", "Enter", true], up],
+    [down, click, ["keydown", "destination", "Enter", false], up],
+    [down, click, repeat, ["click", "destination", "", false], up],
+  ]) {
+    assert.throws(() => check({ events }), /scope input sequence/);
+  }
+  for (const patch of [
+    { selected: "true" },
+    { evidence: true },
+    { focused: false },
+    { visible: false },
+    { minute: null },
+    { count: "3" },
+  ]) {
+    assert.throws(() => check(patch), { code: "ERR_ASSERTION" });
+  }
+});
+
+test("capture rejects a scripted click even when the selected pattern stays identical", () => {
+  const origin = {},
+    destination = {};
+  const events = [];
+  const state = {
+    events,
+    focused: true,
+    visible: true,
+    minute: "1970-01-01 00:17",
+    count: "1 / 3",
+    selected: "true",
+    evidence: true,
+    retained: true,
+  };
+  const check = () => verifyTransfer(state, true, true, true);
+  const record = (target, type, isTrusted, repeat = false) =>
+    recordInput(events, origin, destination, {
+      target,
+      type,
+      isTrusted,
+      repeat,
+      key: type === "click" ? undefined : "Enter",
+    });
+  record(origin, "keydown", true);
+  record(origin, "click", true);
+  record(destination, "keydown", true, true);
+  record(destination, "click", false);
+  record(destination, "keyup", true);
+  assert.throws(check, /scope input sequence/);
+  assert.deepEqual(events.splice(3, 1), [
+    ["click", "destination", "untrusted"],
+  ]);
+  check();
+  events.length = 2;
+  record(destination, "keydown", false, true);
+  record(destination, "keyup", true);
+  assert.throws(check, /scope input sequence/);
+  for (let i = 0; i < 10; i++) record(destination, "click", false);
+  assert.equal(events.length, 6);
+});
+
+test("returning with the left arrow keeps scoped evidence and its scroll position", () => {
+  const state = {
+    events: [
+      ["keydown", "origin", "ArrowLeft", false],
+      ["keyup", "destination", "ArrowLeft", false],
+    ],
+    focused: true,
+    visible: true,
+    minute: "1970-01-01 00:17",
+    count: "1 / 3",
+    selected: "true",
+    evidence: true,
+    retained: true,
+  };
+  verifyTransfer(state, false, false, true);
+  assert.throws(
+    () => verifyTransfer(state, true, false, true),
+    /scope input sequence/,
+  );
+  for (const patch of [
+    { retained: false },
+    { selected: "false" },
+    { evidence: false },
+  ]) {
+    assert.throws(
+      () => verifyTransfer({ ...state, ...patch }, false, false, true),
+      { code: "ERR_ASSERTION" },
+    );
+  }
 });
 
 test("only read a complete port line, allowing either profile location", () => {

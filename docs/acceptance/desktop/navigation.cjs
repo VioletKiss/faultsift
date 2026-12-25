@@ -187,6 +187,97 @@ function readEvidence() {
   };
 }
 
+// These functions run in WebView2. Capture targets before React moves focus.
+function recordInput(events, origin, destination, event) {
+  if (events.length >= 6) return;
+  const at =
+    event.target === origin
+      ? "origin"
+      : event.target === destination
+        ? "destination"
+        : "other";
+  // A scripted click on an already selected row may leave no visible change.
+  // Record it, but never accept a scripted event as real keyboard input.
+  if (!event.isTrusted) events.push([event.type, at, "untrusted"]);
+  else events.push([event.type, at, event.key ?? "", !!event.repeat]);
+}
+
+function watchTransfer(forward, held, record) {
+  const $ = (selector) => document.querySelector(selector);
+  const minute = $(".bucket[aria-pressed=true]");
+  const pattern = $(".pattern");
+  const source = $(".source-text");
+  const scroll = source?.scrollTop;
+  const destination = forward ? pattern : minute;
+  const origin = held
+    ? $(forward ? ".timeline .scope-link" : ".panel.patterns .scope-link")
+    : forward
+      ? minute
+      : pattern;
+  if (!origin || !destination) throw Error("Missing scope controls");
+  if (held) origin.focus();
+  if (document.activeElement !== origin) throw Error("Wrong scope origin");
+  const events = [];
+  const types = ["keydown", "click", "keyup"];
+  function capture(event) {
+    record(events, origin, destination, event);
+  }
+  for (const type of types) document.addEventListener(type, capture, true);
+  window.scopeTransfer = {
+    arrived: () => document.activeElement === destination,
+    released: () => events.some(([type]) => type === "keyup"),
+    finish() {
+      for (const type of types)
+        document.removeEventListener(type, capture, true);
+      delete window.scopeTransfer;
+      const box = destination.getBoundingClientRect();
+      const list = destination.parentElement?.getBoundingClientRect();
+      return {
+        events,
+        focused: document.activeElement === destination,
+        visible:
+          !!list &&
+          box.width > 0 &&
+          box.height > 0 &&
+          box.top >= Math.max(0, list.top) - 1 &&
+          box.bottom <= Math.min(innerHeight, list.bottom) + 1 &&
+          box.left >= Math.max(0, list.left) - 1 &&
+          box.right <= Math.min(innerWidth, list.right) + 1,
+        minute: $(".bucket[aria-pressed=true] time")?.textContent,
+        count: $(".pattern b")?.textContent,
+        selected: $(".pattern")?.getAttribute("aria-pressed"),
+        evidence: !!$(".source-text"),
+        retained: source === $(".source-text") && scroll === source?.scrollTop,
+      };
+    },
+  };
+}
+
+function verifyTransfer(state, forward, held, selected) {
+  const key = forward ? "ArrowRight" : "ArrowLeft";
+  assert.deepEqual(
+    state.events,
+    held
+      ? [
+          ["keydown", "origin", "Enter", false],
+          ["click", "origin", "", false],
+          ["keydown", "destination", "Enter", true],
+          ["keyup", "destination", "Enter", false],
+        ]
+      : [
+          ["keydown", "origin", key, false],
+          ["keyup", "destination", key, false],
+        ],
+    "scope input sequence",
+  );
+  assert(state.focused && state.visible, "scope destination");
+  assert.equal(state.minute, "1970-01-01 00:" + (selected ? "17" : "03"));
+  assert.equal(state.count, selected ? "1 / 3" : "2 / 3");
+  assert.equal(state.selected, String(selected));
+  assert.equal(state.evidence, selected);
+  assert(state.retained, "source changed during scope navigation");
+}
+
 async function verifyNavigation({ socket, evaluate }, pick, checks) {
   // Keep input command IDs separate from connect()'s Runtime.evaluate IDs.
   let id = 100000;
@@ -205,6 +296,49 @@ async function verifyNavigation({ socket, evaluate }, pick, checks) {
     await evaluate(`(${button}).focus()`);
     assert(await evaluate(`document.activeElement === (${button})`), label);
     pressEnter();
+  }
+
+  async function transfer(forward, held, selected) {
+    const direction = forward ? "ArrowRight" : "ArrowLeft";
+    const name = [
+      selected ? "marker" : "unselected",
+      direction,
+      held ? "held Enter" : "arrow",
+    ].join(" ");
+    const key = held ? "Enter" : direction;
+    const input = {
+      key,
+      code: key,
+      windowsVirtualKeyCode: held ? 13 : forward ? 39 : 37,
+    };
+    await evaluate(`(${watchTransfer})(${forward}, ${held}, ${recordInput})`);
+    send("Input.dispatchKeyEvent", {
+      ...input,
+      type: held ? "keyDown" : "rawKeyDown",
+      text: held ? "\r" : "",
+    });
+    await wait(name + " arrival", "window.scopeTransfer.arrived()");
+    if (held)
+      send("Input.dispatchKeyEvent", {
+        ...input,
+        type: "keyDown",
+        text: "\r",
+        autoRepeat: true,
+      });
+    send("Input.dispatchKeyEvent", { ...input, type: "keyUp" });
+    await wait(name + " release", "window.scopeTransfer.released()");
+    const state = await evaluate("window.scopeTransfer.finish()");
+    verifyTransfer(state, forward, held, selected);
+    checks.push({ name, count: state.count, events: state.events.length });
+  }
+
+  async function roundTrip(selected) {
+    // Start on the selected minute before opening evidence. On the return
+    // from the reader, start on the selected pattern instead.
+    for (const held of [false, true]) {
+      await transfer(!selected, held, selected);
+      await transfer(selected, held, selected);
+    }
   }
 
   async function check(
@@ -350,6 +484,17 @@ async function verifyNavigation({ socket, evaluate }, pick, checks) {
     "innerWidth===660 && innerHeight===520 && !!document.querySelector('.landing .primary:enabled')",
   );
   await pick();
+  await enter(".bucket", "00:03");
+  await wait(
+    "two scoped matches",
+    "document.querySelector('.pattern b')?.textContent === '2 / 3'",
+  );
+  await roundTrip(false);
+  await enter(".timeline header button", "全部时间");
+  await wait(
+    "global patterns",
+    "document.querySelector('.pattern b')?.textContent === '3'",
+  );
   await enter(".pattern", logger);
   await check("global", null);
   await enter(".activity button", "最早");
@@ -411,6 +556,7 @@ async function verifyNavigation({ socket, evaluate }, pick, checks) {
     "selected row",
     "!!document.querySelector('.pattern[aria-pressed=true]:focus')",
   );
+  await roundTrip(true);
   await enter(".patterns footer button", "查看所选原文");
   await wait(
     "reader heading",
@@ -437,4 +583,11 @@ async function verifyNavigation({ socket, evaluate }, pick, checks) {
   await locate("file end", fixture.length - 1, 4);
 }
 
-module.exports = { fixture, expectedPage, verifyByte, verifyNavigation };
+module.exports = {
+  fixture,
+  expectedPage,
+  recordInput,
+  verifyByte,
+  verifyTransfer,
+  verifyNavigation,
+};
