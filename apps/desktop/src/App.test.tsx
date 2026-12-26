@@ -5957,17 +5957,72 @@ describe("desktop investigation", () => {
       expect(summary).toBe(pending);
       expect(summary).toHaveFocus();
       expect(within(summary).getAllByRole("button").length).toBeGreaterThan(0);
+      const isActivity = name === "pattern_activity";
+      expect(fireEvent.keyDown(summary, { key: "Escape" })).toBe(!isActivity);
+      expect(isActivity ? row : summary).toHaveFocus();
       expect(screen.getByLabelText("日志原文")).toBe(source);
       expect(screen.getAllByRole("button", { name: /^重试读取/ })).toHaveLength(
         1,
       );
-      const args =
-        name === "pattern_activity"
-          ? { id: doc.id, index: 0 }
-          : { id: doc.id, index: 0, bucket: 60 };
+      const args = isActivity
+        ? { id: doc.id, index: 0 }
+        : { id: doc.id, index: 0, bucket: 60 };
       expect(invoke.mock.calls.slice(before)).toEqual([
         [name, args],
         [name, args],
+      ]);
+    },
+  );
+
+  it.each(["success", "failure"])(
+    "returns on Escape during an activity retry and keeps focus after late %s",
+    async (outcome) => {
+      const late = deferred<void>();
+      let attempts = 0;
+      const invoke = bridge(async (cmd) => {
+        if (cmd === "open_log") return doc;
+        if (cmd === "timeline_page") return timeline;
+        if (cmd === "pattern_page") return patterns;
+        if (cmd === "pattern_neighbors") return neighbors;
+        if (cmd === "source_page") return evidence;
+        if (cmd === "pattern_activity") {
+          if (++attempts === 1) throw temporary;
+          await late.promise;
+          if (outcome === "failure") throw temporary;
+          return activity;
+        }
+      });
+      render(<App />);
+      openFile();
+      const minute = await screen.findByRole("button", { name: /^1970-01-01/ });
+      fireEvent.click(minute);
+      const row = await screen.findByRole("button", { name: /orders.Service/ });
+      fireEvent.click(row);
+      const source = await screen.findByLabelText("日志原文");
+      const retry = { name: "重试读取模式活动" };
+      const button = await screen.findByRole("button", retry);
+      const before = invoke.mock.calls.length;
+      button.focus();
+      fireEvent.click(button);
+      const panel = screen.getByLabelText("模式活动状态");
+      expect(panel).toHaveFocus();
+      const selection = window.getSelection()!;
+      selection.selectAllChildren(panel);
+      expect(fireEvent.keyDown(panel, { key: "Escape" })).toBe(true);
+      expect(selection.toString()).toContain("正在读取模式活动");
+      selection.removeAllRanges();
+      expectGuardedEscape(panel);
+      expect(fireEvent.keyDown(panel, { key: "Escape" })).toBe(false);
+      expect(row).toHaveFocus();
+      await act(async () => late.resolve());
+      if (outcome === "failure")
+        expect(screen.getByRole("button", retry)).toBeVisible();
+      else expect(screen.getByLabelText("模式活动")).toBeVisible();
+      expect(row).toHaveFocus();
+      expect(minute).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByLabelText("日志原文")).toBe(source);
+      expect(invoke.mock.calls.slice(before)).toEqual([
+        ["pattern_activity", { id: doc.id, index: 0 }],
       ]);
     },
   );
@@ -6360,6 +6415,27 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(before + 3);
   });
 
+  function expectGuardedEscape(target: HTMLElement) {
+    const key = { key: "Escape" };
+    for (const modifier of [
+      "altKey",
+      "metaKey",
+      "shiftKey",
+      "ctrlKey",
+      "repeat",
+      "isComposing",
+    ]) {
+      expect(fireEvent.keyDown(target, { ...key, [modifier]: true })).toBe(
+        true,
+      );
+    }
+    target.addEventListener("keydown", (event) => event.preventDefault(), {
+      once: true,
+    });
+    fireEvent.keyDown(target, key);
+    expect(target).toHaveFocus();
+  }
+
   it("returns from the reader on Escape without disturbing selection, input drafts or evidence", async () => {
     const invoke = await openScopedSample(({ page }) => ({
       ...evidence,
@@ -6391,23 +6467,7 @@ describe("desktop investigation", () => {
     expect(fireEvent.keyDown(source, key)).toBe(true);
     expect(selection.toString()).toBe("41 42 43");
     selection.removeAllRanges();
-    for (const modifier of [
-      "altKey",
-      "metaKey",
-      "shiftKey",
-      "ctrlKey",
-      "repeat",
-      "isComposing",
-    ]) {
-      expect(fireEvent.keyDown(source, { ...key, [modifier]: true })).toBe(
-        true,
-      );
-    }
-    source.addEventListener("keydown", (event) => event.preventDefault(), {
-      once: true,
-    });
-    fireEvent.keyDown(source, key);
-    expect(source).toHaveFocus();
+    expectGuardedEscape(source);
     for (const [field, expected] of [
       [byteField(), "8192"],
       [screen.getByLabelText("样本段号"), "2"],
@@ -7155,6 +7215,10 @@ describe("desktop investigation", () => {
     expect(summary).toHaveTextContent("无有效时间 9,007,199,254,740,993 次");
     expect(summary).not.toHaveTextContent("峰值");
     expect(within(summary).queryByRole("button")).toBeNull();
+    const before = invoke.mock.calls.length;
+    expect(fireEvent.keyDown(summary, { key: "Escape" })).toBe(false);
+    expect(resultRows("故障模式列表")[0]).toHaveFocus();
+    expect(invoke).toHaveBeenCalledTimes(before);
     expect(screen.getByLabelText("日志原文")).toBe(source);
     expect(
       invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),

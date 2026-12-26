@@ -1759,6 +1759,7 @@ class ActivityRegion extends Component<
       <aside
         ref={region}
         tabIndex={-1}
+        data-pattern-activity=""
         className={ready ? "activity" : undefined}
         aria-label={ready ? "模式活动" : "模式活动状态"}
       >
@@ -2633,7 +2634,7 @@ function SourcePanel({
   function handleReturn(event: KeyboardEvent<HTMLElement>) {
     // Escape in an input belongs to its draft. Leave native selections
     // alone so inspecting or copying text never moves focus to the list.
-    const target = event.target;
+    const target = document.activeElement;
     if (
       event.key !== "Escape" ||
       event.defaultPrevented ||
@@ -2643,10 +2644,10 @@ function SourcePanel({
       event.ctrlKey ||
       event.metaKey ||
       event.shiftKey ||
-      target !== document.activeElement ||
+      target !== event.target ||
       (target !== heading.current &&
         target !== source.current &&
-        !(target instanceof HTMLButtonElement)) ||
+        !target.matches("button, [data-pattern-activity]")) ||
       window.getSelection()?.isCollapsed === false
     )
       return;
