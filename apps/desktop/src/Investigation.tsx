@@ -1059,6 +1059,8 @@ function exceptionHints(rows: Group[]) {
   return { leading, primary };
 }
 
+const exceptionCue = "异常预览";
+
 function ExceptionHint({
   row,
   hints,
@@ -1075,6 +1077,7 @@ function ExceptionHint({
   const causeStart = exception.cause?.truncatedStart;
   return (
     <>
+      <span className="visually-hidden">{exceptionCue}</span>
       <small className="exception-hint" title={name}>
         {exception.partial && (hint ? "部分识别 · " : "部分识别")}
         {primary && "主链最深原因 "}
@@ -1170,7 +1173,12 @@ function PreviewOrigin({ group }: { group: Group }) {
     ["消息预览", group.message, group.messageDirection],
   ] as const;
   for (const [label, text] of previews) {
-    for (const cue of [otherMinuteCue, untimedCue, invalidByteCue]) {
+    for (const cue of [
+      otherMinuteCue,
+      untimedCue,
+      invalidByteCue,
+      exceptionCue,
+    ]) {
       const count = text.split(cue).length - 1;
       if (count) fields.push(`${label}含 ${count} 处“${cue}”字样`);
     }

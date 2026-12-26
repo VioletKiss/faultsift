@@ -1834,6 +1834,94 @@ describe("desktop investigation", () => {
     expect(buttons[7]).toHaveTextContent("部分识别 · app.Timeout");
   });
 
+  it.each([
+    ["primary", "IllegalStateException"],
+    ["cause", "TimeoutException"],
+    [
+      "shared cause",
+      "主链最深原因 TimeoutException 主异常 IllegalStateException",
+    ],
+  ])(
+    "separates a real %s hint from literal messages in both scopes",
+    async (kind, hint) => {
+      const primary = { name: "java.lang.IllegalStateException", page: 0 };
+      const cause =
+        kind === "primary" ? null : { name: "app.TimeoutException", page: 0 };
+      const row = { ...group, firstMinute: 60, message: "charge failed" };
+      const rows = [
+        { ...row, exception: { primary, cause, partial: false } },
+        { ...row, message: `charge failed ${hint}` },
+        { ...row, message: `charge failed 异常预览 ${hint}` },
+      ];
+      if (kind === "shared cause")
+        rows.push({
+          ...row,
+          exception: {
+            primary: { name: "app.Wrapper", page: 0 },
+            cause,
+            partial: false,
+          },
+        });
+      const invoke = bridge((cmd, { bucket }) => {
+        if (cmd === "open_log") return { ...doc, groups: rows.length };
+        if (cmd === "timeline_page") return timeline;
+        if (cmd === "pattern_page")
+          return {
+            total: rows.length,
+            rows: rows.map((item, index) => ({
+              ...item,
+              index,
+              count: bucket === null ? item.global : item.count,
+            })),
+          };
+      });
+      render(<App />);
+      openFile();
+      function checkNames(counts: string) {
+        const [real, literal, quoted] = resultRows("故障模式列表");
+        const prefix = "orders.Service 消息预览 charge failed";
+        const name = `${prefix} 异常预览 ${hint} ${counts}`;
+        expect(real).toHaveAccessibleName(name);
+        expect(literal).toHaveAccessibleName(`${prefix} ${hint} ${counts}`);
+        expect(quoted).toHaveAccessibleName(
+          `${name} 消息预览含 1 处“异常预览”字样`,
+        );
+      }
+      await screen.findByLabelText("故障模式列表");
+      checkNames("3");
+      fireEvent.click(resultRows("时间线分钟")[0]);
+      await screen.findAllByRole("button", { name: /charge failed .* 1 \/ 3/ });
+      checkNames("1 / 3");
+      expect(invoke).not.toHaveBeenCalledWith("source_page", expect.anything());
+    },
+  );
+
+  it("counts only literal exception cues by field alongside byte cues and a real hint", async () => {
+    const row = {
+      ...group,
+      logger: "abc首个无效字节异常预览",
+      message: "首个无效字节异常预览异常预览",
+      exception: {
+        primary: { name: "app.Failure", page: 0 },
+        cause: null,
+        partial: false,
+      },
+    };
+    bridge((cmd) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return { ...patterns, rows: [row] };
+    });
+    render(<App />);
+    openFile();
+    expect(
+      await screen.findByRole("button", { name: /abc/ }),
+    ).toHaveAccessibleName(
+      "abc首个无效字节异常预览 消息预览 首个无效字节异常预览异常预览 异常预览 Failure 1 " +
+        "Logger 预览含 1 处“首个无效字节”字样，Logger 预览含 1 处“异常预览”字样，消息预览含 1 处“首个无效字节”字样，消息预览含 2 处“异常预览”字样",
+    );
+  });
+
   it("labels partial evidence without inventing classes or treating a truncated package as a short name", async () => {
     const truncated = "org." + "a".repeat(188) + "…";
     const rows = [
@@ -1867,6 +1955,12 @@ describe("desktop investigation", () => {
     expect(known).toHaveTextContent("部分识别 · " + truncated);
     expect(unknown).toHaveTextContent("部分识别");
     expect(plain).not.toHaveTextContent("部分识别");
+    const prefix = "orders.Service 消息预览 orderId=17 failed";
+    expect(known).toHaveAccessibleName(
+      `${prefix} 异常预览 部分识别 · ${truncated} 1`,
+    );
+    expect(unknown).toHaveAccessibleName(`${prefix} 异常预览 部分识别 1`);
+    expect(plain).toHaveAccessibleName(`${prefix} 1`);
     fireEvent.click(known);
     const details = () => screen.getByLabelText("模式异常信息");
     expect(details()).toHaveTextContent("主异常 " + truncated);
