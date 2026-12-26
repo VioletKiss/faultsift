@@ -46,6 +46,23 @@ pub(crate) struct Progress {
     pub name: Option<String>,
 }
 
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct RecoverError {
+    #[serde(flatten)]
+    error: CommandError,
+    #[serde(rename = "closeId", skip_serializing_if = "Option::is_none")]
+    close_id: Option<String>,
+}
+
+impl From<CommandError> for RecoverError {
+    fn from(error: CommandError) -> Self {
+        Self {
+            error,
+            close_id: None,
+        }
+    }
+}
+
 impl OpenJob {
     pub fn cancelled(&self) -> bool {
         self.stop.load(Ordering::Acquire)
@@ -157,7 +174,11 @@ impl Sessions {
         slot.last_open_published = true;
         Ok(Some(summary))
     }
-    pub fn recover(&self, request: &str, previous_id: Option<&str>) -> Reply<Option<Summary>> {
+    pub fn recover(
+        &self,
+        request: &str,
+        previous_id: Option<&str>,
+    ) -> Result<Option<Summary>, RecoverError> {
         let (client, attempt) = parse_request(request)?;
         let mut slot = self.lock()?;
         if !slot
@@ -165,15 +186,19 @@ impl Sessions {
             .as_ref()
             .is_some_and(|(owner, last)| owner == client && *last == attempt)
         {
-            return Err("打开请求已失效".into());
+            return Err(CommandError::Other("打开请求已失效").into());
         }
         if slot.last_open_published {
             let (id, doc) = slot.ready.as_ref().ok_or(CommandError::EXPIRED)?;
-            doc.fresh()?;
+            // A stale publication still owns its file until explicit close or replacement.
+            doc.fresh().map_err(|error| RecoverError {
+                close_id: matches!(error, CommandError::FileChanged(_)).then(|| id.clone()),
+                error,
+            })?;
             return Ok(Some(doc.summary(id.clone())));
         }
         if slot.ready.as_ref().map(|(id, _)| id.as_str()) != previous_id {
-            return Err(CommandError::EXPIRED);
+            return Err(CommandError::EXPIRED.into());
         }
         // A negative reply fences both a delayed start and a late finish.
         // Keep a running worker registered until it exits.

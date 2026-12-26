@@ -1263,10 +1263,13 @@ fn recovery_before_finish_stops_publication_but_keeps_the_worker_busy() {
 }
 
 #[test]
-fn recovery_after_finish_returns_the_same_fresh_publication_only_while_current() {
+fn recovery_returns_a_fresh_summary_or_only_a_close_id_for_the_current_publication() {
     let file = Fixture::new(row(1, "L", "published").as_bytes());
     let mut writer = OpenOptions::new().append(true).open(&file.0).unwrap();
     let sessions = Sessions::default();
+    let rejection = |request: &str, previous: Option<&str>| {
+        tauri::ipc::InvokeError::from(sessions.recover(request, previous).err().unwrap()).0
+    };
     for (request, previous, id) in [("ui:4", None, "1"), ("ui:7", Some("1"), "2")] {
         sessions.begin(request).unwrap();
         sessions.start(request).unwrap();
@@ -1283,16 +1286,60 @@ fn recovery_after_finish_returns_the_same_fresh_publication_only_while_current()
             &sessions.current(id).unwrap(),
             &ready
         ));
+        writer.write_all(b"growth").unwrap();
+        for wrong in ["ui:3", "ui:04", "ui:8", "other:7"] {
+            let error = rejection(wrong, previous);
+            assert_eq!(error.as_object().unwrap().len(), 2);
+            assert_eq!(error["kind"], "other");
+            assert!(error["message"].is_string());
+        }
+        let error = rejection(request, previous);
+        assert_eq!(error.as_object().unwrap().len(), 3);
+        assert_eq!(error["kind"], "fileChanged");
+        assert_eq!(error["message"], "日志文件已变化，请重新打开。");
+        assert_eq!(error["closeId"], id);
+        assert_eq!(rejection(request, previous), error);
+        check_error(
+            sessions.current(id).unwrap().fresh().unwrap_err(),
+            "fileChanged",
+            "重新打开",
+        );
     }
-    assert!(sessions.recover("ui:4", None).is_err());
-    writer.write_all(b"growth").unwrap();
-    check_error(
-        sessions.recover("ui:7", Some("1")).err().unwrap(),
-        "fileChanged",
-        "重新打开",
+    assert_eq!(
+        rejection("ui:4", None),
+        tauri::ipc::InvokeError::from(CommandError::Other("打开请求已失效")).0
     );
+    assert!(sessions.close("1").is_err());
     sessions.close("2").unwrap();
-    assert!(sessions.recover("ui:7", None).is_err());
+    let expired = tauri::ipc::InvokeError::from(CommandError::EXPIRED).0;
+    assert_eq!(rejection("ui:7", Some("1")), expired);
+    assert_eq!(rejection("ui:7", None), expired);
+}
+
+#[test]
+fn recovery_of_a_failed_replacement_never_exposes_the_stale_predecessor() {
+    let file = Fixture::new(b"private");
+    let mut writer = OpenOptions::new().append(true).open(&file.0).unwrap();
+    let sessions = Sessions::default();
+    sessions.begin("ui:1").unwrap();
+    sessions.start("ui:1").unwrap();
+    let first = sessions.finish(Ok(Some(file.document()))).unwrap().unwrap();
+    writer.write_all(b"growth").unwrap();
+    sessions.begin("ui:2").unwrap();
+    sessions.start("ui:2").unwrap();
+    assert!(sessions.finish(Err("failed".into())).is_err());
+    let retired = sessions.recover("ui:1", None).err().unwrap();
+    let mismatch = sessions.recover("ui:2", Some("2")).err().unwrap();
+    assert_eq!(
+        tauri::ipc::InvokeError::from(retired).0,
+        tauri::ipc::InvokeError::from(CommandError::Other("打开请求已失效")).0
+    );
+    assert_eq!(
+        tauri::ipc::InvokeError::from(mismatch).0,
+        tauri::ipc::InvokeError::from(CommandError::EXPIRED).0
+    );
+    assert!(sessions.recover("ui:2", Some(&first.id)).unwrap().is_none());
+    sessions.close(&first.id).unwrap();
 }
 
 #[test]

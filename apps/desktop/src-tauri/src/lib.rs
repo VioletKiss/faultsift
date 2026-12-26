@@ -8,7 +8,7 @@ use document::{
     PatternPage, Profile, Sample, Summary,
 };
 use error::{CommandError, Reply};
-use session::{Progress, Sessions};
+use session::{Progress, RecoverError, Sessions};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
@@ -54,13 +54,13 @@ async fn recover_open(
     app: AppHandle,
     request: String,
     previous_id: Option<String>,
-) -> Reply<Option<Summary>> {
+) -> Result<Option<Summary>, RecoverError> {
     tauri::async_runtime::spawn_blocking(move || {
         app.state::<Sessions>()
             .recover(&request, previous_id.as_deref())
     })
     .await
-    .map_err(|_| "无法确认打开结果，请重新打开日志。")?
+    .map_err(|_| CommandError::Other("无法确认打开结果，请重新打开日志。"))?
 }
 #[tauri::command]
 fn open_progress(

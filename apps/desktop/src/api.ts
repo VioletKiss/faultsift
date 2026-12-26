@@ -27,6 +27,23 @@ export function desktopFailure(reason: unknown): DesktopFailure {
     return { kind: reason.kind, message: reason.message };
   return { kind: "retryable", message: "未能与桌面应用通信，请重试。" };
 }
+
+function sessionNumber(id: unknown): bigint | null {
+  if (typeof id !== "string" || !/^[1-9][0-9]{0,19}$/.test(id)) return null;
+  const value = BigInt(id);
+  return value <= 0xffff_ffff_ffff_ffffn ? value : null;
+}
+
+// Only recover_open may identify a published but unusable document.
+export function stalePublicationId(error: DesktopFailure, previousId?: string) {
+  if (error.kind !== "fileChanged" || !("closeId" in error)) return null;
+  const id = error.closeId;
+  if (typeof id !== "string") return null;
+  const value = sessionNumber(id);
+  const previous = previousId === undefined ? 0n : sessionNumber(previousId);
+  return value !== null && previous !== null && value > previous ? id : null;
+}
+
 export type Peak = { start: number; page: number; count: string };
 type SeriesCounts = { warn: string; error: string; patterns: string };
 export type MinutePosition = { start: number; page: number };

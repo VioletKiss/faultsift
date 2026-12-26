@@ -12,6 +12,7 @@ import {
   desktopFailure,
   isDesktopFailure,
   type Profile,
+  stalePublicationId,
   type Summary,
 } from "./api";
 import { Investigation, replacementReadout } from "./Investigation";
@@ -26,7 +27,25 @@ const profileLabels: Record<Profile, string> = {
   log4j2: "Log4j2",
 };
 
-type Retired = { id: string; release: "retained" | "unconfirmed" };
+const releaseLabels = {
+  retained: {
+    title: "新日志未打开",
+    message: "原文件可能仍被占用。可关闭原文件，或重新选择日志。",
+    action: "关闭原文件",
+  },
+  unconfirmed: {
+    title: "无法确认关闭结果",
+    message:
+      "文件可能仍被占用。请重试关闭，或重新选择日志。若仍失败，请重启应用。",
+    action: "重试关闭",
+  },
+  changed: {
+    title: "无法继续使用当前日志",
+    message: "日志已变化或无法验证。请关闭失效文件，或重新选择日志。",
+    action: "关闭失效文件",
+  },
+};
+type Retired = { id: string; release: keyof typeof releaseLabels };
 type Session = Summary | Retired | null;
 type Confirmation = { request: string; previous: Retired | null };
 
@@ -69,8 +88,8 @@ export default function App() {
       retry?: Confirmation;
     } | null>(null);
   const doc = session && "release" in session ? null : session;
-  const retained =
-    session && "release" in session && session.release === "retained";
+  const release =
+    session && "release" in session ? releaseLabels[session.release] : null;
   const busy = operation !== null;
   const active = useRef(false);
   const [owner] = useState(() => crypto.randomUUID());
@@ -144,7 +163,13 @@ export default function App() {
         return "opened";
       }
     } catch (error) {
-      retry = !isDesktopFailure(error);
+      if (isDesktopFailure(error)) {
+        const id = stalePublicationId(error, previous?.id);
+        if (id) {
+          setSession({ id, release: "changed" });
+          return "changed";
+        }
+      } else retry = true;
     }
     setSession(null);
     setError({
@@ -388,15 +413,11 @@ export default function App() {
         )
       )}
       {!doc && fileError?.()}
-      {session && !doc && (
+      {release && (
         <div role="alert" className="banner error">
           <div>
-            <strong>{retained ? "新日志未打开" : "无法确认关闭结果"}</strong>
-            <p>
-              {retained
-                ? "原文件可能仍被占用。可关闭原文件，或重新选择日志。"
-                : "文件可能仍被占用。请重试关闭，或重新选择日志。若仍失败，请重启应用。"}
-            </p>
+            <strong>{release.title}</strong>
+            <p>{release.message}</p>
           </div>
           <button
             ref={closeButton}
@@ -404,11 +425,7 @@ export default function App() {
             onClick={close}
             disabled={busy}
           >
-            {operation === "close"
-              ? "正在关闭…"
-              : retained
-                ? "关闭原文件"
-                : "重试关闭"}
+            {operation === "close" ? "正在关闭…" : release.action}
           </button>
         </div>
       )}

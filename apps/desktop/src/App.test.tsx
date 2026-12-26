@@ -9224,6 +9224,175 @@ describe("desktop investigation", () => {
     },
   );
 
+  it.each(["first open", "automatic replacement", "manual replacement"])(
+    "focuses the stale publication release after %s and retries only that close",
+    async (operation) => {
+      const replacing = operation !== "first open";
+      const late = deferred<void>();
+      const invoke = replacing
+        ? await openScopedSample(async ({ page }) => {
+            if (!page) return evidence;
+            await late.promise;
+            throw expired;
+          })
+        : bridge(() => {});
+      const closeId = "18446744073709551615";
+      const failure = { ...changed, message: "private", closeId };
+      if (replacing)
+        fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+      else render(<App />);
+      if (operation === "manual replacement") {
+        const { button, recovery } = await loseConfirmation(invoke, doc.id);
+        invoke.mockRejectedValueOnce(failure);
+        await act(async () => {
+          fireEvent.click(button);
+        });
+        expect(invoke.mock.calls).toEqual([recovery]);
+      } else {
+        invoke
+          .mockClear()
+          .mockResolvedValueOnce(undefined)
+          .mockRejectedValueOnce(Error("private"))
+          .mockRejectedValueOnce(failure);
+        await act(async () => openFile());
+        const request = invoke.mock.calls[0][1].request;
+        expect(invoke.mock.calls).toEqual([
+          ["begin_open", { request }],
+          ["open_log", { request, profile: "springModern" }],
+          ["recover_open", { request, previousId: replacing ? doc.id : null }],
+        ]);
+      }
+      await act(async () => late.resolve());
+      const warning = screen.getByRole("alert");
+      expect(warning).toHaveTextContent("日志已变化或无法验证");
+      expect(warning).not.toHaveTextContent(/private|重新确认|重试/);
+      expect(screen.queryByText(doc.name)).toBeNull();
+      expect(screen.queryByText(group.logger)).toBeNull();
+      expect(screen.queryByLabelText("日志原文")).toBeNull();
+      const release = within(warning).getByRole("button", {
+        name: "关闭失效文件",
+      });
+      expect(release).toHaveFocus();
+      expectFreshEnter(release);
+      const open = screen.getByRole("button", { name: /打开日志/ });
+      expect(open).toBeEnabled();
+
+      const pending = deferred<void>();
+      invoke.mockClear().mockImplementationOnce(async () => {
+        await pending.promise;
+        throw temporary;
+      });
+      fireEvent.click(release);
+      expect(screen.getByRole("button", { name: "正在关闭…" })).toBeDisabled();
+      expect(open).toBeDisabled();
+      fireEvent.keyDown(window, { ctrlKey: true, key: "o" });
+      const close = ["close_log", { id: closeId }];
+      expect(invoke.mock.calls).toEqual([close]);
+      await act(async () => pending.resolve());
+      const retry = screen.getByRole("button", { name: "重试关闭" });
+      expect(retry).toHaveFocus();
+      expectFreshEnter(retry);
+      invoke
+        .mockRejectedValueOnce(Error("private"))
+        .mockRejectedValueOnce(expired);
+      await act(async () => {
+        fireEvent.click(retry);
+      });
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(open).toHaveFocus();
+      expect(invoke.mock.calls).toEqual([close, close, close]);
+    },
+  );
+
+  it.each([
+    {},
+    { closeId: 13 },
+    { closeId: "0" },
+    { closeId: "013" },
+    { closeId: "+13" },
+    { closeId: "13\n" },
+    { closeId: "18446744073709551616" },
+    { closeId: doc.id },
+    { closeId: "9" },
+    { kind: "sessionExpired", closeId: "13" },
+    { kind: "retryable", closeId: "13" },
+    { kind: "other", closeId: "13" },
+    { message: "", closeId: "13" },
+  ])(
+    "rejects an invalid stale publication identity or error (%#)",
+    async (fields) => {
+      const replacing = fields.closeId === doc.id || fields.closeId === "9";
+      const invoke = replacing
+        ? await openScopedSample(() => evidence)
+        : bridge(() => {});
+      if (!replacing) render(<App />);
+      invoke
+        .mockClear()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(Error())
+        .mockRejectedValueOnce({ ...changed, message: "private", ...fields });
+      await act(async () => openFile());
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent("无法确认打开结果");
+      expect(alert).not.toHaveTextContent("private");
+      expect(
+        screen.queryByRole("button", { name: /关闭.*文件|重试关闭/ }),
+      ).toBeNull();
+      const retry = screen.queryByRole("button", { name: "重新确认" });
+      if (fields.message === "") expect(retry).toBeEnabled();
+      else expect(retry).toBeNull();
+      expect(screen.queryByLabelText("日志原文")).toBeNull();
+      expect(invoke).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it("keeps a stale publication through cancelled and failed opens until replacement", async () => {
+    const invoke = bridge(() => {});
+    render(<App />);
+    const { button } = await loseConfirmation(invoke, null);
+    const previousId = "9007199254740992";
+    invoke.mockRejectedValueOnce({ ...changed, closeId: previousId });
+    fireEvent.click(button);
+    const release = await screen.findByRole("button", { name: "关闭失效文件" });
+    const cancelled = deferred<null>();
+    invoke
+      .mockResolvedValueOnce(undefined)
+      .mockReturnValueOnce(cancelled.promise);
+    fireEvent.keyDown(release, { ctrlKey: true, key: "o" });
+    const cancel = await screen.findByRole("button", { name: "取消" });
+    expect(release).toBeDisabled();
+    fireEvent.click(cancel);
+    await act(async () => cancelled.resolve(null));
+    expect(release).toHaveFocus();
+    invoke
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce({ ...changed, closeId: "99" });
+    await act(async () => openFile());
+    expect(screen.getByRole("button", { name: "关闭提示" })).toHaveFocus();
+    expect(release).toBeEnabled();
+
+    const closeId = "9007199254740993";
+    invoke
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(Error())
+      .mockRejectedValueOnce({ ...changed, closeId });
+    await act(async () => openFile());
+    expect(invoke).toHaveBeenLastCalledWith("recover_open", {
+      request: expect.any(String),
+      previousId,
+    });
+    expect(screen.getByRole("button", { name: "关闭失效文件" })).toHaveFocus();
+    const next = { ...doc, id: "9007199254740994", bytes: "0", events: "0" };
+    invoke.mockResolvedValueOnce(undefined).mockResolvedValueOnce(next);
+    await act(async () => openFile());
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "关闭文件" }));
+    await screen.findByRole("heading", { name: "打开日志" });
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === "close_log")).toEqual([
+      ["close_log", { id: next.id }],
+    ]);
+  });
+
   it("explains a negative manual confirmation with no predecessor", async () => {
     const invoke = bridge(() => null);
     render(<App />);
