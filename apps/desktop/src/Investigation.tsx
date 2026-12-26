@@ -975,7 +975,9 @@ function TimelinePanel({
               <p className="minute-hint">
                 已选 {stamp(selected).slice(0, -3)}
                 <br />
-                选择下方的故障模式，即可跳转到它上一次或下一次出现的分钟。
+                在所选分钟行按右方向键前往故障模式区，在模式行按左方向键返回。
+                <br />
+                选择下方的故障模式，查看本分钟的出现次数。若有其他活跃分钟，可在这里跳转。
               </p>
             )}
           </div>

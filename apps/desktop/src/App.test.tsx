@@ -8439,8 +8439,15 @@ describe("desktop investigation", () => {
         ) & Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
     }
+    expect(screen.queryByText(/选择下方的故障模式/)).toBeNull();
     click(second);
-    checkPosition(await hint());
+    const guidance = await hint();
+    checkPosition(guidance);
+    expect(guidance).toHaveTextContent("已选 1970-01-01 00:02");
+    expect(guidance).toHaveTextContent("所选分钟行按右方向键前往故障模式区");
+    expect(guidance).toHaveTextContent("模式行按左方向键返回");
+    expect(guidance).toHaveTextContent("查看本分钟的出现次数");
+    expect(guidance).toHaveTextContent(/若有其他活跃分钟.*可在这里跳转/);
     expect(second).toHaveFocus();
     click(second, 2);
     await screen.findByText("orders.Service");
@@ -8452,6 +8459,7 @@ describe("desktop investigation", () => {
     click(await screen.findByRole("button", { name: /payments.Worker/ }));
     const control = await screen.findByRole("button", { name: "上一活跃分钟" });
     expect(slot).toContainElement(control);
+    expect(screen.queryByText(/所选分钟行按右方向键/)).toBeNull();
     checkPosition(control);
     click(second);
     checkPosition(await hint());
@@ -8544,6 +8552,7 @@ describe("desktop investigation", () => {
         shift = window.innerHeight;
         fireEvent.scroll(window);
         await act(async () => late.resolve());
+        if (empty) expect(screen.queryByText(/选择下方的故障模式/)).toBeNull();
         expect(reveal).toHaveBeenCalledTimes(clipped ? 1 : 0);
         expect(owner).toHaveFocus();
         expect(tabStops([first, second])).toEqual(
