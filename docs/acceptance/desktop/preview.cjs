@@ -27,6 +27,29 @@ const offsets = { logger: 8189, message: 8202 };
 assert.equal(first.length, 8206);
 assert(previewFixture.length < 128 * 1024);
 
+// The first control on page zero belongs to the thread, not the logger.
+// In the message, U+061C straddles the nominal 8192-byte cut.
+const directed = Buffer.concat([
+  Buffer.from("Pay."),
+  Buffer.from([0xff]),
+  Buffer.from("\u202eX - 支付"),
+  Buffer.from([0xe2, 0x82]),
+  Buffer.from("\u061c尾\r\n"),
+]);
+const padding = 8171 - Buffer.byteLength(header("03", "\u2069"));
+const directionFixture = Buffer.concat([
+  Buffer.from(header("03", "\u2069" + "t".repeat(padding))),
+  directed,
+  Buffer.from(header("03", "main") + "plain - U+061C\r\n"),
+  Buffer.from(header("17", "main")),
+  directed,
+]);
+assert.equal(directionFixture.length, 8315);
+const controls = {
+  logger: { address: 8176, code: "U+202E" },
+  message: { address: 8191, code: "U+061C" },
+};
+
 const labels = { logger: "首个样本 Logger 预览", message: "首个样本消息预览" };
 const notice = (field) =>
   labels[field] + "含无效 UTF-8 · 首个无效字节 " + offsets[field];
@@ -55,26 +78,69 @@ function verifyPreviewDetails(details, affected) {
   }
 }
 
-function verifyPreviewJump(state, field) {
-  const address = offsets[field];
-  const start = field === "logger" ? 0 : 8192;
-  const end = start === 0 ? 8192 : previewFixture.length;
+function verifyDirectionActions(actions, affected) {
+  for (const [field, { code, address }] of Object.entries(controls)) {
+    const expected = {
+      name: "定位方向控制符 · " + labels[field] + " · " + code,
+      text: "定位方向控制符 " + code,
+      title: "在十六进制中查看字节 " + address,
+      ready: true,
+    };
+    assert.deepEqual(
+      actions[field],
+      affected ? [expected] : [],
+      field + " direction action",
+    );
+  }
+}
+
+function verifyJump(state, field, input, address, split, sampleEnd) {
+  const start = address < split ? 0 : split;
+  const end = start === 0 ? split : input.length;
   const hex = (stop) =>
-    previewFixture.subarray(start, stop).toString("hex").match(/../g).join(" ");
+    input.subarray(start, stop).toString("hex").match(/../g).join(" ");
   assert.equal(state.sample, "first");
   assert.equal(state.minute, "1970-01-01 00:17");
   assert.equal(state.selected, true);
-  assert.equal(state.sampleRange, "字节 [0, 8206)");
+  assert.equal(state.sampleRange, "字节 [0, " + sampleEnd + ")");
   assert.equal(state.page, "本段字节 [" + start + ", " + end + ")");
   assert.equal(state.address, String(address));
   assert.equal(state.field, field);
   assert.equal(state.focused, true);
   assert.equal(state.visible, true);
   assert.deepEqual(state.targets, [
-    { offset: (address - start) * 3, byte: field === "logger" ? "ff" : "e2" },
+    {
+      offset: (address - start) * 3,
+      byte: input.toString("hex", address, address + 1),
+    },
   ]);
   assert(state.hex === hex(end), "exact hex page");
-  assert(state.marked === hex(Math.min(end, first.length)), "sample bytes");
+  assert(state.marked === hex(Math.min(end, sampleEnd)), "sample bytes");
+}
+
+function verifyPreviewJump(state, field) {
+  verifyJump(state, field, previewFixture, offsets[field], 8192, first.length);
+}
+
+function verifyDirectionJump(state, field) {
+  verifyJump(
+    state,
+    field,
+    directionFixture,
+    controls[field].address,
+    8191,
+    8198,
+  );
+  assert.equal(
+    state.notice,
+    field === "logger"
+      ? "本段首个方向控制符 U+2069 · 字节 25 · 样本内"
+      : "本段首个方向控制符 U+061C · 字节 8191 · 样本内",
+  );
+  assert.equal(
+    state.unit,
+    field === "logger" ? "U+202E · 第 1/3 字节" : "U+061C · 第 1/2 字节",
+  );
 }
 
 // Runs in the WebView. Inspect the real buttons and text without replacing IPC.
@@ -102,7 +168,26 @@ function readPreviews(details) {
   function field(name) {
     const section = document.querySelector("." + name + "-detail");
     const warning = section.querySelector("." + name + "-invalid");
-    const buttons = [...section.querySelectorAll("button")].filter(
+    const all = [...section.querySelectorAll("button")];
+    if (details === "direction") {
+      return all
+        .filter(
+          (b) =>
+            b.textContent.includes("方向控制符") ||
+            b.ariaLabel?.includes("方向控制符"),
+        )
+        .map((b) => ({
+          name: b.getAttribute("aria-label"),
+          text: b.textContent,
+          title: b.title,
+          ready:
+            fits(b) &&
+            b.tabIndex === 0 &&
+            !b.disabled &&
+            b.getAttribute("aria-disabled") !== "true",
+        }));
+    }
+    const buttons = all.filter(
       (b) =>
         b.textContent === "定位无效字节" ||
         b.ariaLabel?.includes("定位无效字节"),
@@ -138,6 +223,8 @@ function readJump() {
   );
   const address = $(".byte-jump input").value;
   return {
+    notice: $(".direction-notice > span")?.textContent,
+    unit: $(".byte-jump .byte-unit")?.textContent,
     sample:
       $('.segmented[aria-label="全文件样本"] [aria-pressed=true]')
         ?.textContent === "首个样本"
@@ -183,8 +270,14 @@ function readJump() {
   };
 }
 
-async function exercisePreviews({ evaluate, wait, enter, checks }) {
-  async function sample(start, end) {
+async function exercisePreviews({
+  evaluate,
+  wait,
+  enter,
+  checks,
+  pickDirections,
+}) {
+  async function sample(start, end, isLast = false) {
     await wait(
       "sample " + start,
       `document.querySelector('.sample-range')?.textContent.endsWith('字节 [${start}, ${end})')`,
@@ -193,7 +286,7 @@ async function exercisePreviews({ evaluate, wait, enter, checks }) {
       await evaluate(
         `[...document.querySelectorAll('.segmented[aria-label=全文件样本] [aria-pressed=true]')].map(b => b.textContent)`,
       ),
-      [start === last ? "末个样本" : "首个样本"],
+      [isLast ? "末个样本" : "首个样本"],
     );
   }
   await wait(
@@ -215,23 +308,61 @@ async function exercisePreviews({ evaluate, wait, enter, checks }) {
   await sample(0, first.length);
   verifyPreviewDetails(await evaluate("(" + readPreviews + ")(true)"), true);
   await enter(".segmented[aria-label=全文件样本] button", "末个样本");
-  await sample(last, previewFixture.length);
+  await sample(last, previewFixture.length, true);
   verifyPreviewDetails(await evaluate("(" + readPreviews + ")(true)"), true);
   checks.push({ name: "preview last" });
-  for (const field of Object.keys(labels)) {
-    const name = "preview " + field;
-    const address = offsets[field];
-    await enter("." + field + "-detail button", "定位无效字节");
+  async function jump(field, address, label, name, verify) {
+    await enter("." + field + "-detail button", label);
     await wait(
       name,
       `!!document.querySelector('.source-text:focus [data-byte-target]') && document.querySelector('.byte-jump input')?.value==='${address}'`,
     );
-    verifyPreviewJump(await evaluate("(" + readJump + ")()"), field);
+    verify(await evaluate("(" + readJump + ")()"), field);
     checks.push({ name, address });
+  }
+  for (const field of Object.keys(labels)) {
+    await jump(
+      field,
+      offsets[field],
+      "定位无效字节",
+      "preview " + field,
+      verifyPreviewJump,
+    );
+  }
+
+  await pickDirections();
+  const actions = () => evaluate("(" + readPreviews + ")('direction')");
+  await enter(".pattern:nth-child(2)", "plain");
+  await sample(8198, 8251);
+  verifyDirectionActions(await actions(), false);
+  checks.push({ name: "direction preview literal" });
+  await enter(".bucket", "00:17");
+  await wait(
+    "scoped direction preview",
+    "document.querySelector('.pattern b')?.textContent==='1 / 2'",
+  );
+  await enter(".pattern", "Pay.");
+  await sample(0, 8198);
+  verifyDirectionActions(await actions(), true);
+  await enter(".segmented[aria-label=全文件样本] button", "末个样本");
+  await sample(8251, directionFixture.length, true);
+  verifyDirectionActions(await actions(), true);
+  checks.push({ name: "direction preview last" });
+  for (const [field, { address, code }] of Object.entries(controls)) {
+    await jump(
+      field,
+      address,
+      "定位方向控制符 " + code,
+      "direction preview " + field,
+      verifyDirectionJump,
+    );
   }
 }
 
 module.exports = {
+  directionFixture,
+  verifyDirectionActions,
+  verifyDirectionJump,
   previewFixture,
   verifyPreviewRows,
   verifyPreviewDetails,

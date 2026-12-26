@@ -7,6 +7,9 @@ const { probePort, connect } = require("../v0.1.0/run_desktop.cjs");
 const { runIsolated } = require("./run_navigation.cjs");
 const { patternFixture, verifyRows, verifyPage } = require("./patterns.cjs");
 const {
+  directionFixture,
+  verifyDirectionActions,
+  verifyDirectionJump,
   previewFixture,
   verifyPreviewRows,
   verifyPreviewDetails,
@@ -183,6 +186,130 @@ test("preview jumps require the first sample and a visible, focused byte on the 
       { targets: [target, target] },
       { targets: [{ offset: offset + 3, byte }] },
       { targets: [{ offset, byte: "82" }] },
+    ])
+      assert.throws(() => check(change), assert.AssertionError);
+  }
+});
+
+test("direction controls follow damaged bytes and straddle the nominal page boundary", () => {
+  assert.equal(directionFixture.length, 8315);
+  assert.equal(directionFixture.indexOf("\u2069"), 25);
+  assert.equal(directionFixture.indexOf("\u202e"), 8176);
+  assert.equal(directionFixture.indexOf("\u061c"), 8191);
+  const fields = directionFixture.subarray(8171, 8198);
+  assert.equal(
+    fields.toString("hex"),
+    "5061792effe280ae58202d20e694afe4bb98e282d89ce5b0be0d0a",
+  );
+  assert.equal(
+    directionFixture.toString("utf8", 8198, 8251),
+    "1970-01-01 00:03:00,000 [main] ERROR plain - U+061C\r\n",
+  );
+  assert.equal(directionFixture.indexOf("1970-01-01 00:17:"), 8251);
+  assert(directionFixture.subarray(8288).equals(fields));
+});
+
+test("only real direction controls have one usable action per field in the first sample", () => {
+  const logger = {
+    name: "定位方向控制符 · 首个样本 Logger 预览 · U+202E",
+    text: "定位方向控制符 U+202E",
+    title: "在十六进制中查看字节 8176",
+    ready: true,
+  };
+  const message = {
+    name: "定位方向控制符 · 首个样本消息预览 · U+061C",
+    text: "定位方向控制符 U+061C",
+    title: "在十六进制中查看字节 8191",
+    ready: true,
+  };
+  const actions = { logger: [logger], message: [message] };
+  const literal = { logger: [], message: [] };
+  verifyDirectionActions(literal, false);
+  verifyDirectionActions(actions, true);
+  for (const [field, current, other] of [
+    ["logger", logger, message],
+    ["message", message, logger],
+  ]) {
+    const stale = { ...literal, [field]: [current] };
+    assert.throws(
+      () => verifyDirectionActions(stale, false),
+      assert.AssertionError,
+    );
+    for (const buttons of [
+      [],
+      [current, current],
+      [{ ...current, name: other.name }],
+      [{ ...current, text: other.text }],
+      [{ ...current, title: other.title }],
+      [{ ...current, ready: false }],
+    ]) {
+      const wrong = { ...actions, [field]: buttons };
+      assert.throws(
+        () => verifyDirectionActions(wrong, true),
+        assert.AssertionError,
+      );
+    }
+  }
+});
+
+test("direction jumps distinguish the field target from the first control on the aligned page", () => {
+  const hex = (start, end) =>
+    directionFixture.toString("hex", start, end).match(/../g).join(" ");
+  const common = {
+    sample: "first",
+    minute: "1970-01-01 00:17",
+    selected: true,
+    sampleRange: "字节 [0, 8198)",
+    focused: true,
+    visible: true,
+  };
+  for (const state of [
+    {
+      ...common,
+      field: "logger",
+      page: "本段字节 [0, 8191)",
+      address: "8176",
+      hex: hex(0, 8191),
+      marked: hex(0, 8191),
+      targets: [{ offset: 8176 * 3, byte: "e2" }],
+      notice: "本段首个方向控制符 U+2069 · 字节 25 · 样本内",
+      unit: "U+202E · 第 1/3 字节",
+    },
+    {
+      ...common,
+      field: "message",
+      page: "本段字节 [8191, 8315)",
+      address: "8191",
+      hex: hex(8191, 8315),
+      marked: hex(8191, 8198),
+      targets: [{ offset: 0, byte: "d8" }],
+      notice: "本段首个方向控制符 U+061C · 字节 8191 · 样本内",
+      unit: "U+061C · 第 1/2 字节",
+    },
+  ]) {
+    const logger = state.field === "logger";
+    const check = (change) =>
+      verifyDirectionJump({ ...state, ...change }, state.field);
+    check({});
+    for (const change of [
+      { sample: "last" },
+      { minute: "1970-01-01 00:03" },
+      { selected: false },
+      { sampleRange: "字节 [8251, 8315)" },
+      { page: state.page.replace("8191", "8192") },
+      { address: logger ? "25" : "8192" },
+      { field: logger ? "message" : "logger" },
+      { focused: false },
+      { visible: false },
+      { hex: state.hex.slice(0, -3) },
+      { marked: state.marked.slice(0, -3) },
+      {
+        targets: [
+          logger ? { offset: 25 * 3, byte: "e2" } : { offset: 3, byte: "9c" },
+        ],
+      },
+      { notice: "本段首个方向控制符 U+202E · 字节 8176 · 样本内" },
+      { unit: state.unit.replace("1/", "2/") },
     ])
       assert.throws(() => check(change), assert.AssertionError);
   }

@@ -751,6 +751,7 @@ async function verifyNavigation(
   lock,
   pickPatterns,
   pickPreviews,
+  pickDirections,
 ) {
   // Keep input command IDs separate from connect()'s Runtime.evaluate IDs.
   let id = 100000;
@@ -1251,7 +1252,7 @@ async function verifyNavigation(
   resize(compact);
   await wait("compact preview window", "innerWidth===660 && innerHeight===520");
   await pickPreviews();
-  await exercisePreviews({ evaluate, wait, enter, checks });
+  await exercisePreviews({ evaluate, wait, enter, checks, pickDirections });
 }
 
 module.exports = {
