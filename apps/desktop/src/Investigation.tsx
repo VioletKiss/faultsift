@@ -1131,13 +1131,27 @@ const directionFlags = {
   filename: filenameWarning,
 };
 const emptyMessage = "（空消息） · 0 字节";
+// Keep Tab run counts and leave joiners used for shaping and emoji intact.
+const hiddenCharacters = /(?!\t)[\p{Cc}\u00ad\u200b\u2060\ufeff]/gu;
+
+// The accessible name flattens the two visual rows. Put the origin after
+// the numeric count, where literal preview text cannot imitate the suffix.
+function CharacterOrigin({ group }: { group: Group }) {
+  const logger = group.logger.match(hiddenCharacters)?.length;
+  const message = group.message.match(hiddenCharacters)?.length;
+  if (!logger && !message) return null;
+  const fields = [];
+  if (logger) fields.push(`Logger 预览含 ${logger} 个特殊字符`);
+  if (message) fields.push(`消息预览含 ${message} 个特殊字符`);
+  return <span className="character-origin">{fields.join("，")}</span>;
+}
 
 // Preserve ordinary word separators. Inside mixed runs, label every part
 // so a space between two tabs cannot disappear in the rendered preview.
-function markSpacing(value: string, truncated: boolean) {
+function markCharacters(value: string, truncated: boolean) {
   // Only the ellipsis added by the adapter lies outside the preview bytes.
   const end = truncated ? value.length - 1 : value.length;
-  return value.replace(/〔|[ \t]+/g, (run, index: number) => {
+  const spaced = value.replace(/〔|[ \t]+/g, (run, index: number) => {
     // Escape literal opening brackets only in annotated fields.
     if (run === "〔") return "〔〔";
     if (run === " " && index > 0 && index + 1 < end) return run;
@@ -1146,6 +1160,10 @@ function markSpacing(value: string, truncated: boolean) {
       return part.length === 1 ? `〔${label}〕` : `〔${label}×${part.length}〕`;
     });
   });
+  return spaced.replace(
+    hiddenCharacters,
+    (char) => `〔${unicodeLabel(char.codePointAt(0)!)}〕`,
+  );
 }
 
 // Keep source and filename spacing intact. Never infer a file offset
@@ -1168,31 +1186,33 @@ function PreviewText({
   // Assistive technology can insert a separator on either side of a
   // direction code. Treat those edges like the start/end of the field.
   const last = parts.length - 1;
-  const spaced =
+  const hidden = field !== "filename" && value.search(hiddenCharacters) >= 0;
+  const marked =
     field !== "filename" &&
-    parts.some(
-      (part, i) =>
-        /^ | {2}|\t| $/.test(part) ||
-        (truncated && i === last && part.endsWith(" …")),
-    );
+    (hidden ||
+      parts.some(
+        (part, i) =>
+          /^ | {2}|\t| $/.test(part) ||
+          (truncated && i === last && part.endsWith(" …")),
+      ));
   // A literal badge can precede an actual direction control, which also
   // ends the first text fragment in the accessible name.
   const literal =
     field !== "filename" &&
-    !spaced &&
+    !marked &&
     (value === emptyMessage ||
-      /^(空白标记|字面文本)( |$)/.test(parts[0]) ||
+      /^(空白标记|特殊字符|字面文本)( |$)/.test(parts[0]) ||
       value.startsWith(warning + " ") ||
       (field === "detail" && value.startsWith(directionFlags.message + " ")));
-  if (parts.length === 1 && !spaced && !literal)
+  if (parts.length === 1 && !marked && !literal)
     return field === "detail" ? <code dir="auto">{value}</code> : value;
   const annotated = parts.map((part, index) =>
     index % 2 ? (
       <bdi className="direction-code" key={index} dir="ltr">
         {unicodeLabel(part.codePointAt(0)!)}
       </bdi>
-    ) : spaced ? (
-      markSpacing(part, truncated && index === last)
+    ) : marked ? (
+      markCharacters(part, truncated && index === last)
     ) : (
       part
     ),
@@ -1204,17 +1224,19 @@ function PreviewText({
           <span className="direction-flag">{warning}</span>{" "}
         </>
       )}
-      {(spaced || literal) && (
+      {(marked || literal) && (
         <>
           <span
             className="space-flag"
             title={
               literal
                 ? undefined
-                : "空格和 Tab 用〔〕标出，原有的左括号〔显示为〔〔"
+                : hidden
+                  ? "特殊字符用〔U+码位〕标出，空格和 Tab 也用〔〕标出，原有的左括号〔显示为〔〔"
+                  : "空格和 Tab 用〔〕标出，原有的左括号〔显示为〔〔"
             }
           >
-            {literal ? "字面文本" : "空白标记"}
+            {literal ? "字面文本" : hidden ? "特殊字符" : "空白标记"}
           </span>{" "}
         </>
       )}
@@ -1475,6 +1497,7 @@ function PatternPanel({
                   {number(g.count)}
                   {bucket !== null && <small> / {number(g.global)}</small>}
                 </b>
+                <CharacterOrigin group={g} />
               </button>
             )}
           </ResultRows>

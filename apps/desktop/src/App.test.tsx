@@ -2203,8 +2203,9 @@ describe("desktop investigation", () => {
     expect(screen.queryByText(/预览来自其他分钟/)).toBeNull();
   });
 
-  it("distinguishes empty, literal and whitespace previews in visible and accessible rows", async () => {
-    const name = "故障  日志.log";
+  it("distinguishes empty, literal, whitespace and hidden characters in visible and accessible previews", async () => {
+    const name = "故障  日志\u200b.log";
+    const joined = "می\u200cروم 👩\u200d💻 ❤️ 〔U+200B〕";
     const cases = [
       ["", "（空消息） · 0 字节"],
       ["（空消息）", "（空消息）"],
@@ -2222,6 +2223,16 @@ describe("desktop investigation", () => {
       ["x …", "x …"],
       ["订单  failed", "空白标记 订单〔空格×2〕failed"],
       ["a \t\t  b", "空白标记 a〔空格〕〔Tab×2〕〔空格×2〕b"],
+      [joined, joined],
+      ["特殊字符 〔U+200B〕", "字面文本 特殊字符 〔U+200B〕"],
+      [
+        "\u200b\u200bdisk\u00ad full\u2060\ufeff",
+        "特殊字符 〔U+200B〕〔U+200B〕disk〔U+00AD〕 full〔U+2060〕〔U+FEFF〕",
+      ],
+      [
+        "\0\u001b\u001f\u007f\u0085\u009f",
+        "特殊字符 〔U+0000〕〔U+001B〕〔U+001F〕〔U+007F〕〔U+0085〕〔U+009F〕",
+      ],
     ];
     const rows = cases.map(([message], index) => ({
       ...group,
@@ -2245,7 +2256,14 @@ describe("desktop investigation", () => {
     for (const [i, button] of buttons.entries()) {
       const expected = cases[i][1];
       expect(button.querySelector("small")).toHaveTextContent(expected);
-      expect(button).toHaveAccessibleName("orders.Service " + expected + " 1");
+      const origin = expected.startsWith("特殊字符 ")
+        ? " 消息预览含 " +
+          (expected.match(/〔U\+/g) ?? []).length +
+          " 个特殊字符"
+        : "";
+      expect(button).toHaveAccessibleName(
+        "orders.Service " + expected + " 1" + origin,
+      );
     }
     expect(invoke).not.toHaveBeenCalledWith("source_page", expect.anything());
   });
@@ -2277,6 +2295,14 @@ describe("desktop investigation", () => {
         ["b \u202ef", labels + "b〔空格〕 U+202E f"],
         ["b\u202e f", labels + "b U+202E 〔空格〕f"],
         ["b\u202ef", warning + " b U+202E f"],
+        [
+          "\u200b〔U+200B〕\t\u202e",
+          warning + " 特殊字符 〔U+200B〕〔〔U+200B〕〔Tab〕 U+202E",
+        ],
+        [
+          "特殊字符\u202e〔U+200B〕",
+          warning + " 字面文本 特殊字符 U+202E 〔U+200B〕",
+        ],
       ];
       const rows = cases.map(([value], index) => ({
         ...group,
@@ -2296,14 +2322,59 @@ describe("desktop investigation", () => {
       expect(buttons).toHaveLength(cases.length);
       for (const [index, button] of buttons.entries()) {
         const label = cases[index][1];
+        const special = cases[index][0].includes("\u200b");
         expect(button).toHaveAccessibleName(
           field === "logger"
-            ? label + " " + group.message + " 1"
-            : group.logger + " " + label + " 1",
+            ? label +
+                " " +
+                group.message +
+                " 1" +
+                (special ? " Logger 预览含 1 个特殊字符" : "")
+            : group.logger +
+                " " +
+                label +
+                " 1" +
+                (special ? " 消息预览含 1 个特殊字符" : ""),
         );
       }
     },
   );
+
+  it("identifies the real special-character field when a literal badge crosses the row name boundary", async () => {
+    const literal = "特殊字符 〔U+200B〕";
+    const rows = [
+      ["abc", "\u200b foo"],
+      ["abc " + literal, "foo"],
+      ["abc x", "\u200b foo"],
+      ["abc", "x " + literal + " foo"],
+      ["abc\u200b", "\u200b foo"],
+      ["abc", "\u200b 特殊字符 \u2060 foo"],
+      ["abc " + literal, "\u2060 foo"],
+    ].map(([logger, message], index) => ({ ...group, logger, message, index }));
+    bridge((cmd) => {
+      if (cmd === "open_log") return { ...doc, groups: rows.length };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return { total: rows.length, rows };
+    });
+    render(<App />);
+    openFile();
+    const buttons = await screen.findAllByRole("button", { name: /abc/ });
+    const names = [
+      "abc " + literal + " foo 1 消息预览含 1 个特殊字符",
+      "abc " + literal + " foo 1",
+      "abc x " + literal + " foo 1 消息预览含 1 个特殊字符",
+      "abc x " + literal + " foo 1",
+      "特殊字符 abc〔U+200B〕 " +
+        literal +
+        " foo 1 Logger 预览含 1 个特殊字符，消息预览含 1 个特殊字符",
+      "abc " + literal + " 特殊字符 〔U+2060〕 foo 1 消息预览含 2 个特殊字符",
+      "abc " + literal + " 特殊字符 〔U+2060〕 foo 1 消息预览含 1 个特殊字符",
+    ];
+    expect(buttons).toHaveLength(names.length);
+    buttons.forEach((button, i) =>
+      expect(button).toHaveAccessibleName(names[i]),
+    );
+  });
 
   it("distinguishes equal message previews without labeling a literal ellipsis", async () => {
     // A four-byte scalar at byte 189 can push the cut back to 189.
@@ -2395,7 +2466,7 @@ describe("desktop investigation", () => {
   );
 
   it("keeps the invalid preview byte separate from the current sample and page", async () => {
-    const prefix = "\u202e�\t " + "x".repeat(183);
+    const prefix = "\u202e�\t " + "x".repeat(180) + "\u200b";
     const bytes = [...new TextEncoder().encode("L " + prefix), 0xff, 65];
     const invoke = await openScopedSample(
       ({ sample }) => {
@@ -2422,16 +2493,23 @@ describe("desktop investigation", () => {
       },
     );
     const [row] = resultRows("故障模式列表");
-    expect(row).toHaveAccessibleName(/消息含方向控制符.*U\+202E/);
+    expect(row).toHaveAccessibleName(/消息含方向控制符 特殊字符 U\+202E/);
     expect(row).toHaveAccessibleName(/〔Tab〕〔空格〕x/);
+    expect(row).toHaveAccessibleName(/x〔U\+200B〕�…/);
+    expect(row.querySelectorAll(".space-flag")).toHaveLength(1);
     expect(row).toHaveTextContent("首个样本消息预览已截断 · 起始字节 102");
     const label = "首个样本消息预览含无效 UTF-8 · 首个无效字节 293";
     const detail = () => screen.getByRole("group", { name: "首个样本消息" });
     expect(detail()).toHaveTextContent(label);
+    expect(detail()).toHaveTextContent("特殊字符 U+202E");
+    expect(screen.getByLabelText("日志原文").textContent).toBe(
+      "L " + prefix + "�A",
+    );
     fireEvent.click(screen.getByRole("button", { name: "末个样本" }));
     await screen.findByText(/本段首处无效 UTF-8 · 字节 10193/);
     expect(detail()).toHaveTextContent(label);
     expect(detail()).toHaveTextContent("〔Tab〕〔空格〕x");
+    expect(detail()).toHaveTextContent("x〔U+200B〕�…");
     expect(row).toHaveAttribute("aria-pressed", "true");
     expect(
       invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
@@ -2439,9 +2517,10 @@ describe("desktop investigation", () => {
   });
 
   it("keeps both field origins and the first sample message in a different minute", async () => {
-    const logger = group.logger + "  " + "L".repeat(83);
+    const logger = group.logger + "  L\u007f" + "L".repeat(81);
     const prefix = "\u202e" + "x".repeat(185) + " ";
-    const message = prefix + "😀B";
+    // A control beyond the preview must not trigger a special-character badge.
+    const message = prefix + "😀\u007f";
     const header = logger + " - ";
     const bytes = [...new TextEncoder().encode(header + message)];
     const invoke = await openScopedSample(
@@ -2478,13 +2557,15 @@ describe("desktop investigation", () => {
     );
     const [row] = resultRows("故障模式列表");
     expect(screen.queryByRole("button", { name: /定位无效字节/ })).toBeNull();
-    expect(row).toHaveAccessibleName(/消息含方向控制符.*U\+202E/);
+    expect(row).toHaveAccessibleName(/消息含方向控制符 空白标记 U\+202E/);
     expect(row).toHaveTextContent("Logger 已截断 · 起始字节 0");
-    expect(row).toHaveAccessibleName(/空白标记 orders\.Service〔空格×2〕L/);
+    expect(row).toHaveAccessibleName(
+      /特殊字符 orders\.Service〔空格×2〕L〔U\+007F〕/,
+    );
     expect(row).toHaveAccessibleName(/x〔空格〕…/);
     expect(row.querySelectorAll(".space-flag")).toHaveLength(2);
     expect(screen.getByText(/· 全文件样本$/)).toHaveTextContent(
-      "orders.Service〔空格×2〕L",
+      "特殊字符 orders.Service〔空格×2〕L〔U+007F〕",
     );
     const detail = screen.getByRole("group", { name: "首个样本消息" });
     expect(detail).toHaveTextContent("x〔空格〕…");
