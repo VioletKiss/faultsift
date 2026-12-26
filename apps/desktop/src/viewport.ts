@@ -25,33 +25,41 @@ export function followVisibleOnResize(
   pane: HTMLElement,
   inView: () => boolean,
   reveal: () => void,
+  detail?: { inView: () => boolean; reveal: () => void },
 ) {
   let width = window.innerWidth;
   let height = window.innerHeight;
   const focused = () => document.activeElement === owner;
-  let visible = focused() && inView();
+  let visible = false;
+  let together = false;
   const sameSize = () =>
     width === window.innerWidth && height === window.innerHeight;
   const remember = () => {
     // Reflow itself can cause scroll events before resize is delivered.
     // Only treat a scroll at the previous size as deliberate browsing.
-    if (sameSize()) visible = focused() && inView();
+    if (!sameSize()) return;
+    visible = focused() && inView();
+    together = visible && !!detail?.inView();
   };
+  remember();
   const resize = () => {
     if (sameSize()) return;
     width = window.innerWidth;
     height = window.innerHeight;
     const wasVisible = visible;
+    const wasTogether = together;
     remember();
     if (
-      wasVisible &&
-      !visible &&
-      focused() &&
-      window.getSelection()?.isCollapsed !== false
-    ) {
-      reveal();
-      remember();
-    }
+      !wasVisible ||
+      !focused() ||
+      window.getSelection()?.isCollapsed === false
+    )
+      return;
+    // Keep tracking the target even if the user scrolled its details away.
+    if (!visible) reveal();
+    else if (wasTogether && !together) detail?.reveal();
+    else return;
+    remember();
   };
   owner.addEventListener("focus", remember);
   pane.addEventListener("scroll", remember);

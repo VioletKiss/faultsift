@@ -3602,6 +3602,108 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(before);
   });
 
+  it.each([
+    "widen",
+    "sticky",
+    "last row",
+    "still fits",
+    "scrolled status",
+    "partly scrolled status",
+    "selected text",
+    "other focus",
+    "same size",
+    "cleared",
+  ])("keeps a paired byte readout through reflow (%s)", async (scenario) => {
+    const invoke = await openScopedSample(() => evidence);
+    vi.stubGlobal("innerHeight", 520);
+    vi.stubGlobal("innerWidth", 960);
+    locateByte("0");
+    const pane = screen.getByLabelText("日志原文");
+    const status = within(byteField().closest("form")!).getByRole("status");
+    const marker = pane.querySelector("[data-byte-target]")!;
+    const root = document.documentElement;
+    const padding = root.style.scrollPaddingTop;
+    const selection = window.getSelection()!;
+    const before = invoke.mock.calls.length;
+    let y = 62.25;
+    const shift = vi.fn((_x: number, dy: number) => {
+      y -= dy;
+    });
+    vi.stubGlobal("scrollBy", shift);
+    const space = () => pane.style.getPropertyValue("--byte-status-space");
+    status.getBoundingClientRect = () => new DOMRect(0, y, 460, 35);
+    pane.getBoundingClientRect = () =>
+      new DOMRect(0, y + 182.25, 460, 520 - (parseFloat(space()) || 245));
+    const last = scenario === "last row";
+    marker.getBoundingClientRect = () => {
+      const box = pane.getBoundingClientRect();
+      return new DOMRect(0, last ? box.bottom - 32 : box.top + 32, 16, 15);
+    };
+    try {
+      root.style.scrollPaddingTop = "62px";
+      locateByte("00");
+      fireEvent.click(screen.getByRole("button", { name: "跳到标记" }));
+      expect(space()).toBe("245px");
+      const reveal = vi.fn();
+      pane.scrollIntoView = reveal;
+      pane.scrollTop = 140;
+      fireEvent.scroll(pane);
+      if (
+        scenario === "scrolled status" ||
+        scenario === "partly scrolled status"
+      ) {
+        y = scenario === "scrolled status" ? 5 : 60;
+        fireEvent.scroll(window);
+      }
+      if (scenario === "selected text") selection.selectAllChildren(marker);
+      if (scenario === "other focus") byteField().focus();
+      if (scenario === "cleared") {
+        fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+        pane.focus();
+        reveal.mockClear();
+      }
+      const owner = document.activeElement;
+      const oldScroll = pane.scrollTop;
+      if (scenario !== "same size")
+        vi.stubGlobal("innerWidth", scenario === "widen" ? 1280 : 959);
+      if (scenario === "widen") y = -12.75;
+      else if (scenario !== "still fits") root.style.scrollPaddingTop = "83px";
+      // Native layout may emit scroll before resize.
+      fireEvent.scroll(window);
+      fireEvent.resize(window);
+      if (["widen", "sticky", "last row"].includes(scenario)) {
+        expect(shift).toHaveBeenCalledExactlyOnceWith(
+          0,
+          scenario === "widen" ? -75 : -21,
+        );
+        expect(y).toBeGreaterThanOrEqual(
+          parseFloat(root.style.scrollPaddingTop),
+        );
+        expect(marker.getBoundingClientRect().bottom + 2).toBeLessThanOrEqual(
+          520,
+        );
+      } else expect(shift).not.toHaveBeenCalled();
+      if (last) {
+        expect(space()).toBe("266px");
+        expect(reveal).toHaveBeenCalledOnce();
+      } else {
+        expect(reveal).not.toHaveBeenCalled();
+        expect(pane.scrollTop).toBe(oldScroll);
+      }
+      if (scenario === "selected text") expect(selection.toString()).toBe("41");
+      if (scenario !== "cleared") {
+        expect(pane.querySelector("[data-byte-target]")).toBe(marker);
+        expect(byteField()).toHaveValue("00");
+        expect(byteField()).toHaveAttribute("aria-invalid", "true");
+      }
+      expect(document.activeElement).toBe(owner);
+      expect(invoke).toHaveBeenCalledTimes(before);
+    } finally {
+      root.style.scrollPaddingTop = padding;
+      selection.removeAllRanges();
+    }
+  });
+
   it("reserves the wrapped byte readout and notices before positioning a page-end marker", async () => {
     const invoke = await openScopedSample(() => ({
       ...evidence,

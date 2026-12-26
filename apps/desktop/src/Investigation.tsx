@@ -1839,16 +1839,16 @@ function containsByte(data: Evidence, offset: string) {
   const relative = BigInt(offset) - BigInt(data.start);
   return relative >= 0n && relative < BigInt(data.bytes.length);
 }
+function byteStatus(source: HTMLPreElement) {
+  return source.parentElement?.querySelector('.byte-jump [role="status"]');
+}
 function revealSource(
   source: HTMLPreElement | null,
   target: SourceTarget,
   focus: boolean,
 ) {
   if (!source) return;
-  const status =
-    focus && target === "byte"
-      ? source.parentElement?.querySelector('.byte-jump [role="status"]')
-      : null;
+  const status = focus && target === "byte" ? byteStatus(source) : null;
   const top = status ? viewportTop() : 0;
   if (status) {
     // At the last byte there is no inner scroll left to make room for
@@ -1916,13 +1916,36 @@ function revealByteStatus(
 ) {
   // If even the minimum pane is too tall, keep the marker in view.
   const clipped = Math.ceil(top - status.getBoundingClientRect().top);
-  if (clipped <= 0) return;
+  if (clipped <= 0) return true;
   const marker = source.querySelector("[data-byte-target]");
   if (
-    marker &&
-    marker.getBoundingClientRect().bottom + clipped + 4 <= window.innerHeight
+    !marker ||
+    marker.getBoundingClientRect().bottom + clipped + 4 > window.innerHeight
   )
-    window.scrollBy(0, -clipped);
+    return false;
+  window.scrollBy(0, -clipped);
+  return true;
+}
+function followByteOnResize(pane: HTMLPreElement) {
+  const status = byteStatus(pane);
+  const reveal = () => revealSource(pane, "byte", true);
+  return followVisibleOnResize(
+    pane,
+    pane,
+    () => !!visibleByte(pane),
+    reveal,
+    status
+      ? {
+          // The readout always precedes the pane. When the marker fits,
+          // only the upper edge of the readout can be clipped.
+          inView: () => status.getBoundingClientRect().top >= viewportTop(),
+          reveal: () => {
+            // Keep the inner scroll unless the last row needs a shorter pane.
+            if (!revealByteStatus(pane, status, viewportTop())) reveal();
+          },
+        }
+      : undefined,
+  );
 }
 function SampleMinute({
   target,
@@ -2374,13 +2397,7 @@ function SourcePanel({
   }, [data, res.error, hex, heading, marker, revealJump]);
   useLayoutEffect(() => {
     const pane = source.current;
-    if (data && address !== null && pane)
-      return followVisibleOnResize(
-        pane,
-        pane,
-        () => !!visibleByte(pane),
-        () => revealSource(pane, "byte", true),
-      );
+    if (data && address !== null && pane) return followByteOnResize(pane);
   }, [data, address]);
   function startJump(target: SourceTarget) {
     heading.current?.focus({ preventScroll: true });
