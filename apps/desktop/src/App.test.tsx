@@ -11400,6 +11400,63 @@ describe("desktop investigation", () => {
     await act(async () => result.resolve(null));
   });
 
+  it.each([true, false, 0, "", "private", expired])(
+    "resumes sampling until a manual cancellation retry after a non-unit reply (%j)",
+    async (reply) => {
+      vi.useFakeTimers();
+      const result = deferred<null>();
+      const pending = deferred<unknown>();
+      let polls = 0;
+      const invoke = bridge((cmd) => {
+        if (cmd === "open_log") return result.promise;
+        if (cmd === "open_progress")
+          return {
+            scanned: String(++polls),
+            total: "2",
+            name: polls === 1 ? "a.log" : undefined,
+          };
+        if (cmd === "cancel_open") return null;
+      });
+      render(<App />);
+      await act(async () => openFile());
+      const { request } = invoke.mock.calls[0][1];
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      const cancel = screen.getByRole("button", { name: "取消" });
+      cancel.blur();
+      invoke.mockClear().mockReturnValueOnce(pending.promise);
+      fireEvent.click(cancel);
+      expect(cancel).toBeDisabled();
+      fireEvent.click(cancel);
+      await act(() => vi.advanceTimersByTimeAsync(400));
+      expect(invoke.mock.calls).toEqual([["cancel_open", { request }]]);
+      await act(async () => pending.resolve(reply));
+      expect(screen.getByRole("alert").textContent).toBe(
+        "未能确认取消请求，可重试。",
+      );
+      expect(cancel).toBeEnabled();
+      expect(cancel).toHaveFocus();
+      expectFreshEnter(cancel);
+      await act(() => vi.advanceTimersByTimeAsync(199));
+      expect(screen.getByRole("status")).toHaveTextContent("1 / 2 字节");
+      expect(polls).toBe(1);
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(screen.getByTitle("a.log")).toBeVisible();
+      expect(screen.getByRole("status")).toHaveTextContent("2 / 2 字节");
+      await act(async () => fireEvent.click(cancel));
+      await act(() => vi.advanceTimersByTimeAsync(600));
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(cancel).toBeDisabled();
+      expect(screen.getByRole("status")).toHaveTextContent("正在取消");
+      expect(invoke.mock.calls).toEqual([
+        ["cancel_open", { request }],
+        ["open_progress", { request, includeName: false }],
+        ["cancel_open", { request }],
+      ]);
+      await act(async () => result.resolve(null));
+      expect(screen.queryByRole("status")).toBeNull();
+    },
+  );
+
   it("discards malformed scan samples and their names while preparing", async () => {
     vi.useFakeTimers();
     const result = deferred<null>();
@@ -12311,7 +12368,10 @@ describe("desktop investigation", () => {
           total,
           name: polls === 1 ? "pending  2.log" : undefined,
         };
-      if (cmd === "cancel_open" && ++cancels <= 2) throw temporary;
+      if (cmd === "cancel_open") {
+        if (++cancels <= 2) throw temporary;
+        if (cancels === 3) return temporary;
+      }
     });
     vi.useFakeTimers();
     await act(async () => openFile());
@@ -12343,6 +12403,13 @@ describe("desktop investigation", () => {
     await act(() => vi.advanceTimersByTimeAsync(200));
     expect(phase).toHaveTextContent("新文件 · 正在整理分析结果");
     await act(async () => fireEvent.click(cancel));
+    expect(within(bar).getByRole("alert").textContent).toBe(
+      "未能确认取消请求，可重试。",
+    );
+    expect(source).toHaveFocus();
+    expect(cancel).toBeEnabled();
+    expectFreshEnter(cancel);
+    await act(async () => fireEvent.click(cancel));
     expect(within(bar).queryByRole("alert")).toBeNull();
     expect(cancel).toBeDisabled();
     expect(phase).toHaveTextContent("新文件 · 正在取消");
@@ -12361,55 +12428,59 @@ describe("desktop investigation", () => {
     ).toHaveLength(1);
   });
 
-  it("honors a winning publication and isolates late progress and cancel errors from the next open", async () => {
-    vi.useFakeTimers();
-    const first = deferred<Summary>(),
-      second = deferred<null>();
-    const progress = deferred<Progress>(),
-      cancel = deferred<void>();
-    let opens = 0;
-    bridge((cmd) => {
-      if (cmd === "open_log")
-        return ++opens === 1 ? first.promise : second.promise;
-      if (cmd === "open_progress")
-        return opens === 1
-          ? progress.promise
-          : { scanned: "7", total: "7", name: "second.log" };
-      if (cmd === "cancel_open")
-        return cancel.promise.then(() => {
-          throw Error("obsolete");
-        });
-      if (cmd === "pattern_page" || cmd === "timeline_page")
-        return { total: 0, rows: [] };
-    });
-    render(<App />);
-    const open = () =>
-      fireEvent.click(screen.getByRole("button", { name: /打开日志/ }));
-    await act(async () => open());
-    await act(() => vi.advanceTimersByTimeAsync(200));
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
-    await act(async () => first.resolve(doc));
-    expect(screen.getByText("service.log")).toBeVisible();
-    expect(screen.getByText("service.log")).toHaveFocus();
-    await act(async () => open());
-    const disclosure = screen.getByText(untimedLabel);
-    disclosure.focus();
-    await act(() => vi.advanceTimersByTimeAsync(200));
-    await act(async () => {
-      progress.resolve({ scanned: "2", total: "10", name: "late.log" });
-      cancel.resolve();
-    });
-    expect(screen.getByTitle("second.log")).toBeVisible();
-    expect(screen.queryByText("late.log")).toBeNull();
-    expect(screen.getByRole("progressbar")).toHaveAttribute("value", "100");
-    expect(screen.getByText(/正在整理/)).toBeVisible();
-    expect(screen.getByRole("button", { name: "关闭文件" })).toBeDisabled();
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(disclosure).toHaveFocus();
-    await act(async () => second.resolve(null));
-    expect(screen.getByRole("button", { name: "关闭文件" })).toBeEnabled();
-    expect(disclosure).toHaveFocus();
-  });
+  it.each(["rejection", "non-unit reply"])(
+    "honors a winning publication and isolates late progress and cancellation %s from the next open",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const first = deferred<Summary>(),
+        second = deferred<null>();
+      const progress = deferred<Progress>(),
+        cancel = deferred<void>();
+      let opens = 0;
+      bridge((cmd) => {
+        if (cmd === "open_log")
+          return ++opens === 1 ? first.promise : second.promise;
+        if (cmd === "open_progress")
+          return opens === 1
+            ? progress.promise
+            : { scanned: "7", total: "7", name: "second.log" };
+        if (cmd === "cancel_open")
+          return cancel.promise.then(() => {
+            if (outcome === "non-unit reply") return expired;
+            throw Error("obsolete");
+          });
+        if (cmd === "pattern_page" || cmd === "timeline_page")
+          return { total: 0, rows: [] };
+      });
+      render(<App />);
+      const open = () =>
+        fireEvent.click(screen.getByRole("button", { name: /打开日志/ }));
+      await act(async () => open());
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      fireEvent.click(screen.getByRole("button", { name: "取消" }));
+      await act(async () => first.resolve(doc));
+      expect(screen.getByText("service.log")).toBeVisible();
+      expect(screen.getByText("service.log")).toHaveFocus();
+      await act(async () => open());
+      const disclosure = screen.getByText(untimedLabel);
+      disclosure.focus();
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      await act(async () => {
+        progress.resolve({ scanned: "2", total: "10", name: "late.log" });
+        cancel.resolve();
+      });
+      expect(screen.getByTitle("second.log")).toBeVisible();
+      expect(screen.queryByText("late.log")).toBeNull();
+      expect(screen.getByRole("progressbar")).toHaveAttribute("value", "100");
+      expect(screen.getByText(/正在整理/)).toBeVisible();
+      expect(screen.getByRole("button", { name: "关闭文件" })).toBeDisabled();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(disclosure).toHaveFocus();
+      await act(async () => second.resolve(null));
+      expect(screen.getByRole("button", { name: "关闭文件" })).toBeEnabled();
+      expect(disclosure).toHaveFocus();
+    },
+  );
   function checkFormatExamples(
     selector: HTMLElement,
     summary: HTMLElement,

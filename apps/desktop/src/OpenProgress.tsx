@@ -177,12 +177,16 @@ export function OpenProgress({
     setStopping(true);
     setError("");
     try {
-      await call("cancel_open", { request });
+      const reply: unknown = await call("cancel_open", { request });
+      // Only unit acknowledges the request. The worker still owns the
+      // outcome even if the bridge returns an unexpected payload.
+      if (reply === null || reply === undefined) return;
+      setError("未能确认取消请求，可重试。");
     } catch (e) {
-      cancelPending.current = false;
-      setStopping(false);
-      setError(desktopFailure(e).message);
+      setError(`取消失败，可重试。${desktopFailure(e).message}`);
     }
+    cancelPending.current = false;
+    setStopping(false);
   }
 
   // Native Tab can scroll the document behind a sticky banner. Only
@@ -248,7 +252,7 @@ export function OpenProgress({
       </div>
       {error && (
         <p role="alert" className="banner error">
-          取消失败，可重试。{error}
+          {error}
         </p>
       )}
     </>

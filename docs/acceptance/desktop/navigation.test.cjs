@@ -2993,15 +2993,24 @@ test("a late poll, cancellation retry and worker result settle independently", a
     assert(control.reply("open_progress", null, false));
     assert.equal(await late, null);
     assert(control.pending("cancel_open"));
-    assert(control.reply("cancel_open", false));
+    assert(control.reply("cancel_open", null, false, { reject: true }));
     await assert.rejects(cancel, {
       kind: "retryable",
       message: "测试命令失败。",
     });
     const inFlight = extraPoll ? poll(false) : null;
+    for (const value of [
+      false,
+      true,
+      { kind: "other", message: "discarded" },
+    ]) {
+      const unconfirmed = invoke("cancel_open");
+      assert(control.reply("cancel_open", value));
+      assert.equal(await unconfirmed, value);
+    }
     const retry = invoke("cancel_open");
-    assert(control.reply("cancel_open", true));
-    assert.equal(await retry, true);
+    assert(control.reply("cancel_open", null));
+    assert.equal(await retry, null);
     assert(control.pending("open_log"));
     assert(control.reply("open_log", null));
     assert.equal(await worker, null);
@@ -3091,9 +3100,9 @@ function replacementView() {
   };
 }
 
-function checkProgressView(view, phase, scanned, failed, changes) {
+function checkProgressView(view, phase, scanned, error, changes) {
   const verify = (change) =>
-    verifyProgress({ ...view, ...change }, phase, scanned, failed);
+    verifyProgress({ ...view, ...change }, phase, scanned, error);
   verify({});
   for (const change of [
     { retained: false },
@@ -3116,7 +3125,7 @@ test("replacement progress must retain the previous byte, exact counters and saf
     focused: true,
     error: "取消失败，可重试。测试命令失败。",
   };
-  checkProgressView(view, "正在扫描日志", "18446744073709551614", true, [
+  checkProgressView(view, "正在扫描日志", "18446744073709551614", view.error, [
     { phase: "正在扫描日志" },
     { label: view.label.replace("614", "615") },
     { percent: 100 },
@@ -3148,24 +3157,38 @@ test("rejected samples preserve preparation, exact bytes at 0.0% and retry at EO
       "已扫描 18,446,744,073,709,551,615 / 18,446,744,073,709,551,615 字节100.0%",
     error: "取消失败，可重试。测试命令失败。",
   };
-  checkProgressView(preparing, "正在准备打开日志…", undefined, false, [
+  checkProgressView(preparing, "正在准备打开日志…", undefined, undefined, [
     { phase: scanning.phase },
     { percent: 0 },
     { label: scanning.label },
     { title: "discarded.log" },
   ]);
-  checkProgressView(scanning, "正在扫描日志", "1", false, [
+  checkProgressView(scanning, "正在扫描日志", "1", undefined, [
     { phase: preparing.phase },
     { label: scanning.label.replace("1 /", "2 /") },
     { label: scanning.label.replace("615", "614") },
     { percent: 0.1 },
   ]);
-  checkProgressView(eof, "正在整理分析结果…", "18446744073709551615", true, [
-    { phase: scanning.phase },
-    { label: eof.label.replace("615", "614") },
-    { percent: 99.9 },
-    { error: undefined },
-  ]);
+  checkProgressView(
+    eof,
+    "正在整理分析结果…",
+    "18446744073709551615",
+    eof.error,
+    [
+      { phase: scanning.phase },
+      { label: eof.label.replace("615", "614") },
+      { percent: 99.9 },
+      { error: undefined },
+    ],
+  );
+  const notice = "未能确认取消请求，可重试。";
+  checkProgressView(
+    { ...eof, error: notice },
+    "正在整理分析结果…",
+    "18446744073709551615",
+    notice,
+    [{ error: eof.error }, { error: "discarded" }, { error: undefined }],
+  );
 });
 
 test("pending name inspection keeps the marked byte fixed and returns focus to Cancel", () => {

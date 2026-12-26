@@ -81,8 +81,12 @@ function controlReplacement(win, installInvoke) {
         if (value?.name && !stopping && !options?.discard) expectName = false;
       }
       waiting.delete(command);
-      if (command === "cancel_open" && value === false) {
-        stopping = false;
+      if (command === "cancel_open") {
+        // The real host returns unit. Keep rejection distinct from a
+        // malformed success even when the payload resembles a failure.
+        stopping = !options?.reject && value == null;
+      }
+      if (command === "cancel_open" && options?.reject) {
         call.reject({ kind: "retryable", message: "测试命令失败。" });
       } else call.resolve(value);
       // A poll may already have started before the retry was pressed.
@@ -275,23 +279,16 @@ const preparing = "正在准备打开日志…";
 const scan = "正在扫描日志";
 const finalizing = "正在整理分析结果…";
 const stopping = "正在取消，等待分析停止…";
+const failed = "取消失败，可重试。测试命令失败。";
+const unconfirmed = "未能确认取消请求，可重试。";
 
-function verifyProgress(
-  state,
-  phase,
-  scanned,
-  failed = false,
-  inspecting = false,
-) {
+function verifyProgress(state, phase, scanned, error, inspecting = false) {
   assert(state.retained, "previous evidence replaced");
   assert(state.visible, "progress or retained byte not visible");
   assert.equal(state.phase, "新文件 · " + phase);
   assert.equal(state.disabled, phase === stopping);
   if (!state.disabled) assert.equal(state.focused, !inspecting, "Cancel focus");
-  assert.equal(
-    state.error,
-    failed ? "取消失败，可重试。测试命令失败。" : undefined,
-  );
+  assert.equal(state.error, error);
   assert.equal(state.name, scanned ? safeName : undefined);
   assert.equal(state.title, state.name);
   const format = (n) => BigInt(n).toLocaleString("zh-CN");
@@ -307,7 +304,7 @@ function verifyProgress(
 
 function verifyInspection(view, step, position) {
   const reading = step !== "return";
-  verifyProgress(view, scan, nearEnd, false, reading);
+  verifyProgress(view, scan, nearEnd, undefined, reading);
   assert.deepEqual(
     view.position,
     position,
@@ -364,21 +361,21 @@ async function exerciseReplacement(
     assert(await evaluate(`replacement.reply(...${args})`));
   }
   let position;
-  async function check(step, phase, scanned, failed) {
+  async function check(step, phase, scanned, error) {
     const view = await state();
-    verifyProgress(view, phase, scanned, failed);
+    verifyProgress(view, phase, scanned, error);
     position ??= view.position;
     assert.deepEqual(view.position, position, "byte moved during replacement");
     checks.push({ name: step, scanned, percent: view.percent });
   }
-  async function rejected(step, sample, phase, scanned, failed) {
+  async function rejected(step, sample, phase, scanned, error) {
     await reply("open_progress", sample, phase === preparing, {
       discard: true,
     });
     // An unchanged frame immediately after delivery could predate the reply.
     // Wait for its successor and hold it until the check is complete.
     await pending("open_progress");
-    await check("reject progress " + step, phase, scanned, failed);
+    await check("reject progress " + step, phase, scanned, error);
   }
   const key = (data) => send("Input.dispatchKeyEvent", data);
   const open = {
@@ -455,27 +452,37 @@ async function exerciseReplacement(
     await wait("stopping", "replacement.state().disabled");
     await reply("open_progress", { scanned: total, total });
     await check("ignore late progress", stopping, nearEnd);
-    await reply("cancel_open", false);
+    await reply("cancel_open", null, false, { reject: true });
     await wait(
       "cancel failure",
       "replacement.state().error && replacement.state().focused",
     );
-    await check("retry available", scan, nearEnd, true);
+    await check("retry available", scan, nearEnd, failed);
     await reply("open_progress", { scanned: total, total });
     await wait("finalizing", "replacement.state().percent === 100");
-    await check("finalizing replacement", finalizing, total, true);
+    await check("finalizing replacement", finalizing, total, failed);
     await rejected(
       "after EOF",
       { scanned: nearEnd, total },
       finalizing,
       total,
-      true,
+      failed,
     );
+
+    pressEnter();
+    await pending("cancel_open");
+    await wait("retry sent", "replacement.state().disabled");
+    await reply("cancel_open", { kind: "other", message: "discarded" });
+    await wait(
+      "unconfirmed cancellation",
+      "replacement.state().error && replacement.state().focused",
+    );
+    await check("unconfirmed cancellation", finalizing, total, unconfirmed);
 
     await evaluate("replacement.watch()");
     key(down);
     try {
-      await reply("cancel_open", true);
+      await reply("cancel_open", null);
       await wait("retry pending", "replacement.state().disabled");
       await check("wait for cancelled worker", stopping, total);
       await reply("open_log", null);
