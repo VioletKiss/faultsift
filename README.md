@@ -7,6 +7,8 @@ FaultSift is an open-source desktop app for investigating incidents in large Jav
 
 中文简介：FaultSift 是一个面向开发者的本地优先日志故障取证工具，聚焦 GB 级日志的异常聚类、时间线定位和原始上下文还原。
 
+[开发版键盘操作指南](docs/desktop-keyboard.md)用四行示例日志演示如何从故障分钟定位到原文字节。
+
 ## Investigate a log
 
 The [v0.1.0 release notes](docs/releases/v0.1.0.md) describe the first desktop MVP. Windows x64 is the primary target. Ubuntu has build and test coverage. The desktop interface is in Simplified Chinese.
