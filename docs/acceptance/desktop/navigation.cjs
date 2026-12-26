@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { until } = require("../v0.1.0/run_desktop.cjs");
 const { exerciseReplacement } = require("./replacement.cjs");
 const { exerciseEdits } = require("./edits.cjs");
+const { exerciseFeedback } = require("./feedback.cjs");
 const { exerciseOpenRetry } = require("./retry.cjs");
 const { exerciseSessionReplies } = require("./session.cjs");
 const { exerciseReaderReturn, exerciseSelection } = require("./selection.cjs");
@@ -1079,6 +1080,10 @@ async function verifyNavigation(
   await readerTrip("sample start");
   await readerKeys("text");
   await exerciseEdits({ evaluate, wait, send, pressEnter, check });
+  await exerciseFeedback(
+    { evaluate, wait, send, pressEnter, check },
+    fixture.length,
+  );
   async function selectText(name, page) {
     await exerciseSelection(
       { evaluate, wait, send, enter, check, checkAddress, readerTrip },

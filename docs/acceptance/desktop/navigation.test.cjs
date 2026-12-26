@@ -21,6 +21,7 @@ const {
 } = require("./breaks.cjs");
 const { verifyDrag } = require("./drag.cjs");
 const { verifyEdit } = require("./edits.cjs");
+const { verifyFeedback, visible } = require("./feedback.cjs");
 const { patternFixture, verifyRows, verifyPage } = require("./patterns.cjs");
 const {
   classFixture,
@@ -3330,6 +3331,122 @@ test("segment overflow rejects the valid prefix and clears the diagnostic on Esc
     { invalid: "true" },
     { error },
   ]);
+});
+
+test("feedback must fit the viewport and remain unobstructed at its center", () => {
+  const child = {};
+  const overlay = {};
+  const win = {
+    innerWidth: 100,
+    innerHeight: 60,
+    document: { elementFromPoint: () => child },
+  };
+  const el = { checkVisibility: () => true, contains: (hit) => hit === child };
+  function shown(x, y, width = 40, height = 20) {
+    el.getBoundingClientRect = () => ({
+      x,
+      y,
+      left: x,
+      top: y,
+      right: x + width,
+      bottom: y + height,
+      width,
+      height,
+    });
+    return visible(win, el);
+  }
+  assert(shown(0, 0));
+  assert(shown(60, 40));
+  assert(!shown(-1, 0));
+  assert(!shown(0, -1));
+  assert(!shown(61, 40));
+  assert(!shown(60, 41));
+  assert(!shown(0, 0, 0, 20));
+  assert(!shown(0, 0, 40, 0));
+  win.document.elementFromPoint = (x, y) =>
+    x === 80 && y === 50 ? child : overlay;
+  assert(shown(60, 40));
+  assert(!shown(59, 40));
+  for (const property of ["opacityProperty", "visibilityProperty"]) {
+    el.checkVisibility = (options) => !options?.[property];
+    assert(!shown(60, 40), property);
+  }
+  el.checkVisibility = () => false;
+  assert(!shown(60, 40));
+  assert(!visible(win, null));
+});
+
+function checkFeedback(phase, expected, changes) {
+  const state = {
+    focused: true,
+    retained: true,
+    fieldVisible: true,
+    blockVisible: true,
+    actionsVisible: true,
+    ...expected,
+  };
+  verifyFeedback(state, phase, fixture.length);
+  for (const change of [
+    { focused: false },
+    { retained: false },
+    { fieldVisible: false },
+    { blockVisible: false },
+    { actionsVisible: false },
+    { value: state.value.slice(0, -1) },
+    { message: state.message.slice(0, -1) },
+    { calls: [...state.calls, "source_page"] },
+    ...changes,
+  ])
+    assert.throws(
+      () => verifyFeedback({ ...state, ...change }, phase, fixture.length),
+      assert.AssertionError,
+      `${phase} accepted ${JSON.stringify(change)}`,
+    );
+}
+
+test("the invalid byte draft must stay fully selected with its complete range error", () => {
+  const draft = {
+    value: "00",
+    range: [0, 2],
+    message: `请输入 0 到 ${fixture.length - 1} 之间的整数，不含前导零`,
+    actions: [],
+    calls: [],
+  };
+  checkFeedback("byte", draft, [
+    { range: [1, 2] },
+    { range: [0, 1] },
+    { actions: ["重试定位分钟"] },
+  ]);
+});
+
+test("minute retry keeps the draft through one failure, a pending lookup and both gap choices", () => {
+  const value = "1970-01-01 00:04";
+  const retry = ["重试定位分钟"];
+  const calls = [240, 240];
+  const choices = ["前一个 1970-01-01 00:03", "后一个 1970-01-01 00:17"];
+  checkFeedback(
+    "failure",
+    { value, message: "测试命令失败。", actions: retry, calls: [240] },
+    [{ actions: [] }, { calls: [180] }, { calls }],
+  );
+  checkFeedback(
+    "loading",
+    { value, message: "正在定位分钟…", actions: [], calls },
+    [{ actions: retry }, { calls: [240] }, { calls: [240, 180] }],
+  );
+  checkFeedback(
+    "gap",
+    { value, message: "该分钟没有时间线记录", actions: choices, calls },
+    [
+      { actions: choices.slice(1) },
+      { actions: choices.slice(0, 1) },
+      { actions: choices.toReversed() },
+      { actions: choices.with(1, "后一个 1970-01-01 00:18") },
+      { calls: [180, 240] },
+      { calls: [240, 240, "timeline_page"] },
+      { calls: [240, 240, 240] },
+    ],
+  );
 });
 
 test("returning from a blank CRLF requires the next rendered line and identical scroll positions", () => {
