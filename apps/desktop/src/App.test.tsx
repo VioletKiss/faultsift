@@ -2671,6 +2671,87 @@ describe("desktop investigation", () => {
     },
   );
 
+  it("distinguishes mixed direction labels from adjacent controls in both scopes", async () => {
+    const first = { codePoint: 0x202e, offset: "123" };
+    const large = "18446744073709551601";
+    const rows = [
+      { message: "\u202eU+202E", messageDirection: first },
+      {
+        message: "U+202E\u202e",
+        messageDirection: { ...first, offset: "456" },
+      },
+      {
+        message: "\u202e\u202e",
+        messageDirection: { ...first, offset: "789" },
+      },
+      {
+        logger: "\u200b预览无有效时间\u202eU+200F",
+        loggerDirection: { ...first, offset: "824" },
+        message: "首个无效字节U+2069U+2069\u061c",
+        messageDirection: { codePoint: 0x061c, offset: large },
+      },
+    ].map((fields, index) => ({
+      ...group,
+      firstMinute: 60,
+      global: "1",
+      index,
+      ...fields,
+    }));
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log")
+        return { ...doc, groups: rows.length, bytes: "18446744073709551615" };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return { total: rows.length, rows };
+    });
+    render(<App />);
+    openFile();
+    function checkNames(counts: string) {
+      const [before, after, adjacent, both] = resultRows("故障模式列表");
+      const name = `orders.Service 消息预览 消息含方向控制符 U+202E U+202E ${counts}`;
+      const mixed =
+        name + " 消息预览含方向控制符的字面写法，首个方向控制符 U+202E 在字节 ";
+      expect(before).toHaveAccessibleName(mixed + "123");
+      expect(after).toHaveAccessibleName(mixed + "456");
+      expect(adjacent).toHaveAccessibleName(name);
+      expect(both).toHaveAccessibleName(
+        "Logger 含方向控制符 特殊字符 〔U+200B〕预览无有效时间 U+202E U+200F 消息预览 消息含方向控制符 首个无效字节U+2069U+2069 U+061C " +
+          counts +
+          " Logger 预览含 1 个特殊字符，Logger 预览含 1 处“预览无有效时间”字样，消息预览含 1 处“首个无效字节”字样，" +
+          "Logger 预览含方向控制符的字面写法，首个方向控制符 U+202E 在字节 824，" +
+          "消息预览含方向控制符的字面写法，首个方向控制符 U+061C 在字节 " +
+          large,
+      );
+    }
+    await screen.findByRole("toolbar", { name: "故障模式列表" });
+    checkNames("1");
+    fireEvent.click(resultRows("时间线分钟")[0]);
+    await screen.findAllByRole("button", { name: /U\+202E 1 \/ 1/ });
+    checkNames("1 / 1");
+    expect(invoke).not.toHaveBeenCalledWith("source_page", expect.anything());
+  });
+
+  it("ignores unrelated, partial and other-field direction labels", async () => {
+    const row = {
+      ...group,
+      logger: "U+202E",
+      message: "\u202eU+200BU+202eU+202E0U+20660U+202…",
+      messageDirection: { codePoint: 0x202e, offset: "80" },
+      messageRange: { start: "80", end: "300", truncated: true },
+    };
+    bridge((cmd) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return { ...patterns, rows: [row] };
+    });
+    render(<App />);
+    openFile();
+    expect(
+      await screen.findByRole("button", { name: /消息含方向控制符/ }),
+    ).toHaveAccessibleName(
+      "U+202E 消息预览 消息含方向控制符 U+202E U+200BU+202eU+202E0U+20660U+202… 首个样本消息预览已截断 · 起始字节 80 1",
+    );
+  });
+
   it("counts only literal byte cues by field alongside control, boundary and time cues", async () => {
     const row = {
       ...group,

@@ -1144,6 +1144,16 @@ const otherMinuteCue = "预览来自其他分钟";
 const untimedCue = "预览无有效时间";
 const invalidByteCue = "首个无效字节";
 
+// A literal U+ label can match any displayed control, including a different
+// one from the first. Look only at the original preview before annotation.
+function hasDirectionLabel(text: string) {
+  for (const [, code] of text.matchAll(/U\+([0-9A-F]{4})(?![0-9A-F])/g)) {
+    if (/\p{Bidi_Control}/u.test(String.fromCodePoint(parseInt(code, 16))))
+      return true;
+  }
+  return false;
+}
+
 // The accessible name flattens the fields and notices. Identify literal
 // cues after the numeric count, where neither field can imitate the suffix.
 function PreviewOrigin({ group }: { group: Group }) {
@@ -1154,14 +1164,21 @@ function PreviewOrigin({ group }: { group: Group }) {
   if (logger) fields.push(`Logger 预览含 ${logger} 个特殊字符`);
   if (message) fields.push(`消息预览含 ${message} 个特殊字符`);
   if (cues) fields.push(`Logger 预览含 ${cues} 处“${messageCue}”字样`);
-  for (const [label, text] of [
-    ["Logger 预览", group.logger],
-    ["消息预览", group.message],
-  ]) {
+  const previews = [
+    ["Logger 预览", group.logger, group.loggerDirection],
+    ["消息预览", group.message, group.messageDirection],
+  ] as const;
+  for (const [label, text] of previews) {
     for (const cue of [otherMinuteCue, untimedCue, invalidByteCue]) {
       const count = text.split(cue).length - 1;
       if (count) fields.push(`${label}含 ${count} 处“${cue}”字样`);
     }
+  }
+  for (const [label, text, direction] of previews) {
+    if (direction && hasDirectionLabel(text))
+      fields.push(
+        `${label}含方向控制符的字面写法，首个方向控制符 ${unicodeLabel(direction.codePoint)} 在字节 ${direction.offset}`,
+      );
   }
   if (!fields.length) return null;
   return <span className="visually-hidden">{fields.join("，")}</span>;
