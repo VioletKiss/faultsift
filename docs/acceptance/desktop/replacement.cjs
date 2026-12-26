@@ -1,9 +1,29 @@
 const assert = require("node:assert/strict");
 
-// Injected into the isolated WebView after the real fixture is open.
-function controlReplacement(win) {
+// Injected into the isolated WebView. Either or both namespaces may be frozen.
+function installInvoke(win, invoke) {
   const host = win.__TAURI__;
   const core = host.core;
+  const original = core.invoke;
+  let undo;
+  if (Reflect.set(core, "invoke", invoke))
+    undo = () => Reflect.set(core, "invoke", original);
+  else if (Reflect.set(host, "core", { ...core, invoke }))
+    undo = () => Reflect.set(host, "core", core);
+  else if (
+    Reflect.set(win, "__TAURI__", { ...host, core: { ...core, invoke } })
+  )
+    undo = () => Reflect.set(win, "__TAURI__", host);
+  else throw new Error("Cannot replace invoke");
+  if (win.__TAURI__.core.invoke !== invoke) {
+    undo();
+    throw new Error("Invocation hook was not installed");
+  }
+  return () => undo() && win.__TAURI__.core.invoke === original;
+}
+
+function controlReplacement(win, installInvoke) {
+  const core = win.__TAURI__.core;
   const original = core.invoke;
   const commands = ["begin_open", "open_log", "open_progress", "cancel_open"];
   const waiting = new Map();
@@ -45,21 +65,7 @@ function controlReplacement(win) {
     });
   }
 
-  let undo;
-  if (Reflect.set(core, "invoke", invoke))
-    undo = () => Reflect.set(core, "invoke", original);
-  else if (Reflect.set(host, "core", { ...core, invoke }))
-    undo = () => Reflect.set(host, "core", core);
-  else if (
-    Reflect.set(win, "__TAURI__", { ...host, core: { ...core, invoke } })
-  )
-    undo = () => Reflect.set(win, "__TAURI__", host);
-  else throw new Error("Cannot control replacement commands");
-  if (win.__TAURI__.core.invoke !== invoke) {
-    undo();
-    throw new Error("Replacement bridge was not installed");
-  }
-
+  const undo = installInvoke(win, invoke);
   return {
     pending(command) {
       if (failure) throw failure;
@@ -87,13 +93,13 @@ function controlReplacement(win) {
       return true;
     },
     restore() {
-      return undo() && win.__TAURI__.core.invoke === original && !failure;
+      return undo() && !failure;
     },
   };
 }
 
 // This probe runs only in the isolated WebView2 document after a real open.
-function watchReplacement(control, record) {
+function watchReplacement(control, record, installInvoke) {
   const $ = (selector) => document.querySelector(selector);
   const origin = $(".reader-title button");
   const marker = $(".source-text [data-byte-target]");
@@ -119,7 +125,7 @@ function watchReplacement(control, record) {
   origin.focus();
   if (document.activeElement !== origin || !marker || !pattern)
     throw Error("Missing retained evidence");
-  const bridge = control(window);
+  const bridge = control(window, installInvoke);
   window.replacement = {
     ...bridge,
     reveal: () => marker.scrollIntoView({ block: "center", inline: "nearest" }),
@@ -256,7 +262,9 @@ async function exerciseReplacement(
   const down = { ...enter, type: "keyDown", text: "\r" };
   let restored;
   assert(
-    await evaluate(`(${watchReplacement})(${controlReplacement}, ${record})`),
+    await evaluate(
+      `(${watchReplacement})(${controlReplacement}, ${record}, ${installInvoke})`,
+    ),
   );
   try {
     key({ ...open, type: "rawKeyDown" });
@@ -315,6 +323,7 @@ async function exerciseReplacement(
 }
 
 module.exports = {
+  installInvoke,
   controlReplacement,
   exerciseReplacement,
   verifyProgress,

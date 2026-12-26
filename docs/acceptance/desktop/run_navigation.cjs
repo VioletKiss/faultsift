@@ -8,6 +8,7 @@ const path = require("node:path");
 const { connect, powershell, until } = require("../v0.1.0/run_desktop.cjs");
 const { fixture, verifyNavigation } = require("./navigation.cjs");
 const { patternFixture } = require("./patterns.cjs");
+const { classFixture } = require("./classes.cjs");
 const { previewFixture, directionFixture } = require("./preview.cjs");
 
 async function checkFixture(file, length, expected) {
@@ -139,6 +140,8 @@ async function main() {
     directionSha256: createHash("sha256")
       .update(directionFixture)
       .digest("hex"),
+    classBytes: classFixture.length,
+    classSha256: createHash("sha256").update(classFixture).digest("hex"),
     attempts: 0,
     rejectedPorts: 0,
     checks: [],
@@ -148,11 +151,14 @@ async function main() {
     const patterns = path.join(run, "rc-sentinel.log");
     const previews = path.join(run, "preview", "rc-desktop.log");
     const directions = path.join(run, "preview", "rc-sentinel.log");
+    const classes = path.join(run, "classes", "rc-desktop.log");
     fs.mkdirSync(path.dirname(previews));
+    fs.mkdirSync(path.dirname(classes));
     fs.writeFileSync(file, fixture, { flag: "wx" });
     fs.writeFileSync(patterns, patternFixture, { flag: "wx" });
     fs.writeFileSync(previews, previewFixture, { flag: "wx" });
     fs.writeFileSync(directions, directionFixture, { flag: "wx" });
+    fs.writeFileSync(classes, classFixture, { flag: "wx" });
     await runIsolated(
       run,
       report,
@@ -189,6 +195,7 @@ async function main() {
           () => pickLogback(patterns),
           () => pickLogback(previews),
           () => pickLogback(directions),
+          () => pickLogback(classes),
         );
         assert(report.checks.length > 0);
       },
@@ -198,6 +205,7 @@ async function main() {
         checkFixture(patterns, report.patternBytes, report.patternSha256),
         checkFixture(previews, report.previewBytes, report.previewSha256),
         checkFixture(directions, report.directionBytes, report.directionSha256),
+        checkFixture(classes, report.classBytes, report.classSha256),
       ]);
       for (const result of hashes)
         if (result.status === "rejected") throw result.reason;

@@ -7,6 +7,11 @@ const { probePort, connect } = require("../v0.1.0/run_desktop.cjs");
 const { runIsolated } = require("./run_navigation.cjs");
 const { patternFixture, verifyRows, verifyPage } = require("./patterns.cjs");
 const {
+  classFixture,
+  verifyOrigins,
+  verifyClassEdge,
+} = require("./classes.cjs");
+const {
   directionFixture,
   verifyDirectionActions,
   verifyDirectionJump,
@@ -18,6 +23,7 @@ const {
 } = require("./preview.cjs");
 const { verifyPointer } = require("./pointer.cjs");
 const { verifyReaderKey } = require("./reader.cjs");
+const { holdActivity } = require("./activity.cjs");
 const {
   checkActivity,
   verifyMinute,
@@ -31,6 +37,7 @@ const {
   verifyReturn,
 } = require("./selection.cjs");
 const {
+  installInvoke,
   controlReplacement,
   verifyProgress,
   verifyRestored,
@@ -60,6 +67,108 @@ function scratch(t) {
 test("the fixture is small and spans multiple nominal source pages", () => {
   assert(Buffer.isBuffer(fixture));
   assert(fixture.length > 8192 && fixture.length < 128 * 1024);
+});
+
+test("the global and scoped origins distinguish two identical class previews", () => {
+  assert.equal(classFixture.length, 17031);
+  assert.equal(classFixture.indexOf("app.T"), 68);
+  assert.equal(classFixture.indexOf("app.T", 69), 5745);
+  assert(
+    classFixture.subarray(68, 3067).equals(classFixture.subarray(5745, 8744)),
+  );
+  assert.equal(classFixture.toString("ascii", 3067, 3069), "X:");
+  assert.equal(classFixture.toString("ascii", 8744, 8746), "Y:");
+  assert.equal(classFixture.indexOf("1970-01-01 00:17"), 11354);
+  const rows = [68, 5745].map((offset, i) => ({
+    label: "首个样本类名预览已截断 · 主异常起始字节 " + offset,
+    hint: "SocketTimeoutException",
+    count: i ? "2" : "1",
+    fits: true,
+  }));
+  verifyOrigins(rows, false);
+  const scoped = { ...rows[1], count: "1 / 2" };
+  verifyOrigins([scoped], true);
+  assert.throws(() => verifyOrigins([rows[0], rows[0]], false));
+  for (const patch of [
+    { fits: false },
+    { count: "1" },
+    { label: rows[0].label },
+    { hint: "Timeout" },
+  ])
+    assert.throws(() => verifyOrigins([{ ...scoped, ...patch }], true));
+});
+
+test("the class end stays on the first occurrence through reflow and late activity", () => {
+  const wide = {
+    size: [1050, 680],
+    visible: true,
+    focused: true,
+    retained: true,
+    selected: "1 / 2",
+    minute: "1970-01-01 00:17",
+    sample: "首个样本",
+    range: "字节 [5677, 11354)",
+    text: classFixture.toString("utf8", 5677, 5677 + 8192),
+    mark: classFixture.toString("utf8", 5677, 11354),
+    primary: classFixture.toString("ascii", 5745, 8745),
+    letter: "Y",
+    top: 656,
+    scroll: 260,
+    height: 1700,
+    activity: 30,
+    ready: false,
+    calls: [
+      { cmd: "pattern_activity", id: "1", index: 1 },
+      ...["first", "last", "first"].map((sample) => ({
+        cmd: "source_page",
+        id: "1",
+        index: 1,
+        sample,
+        page: 0,
+      })),
+    ],
+  };
+  const compact = {
+    ...wide,
+    size: [660, 520],
+    height: 2450,
+    top: 498,
+    scroll: 529,
+  };
+  const ready = { ...compact, top: 499, activity: 52, ready: true };
+  verifyClassEdge(wide);
+  verifyClassEdge(compact, wide);
+  verifyClassEdge(ready, wide, compact);
+  for (const patch of [
+    { retained: false },
+    { visible: false },
+    { focused: false },
+    { selected: "2" },
+    { minute: "1970-01-01 00:03" },
+    { range: "字节 [11354, 17031)" },
+    { sample: "末个样本" },
+    { primary: wide.primary.slice(0, -1) + "X" },
+    { letter: "X" },
+    { mark: wide.mark.slice(1) },
+    { text: "x" + wide.text },
+    { height: wide.height },
+    { calls: [...wide.calls, wide.calls[1]] },
+    { calls: wide.calls.toReversed() },
+    { ready: true },
+  ])
+    assert.throws(() => verifyClassEdge({ ...compact, ...patch }, wide), {
+      code: "ERR_ASSERTION",
+    });
+  for (const patch of [
+    { top: 520 },
+    { scroll: 0 },
+    { activity: 30 },
+    { ready: false },
+  ])
+    assert.throws(
+      () => verifyClassEdge({ ...ready, ...patch }, wide, compact),
+      { code: "ERR_ASSERTION" },
+    );
 });
 
 test("the Logback fixture keeps four equal previews and two different wrappers", () => {
@@ -1751,7 +1860,7 @@ test("scenario errors never retry, even if they have the same error code", async
 
 function replacement() {
   const core = { invoke: assert.fail };
-  const control = controlReplacement({ __TAURI__: { core } });
+  const control = controlReplacement({ __TAURI__: { core } }, installInvoke);
   const invoke = (command, input) =>
     core.invoke(command, { request: "replacement", ...input });
   return { core, control, invoke };
@@ -1760,7 +1869,7 @@ function replacement() {
 test("the injected controller forwards other calls and restores each bridge shape", () => {
   const install = new Function(
     "window",
-    `return (${controlReplacement})(window)`,
+    `return (${controlReplacement})(window, ${installInvoke})`,
   );
   for (const frozen of [0, 1, 2]) {
     const input = {};
@@ -1784,6 +1893,103 @@ test("the injected controller forwards other calls and restores each bridge shap
     assert.equal(host.core, core);
     assert.equal(core.invoke, invoke);
   }
+});
+
+const installActivity = new Function(
+  "window",
+  `return (${holdActivity})(window, ${installInvoke})`,
+);
+
+test("only the first real activity result waits, with source reads and duplicate calls visible", async () => {
+  const activity = Promise.withResolvers();
+  const other = Promise.resolve({});
+  const forwarded = [];
+  function invoke(...args) {
+    assert.equal(this, core);
+    forwarded.push(args);
+    return forwarded.length === 1 ? activity.promise : other;
+  }
+  const core = Object.freeze({ invoke });
+  const host = Object.freeze({ core });
+  const win = { __TAURI__: host };
+  const hold = installActivity(win);
+  const bridge = win.__TAURI__.core;
+  const group = { id: "5", index: 1 };
+  const options = { headers: {} };
+  const page = { ...group, sample: "last", page: 0 };
+  const byte = { ...group, sample: "first", offset: "8193" };
+  let delivered = false;
+  const pending = bridge
+    .invoke("pattern_activity", group, options)
+    .then((v) => {
+      delivered = true;
+      return v;
+    });
+  assert.deepEqual(forwarded, [["pattern_activity", group, options]]);
+  assert(!hold.ready());
+  assert(!hold.release());
+  assert.equal(bridge.invoke("source_page", page), other);
+  assert.equal(bridge.invoke("pattern_activity", group), other);
+  assert.equal(bridge.invoke("pattern_neighbors", group), other);
+  const value = Object.freeze({ activeMinutes: 2 });
+  activity.resolve(value);
+  await new Promise(setImmediate);
+  assert(hold.ready());
+  assert(!delivered);
+  assert.equal(bridge.invoke("source_at_byte", byte), other);
+  assert(hold.release());
+  assert(!hold.ready());
+  assert(!hold.release());
+  assert.equal(await pending, value);
+  assert.equal(bridge.invoke("source_page", page), other);
+  assert.deepEqual(hold.calls, [
+    { cmd: "pattern_activity", ...group },
+    { cmd: "source_page", ...page },
+    { cmd: "pattern_activity", ...group },
+    { cmd: "source_at_byte", ...byte },
+    { cmd: "source_page", ...page },
+  ]);
+  assert(hold.restore());
+  assert.equal(win.__TAURI__, host);
+});
+
+test("cleanup releases activity even if the driver fails before the native reply", async () => {
+  for (const early of [true, false]) {
+    const { promise, resolve } = Promise.withResolvers();
+    const invoke = () => promise;
+    const core = { invoke };
+    const hold = installActivity({ __TAURI__: { core } });
+    const pending = core.invoke("pattern_activity", {});
+    const value = {};
+    if (!early) {
+      resolve(value);
+      await promise;
+      assert(hold.ready());
+    }
+    assert(hold.restore());
+    assert.equal(core.invoke, invoke);
+    if (early) resolve(value);
+    assert.equal(await pending, value);
+    assert(!hold.ready());
+  }
+});
+
+test("activity failures pass through and excessive source reads fail cleanup without losing the bridge", async () => {
+  const failure = new Error("read failed");
+  const invoke = (cmd) =>
+    cmd === "pattern_activity" ? Promise.reject(failure) : Promise.resolve();
+  const core = { invoke };
+  const hold = installActivity({ __TAURI__: { core } });
+  await assert.rejects(
+    core.invoke("pattern_activity"),
+    (err) => err === failure,
+  );
+  assert(!hold.ready());
+  for (let page = 0; page < 5; page++)
+    await core.invoke("source_page", { page });
+  assert.equal(hold.calls.length, 5);
+  assert.equal(hold.restore(), false);
+  assert.equal(core.invoke, invoke);
 });
 
 test("a late poll, cancellation retry and worker result settle independently", async () => {
