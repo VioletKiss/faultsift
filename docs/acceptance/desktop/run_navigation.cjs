@@ -212,7 +212,7 @@ async function main() {
           () => pickLogback(breaks),
           () => pickLogback(frequency),
         );
-        assert.equal(report.checks.length, 187);
+        assert.equal(report.checks.length, 193);
       },
     ).finally(async () => {
       const hashes = await Promise.allSettled([

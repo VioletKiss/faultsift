@@ -43,6 +43,7 @@ const {
 } = require("./preview.cjs");
 const { verifyPointer } = require("./pointer.cjs");
 const { verifyReaderKey } = require("./reader.cjs");
+const { holdPages, verifyCalls, verifyPending } = require("./paging.cjs");
 const { holdActivity } = require("./activity.cjs");
 const { interruptOpens, verifyOpenFailure } = require("./retry.cjs");
 const {
@@ -2851,6 +2852,155 @@ test("a pause requires isolated evidence and a visible, focused phase label", ()
       assert.throws(() => verifyPause({ ...state, [key]: value }, phase));
     }
   }
+});
+
+const installPaging = new Function(
+  "window",
+  `return (${holdPages})(window, ${installInvoke})`,
+);
+
+test("only fulfilled source replies wait for release or a controlled fault", async () => {
+  const forwarded = [];
+  let reply = Promise.withResolvers();
+  const core = Object.freeze({
+    invoke(...args) {
+      assert.equal(this, core);
+      forwarded.push(args);
+      return reply.promise;
+    },
+  });
+  const host = Object.freeze({ core });
+  const win = { __TAURI__: host };
+  const hold = installPaging(win);
+  const bridge = win.__TAURI__.core;
+  const group = { id: "1", index: 0 };
+  const options = { headers: {} };
+  assert.equal(bridge.invoke("pattern_activity", group), reply.promise);
+  reply.resolve({});
+  await reply.promise;
+  assert.deepEqual(hold.calls, [{ cmd: "pattern_activity", args: group }]);
+  assert(!hold.held());
+
+  for (const [cmd, target] of [
+    ["source_page", { page: 2 }],
+    ["source_at_byte", { offset: "8193" }],
+  ]) {
+    const args = { ...group, sample: "first", ...target };
+    for (const fault of [true, false]) {
+      reply = Promise.withResolvers();
+      let delivered = false;
+      const pending = bridge.invoke(cmd, args, options).then((value) => {
+        delivered = true;
+        return value;
+      });
+      assert.deepEqual(forwarded.at(-1), [cmd, args, options]);
+      assert(!hold.held());
+      const data = {};
+      reply.resolve(data);
+      await new Promise(setImmediate);
+      assert(hold.held() && !delivered);
+      hold.release(fault);
+      assert.equal(await pending, fault ? null : data);
+      assert(!hold.held());
+    }
+    const failure = new Error("read failed");
+    reply = Promise.withResolvers();
+    const rejected = bridge.invoke(cmd, args);
+    reply.reject(failure);
+    await assert.rejects(rejected, (error) => error === failure);
+    assert(!hold.held());
+  }
+  assert.equal(forwarded.length, 7);
+  assert.deepEqual(
+    hold.calls,
+    forwarded.map(([cmd, args]) => ({ cmd, args })),
+  );
+  assert(hold.finish());
+  assert.equal(win.__TAURI__, host);
+});
+
+test("paging cleanup restores invoke and releases both held and late replies", async () => {
+  for (const early of [true, false]) {
+    const { promise, resolve } = Promise.withResolvers();
+    const invoke = () => promise;
+    const core = { invoke };
+    const hold = installPaging({ __TAURI__: { core } });
+    const pending = core.invoke("source_page", { page: 1 });
+    const data = {};
+    if (!early) {
+      resolve(data);
+      await promise;
+      assert(hold.held());
+    }
+    assert(hold.finish());
+    assert.equal(core.invoke, invoke);
+    if (early) resolve(data);
+    assert.equal(await pending, data);
+    assert(!hold.held());
+  }
+});
+
+test("page and byte retries require the exact requests in the original session", () => {
+  const sample = { id: "7", index: 0, sample: "first" };
+  const byte = { cmd: "source_at_byte", args: { ...sample, offset: "8193" } };
+  const page = { cmd: "source_page", args: { ...sample, page: 2 } };
+  const calls = [byte, byte, page, page];
+  const targets = ["8193", "8193", 2, 2];
+  verifyCalls(calls, targets);
+  const retry = (i, patch) =>
+    calls.with(i, { ...calls[i], args: { ...calls[i].args, ...patch } });
+  for (const wrong of [
+    calls.slice(1),
+    [...calls, page],
+    calls.toReversed(),
+    ...["", "0", 7].map((id) =>
+      calls.map(({ cmd, args }) => ({ cmd, args: { ...args, id } })),
+    ),
+    calls.with(1, { ...byte, cmd: "source_page" }),
+    retry(1, { offset: "8194" }),
+    retry(1, { offset: 8193 }),
+    retry(3, { id: "8" }),
+    retry(3, { index: 1 }),
+    retry(3, { sample: "last" }),
+    retry(3, { page: 1 }),
+    retry(3, { offset: "2" }),
+  ])
+    assert.throws(() => verifyCalls(wrong, targets), assert.AssertionError);
+});
+
+test("pending reads retain every pager edge, viewport and a single visible status", () => {
+  const before = [55, 481, 145, 519, 720];
+  const state = {
+    before,
+    after: [...before],
+    focused: true,
+    disabled: true,
+    busy: true,
+    visible: true,
+    separate: true,
+    empty: true,
+    messages: ["正在读取原文…"],
+  };
+  verifyPending(state);
+  for (const change of [
+    { before: null, after: null },
+    { before: [0], after: [0] },
+    { before: before.with(2, null), after: before.with(2, null) },
+    ...before.map((v, i) => ({ after: before.with(i, v + 1) })),
+    { focused: false },
+    { disabled: false },
+    { busy: false },
+    { visible: false },
+    { separate: false },
+    { empty: false },
+    { messages: [] },
+    { messages: ["读取失败"] },
+    { messages: [...state.messages, ...state.messages] },
+  ])
+    assert.throws(
+      () => verifyPending({ ...state, ...change }),
+      assert.AssertionError,
+    );
 });
 
 const installActivity = new Function(

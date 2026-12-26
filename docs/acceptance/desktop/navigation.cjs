@@ -3,6 +3,7 @@ const { until } = require("../v0.1.0/run_desktop.cjs");
 const { exerciseReplacement } = require("./replacement.cjs");
 const { exerciseEdits } = require("./edits.cjs");
 const { exerciseFeedback } = require("./feedback.cjs");
+const { exercisePaging } = require("./paging.cjs");
 const { exerciseOpenRetry } = require("./retry.cjs");
 const { exerciseSessionReplies } = require("./session.cjs");
 const { exerciseReaderReturn, exerciseSelection } = require("./selection.cjs");
@@ -1048,6 +1049,10 @@ async function verifyNavigation(
   await check("back one", "17", { page: 3, control: "上一段" });
   await enter(".source-nav button", "回到样本");
   await check("sample start", "17", { control: "回到样本", disabled: true });
+  await exercisePaging(
+    { evaluate, wait, pressEnter, enter, submitByte, check },
+    expectedPage(1).start,
+  );
 
   const readerKeys = (mode, address) =>
     exerciseReaderKeys(
