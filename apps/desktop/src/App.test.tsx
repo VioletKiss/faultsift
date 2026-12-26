@@ -945,7 +945,24 @@ describe("desktop investigation", () => {
   const byteField = () => screen.getByLabelText("文件字节偏移");
   const byteLine = () =>
     byteField().closest("form")!.querySelector('[role="status"] .byte-line');
-  function rejectMultiline(
+  function beforeInput(
+    field: HTMLElement,
+    data: string | null,
+    init?: InputEventInit,
+  ) {
+    return fireEvent(
+      field,
+      new InputEvent("beforeinput", {
+        inputType: "insertText",
+        data,
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      }),
+    );
+  }
+
+  function rejectEdit(
     field: HTMLElement,
     event: "paste" | "beforeinput",
     data: string,
@@ -954,10 +971,7 @@ describe("desktop investigation", () => {
     const accepted =
       event === "paste"
         ? fireEvent.paste(field, { clipboardData: { getData: () => data } })
-        : fireEvent(
-            field,
-            new InputEvent(event, { data, bubbles: true, cancelable: true }),
-          );
+        : beforeInput(field, data);
     expect(accepted).toBe(false);
     expect(field).toHaveValue("");
     expect(field).toHaveAttribute("aria-invalid", "true");
@@ -969,9 +983,10 @@ describe("desktop investigation", () => {
     field: HTMLElement,
     current: string,
     event: "paste" | "beforeinput",
+    data = "2\r\n",
   ) {
     fireEvent.change(field, { target: { value: "2" } });
-    rejectMultiline(field, event, "2\r\n");
+    rejectEdit(field, event, data);
     fireEvent.submit(field.closest("form")!);
     expect(field).toHaveFocus();
     fireEvent.keyDown(field, { key: "Escape" });
@@ -4495,9 +4510,9 @@ describe("desktop investigation", () => {
     fireEvent.keyDown(byteField(), { key: "Escape" });
     expect(byteField()).toHaveValue("");
     expect(screen.queryByRole("alert")).toBeNull();
-    for (const pasted of ["1234\n", "12\r\n34", "\r1234"]) {
+    for (const pasted of ["1234\n", "12\r\n34", "\r1234", "1".repeat(22)]) {
       fireEvent.change(byteField(), { target: { value: "42" } });
-      rejectMultiline(byteField(), "paste", pasted);
+      rejectEdit(byteField(), "paste", pasted);
       fireEvent.click(screen.getByRole("button", { name: "定位字节" }));
       expect(invoke).toHaveBeenCalledTimes(before);
       fireEvent.keyDown(byteField(), { key: "Escape" });
@@ -6039,6 +6054,44 @@ describe("desktop investigation", () => {
         .filter(([cmd]) => cmd === "source_page")
         .map(([, args]) => args.page),
     ).toEqual([0, 5, 5, 7, 9, 0]);
+  });
+
+  it("allows segment edits that fit the selection and rejects UTF-16 overflow", async () => {
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      sampleEndPage: 1,
+      sampleEnd: "8193",
+    }));
+    const before = invoke.mock.calls.length;
+    const source = screen.getByLabelText("日志原文");
+    const field = screen.getByLabelText<HTMLInputElement>("样本段号");
+    expect(field.maxLength).toBe(2);
+    field.focus();
+    expect(beforeInput(field, "12")).toBe(true);
+    fireEvent.change(field, { target: { value: "12" } });
+    field.setSelectionRange(1, 2);
+    expect(beforeInput(field, "1")).toBe(true);
+    expect(
+      beforeInput(field, "🚀", {
+        inputType: "insertCompositionText",
+        isComposing: true,
+        cancelable: false,
+      }),
+    ).toBe(true);
+    expect(
+      beforeInput(field, null, { inputType: "deleteContentBackward" }),
+    ).toBe(true);
+    expect(field).toHaveValue("12");
+    expect(screen.queryByRole("alert")).toBeNull();
+    rejectEdit(field, "paste", "34");
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(field).toHaveValue("1");
+    field.setSelectionRange(1, 1);
+    expect(beforeInput(field, "2")).toBe(true);
+    rejectEdit(field, "beforeinput", "🚀");
+    fireEvent.submit(field.form!);
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    expect(invoke).toHaveBeenCalledTimes(before);
   });
 
   it("jumps straight to the last sample page, retries it and distinguishes following bytes", async () => {
@@ -8039,16 +8092,16 @@ describe("desktop investigation", () => {
     const before = invoke.mock.calls.length;
     submit("1970-01-01 00:00");
     await screen.findByText("该分钟没有时间线记录");
-    rejectMultiline(field(), "paste", "1970-01-01\n 00:01");
+    rejectEdit(field(), "paste", "1970-01-01\n 00:01");
     expect(screen.queryByRole("button", { name: /^(前|后)一个 / })).toBeNull();
     fireEvent.submit(field().closest("form")!);
     submit("1970-01-01 00:01");
-    rejectMultiline(field(), "beforeinput", "1970-01-01 00:30\r");
+    rejectEdit(field(), "beforeinput", "1970-01-01 00:30\r");
     await act(async () => exact.resolve(hit(later)));
     expect(field()).toHaveFocus();
     expect(field()).toHaveValue("");
     submit("1970-01-01 00:30");
-    rejectMultiline(field(), "paste", "1970-01-01 00:30\n");
+    rejectEdit(field(), "paste", "1970-01-01 00:30\n");
     await act(async () => stale.resolve());
     expect(field()).toHaveAccessibleDescription(/请输入有效的分钟/);
     fireEvent.keyDown(field(), { key: "Escape" });
@@ -8058,6 +8111,29 @@ describe("desktop investigation", () => {
     expect(invoke.mock.calls.slice(before)).toEqual(
       [0, 60, 1800].map((start) => ["locate_minute", { id: doc.id, start }]),
     );
+  });
+
+  it("ignores a late minute lookup after an overlong edit and accepts a retry", async () => {
+    const late = deferred<unknown>();
+    const { field, submit, requests } = await openLocator((start) =>
+      start === 60 ? late.promise : hit(earlier),
+    );
+    submit("1970-01-01 00:01");
+    rejectEdit(field(), "paste", "1".repeat(25));
+    fireEvent.submit(field().closest("form")!);
+    await act(async () => late.resolve(hit(later)));
+    expect(field()).toHaveAccessibleDescription(/请输入有效的分钟/);
+    expect(requests("timeline_page")).toHaveLength(1);
+    submit("1969-12-31 23:59");
+    expect(
+      await screen.findByRole("button", {
+        name: /^1969-12-31 23:59/,
+        pressed: true,
+      }),
+    ).toHaveFocus();
+    expect(requests("locate_minute").map(({ start }) => start)).toEqual([
+      60, -60,
+    ]);
   });
 
   it("keeps UTC evidence through repeated, invalid and missing minute lookups until an explicit choice", async () => {
@@ -8507,6 +8583,8 @@ describe("desktop investigation", () => {
     const reads = invoke.mock.calls.length;
     rejectNumber(screen.getByLabelText("时间线页码"), "1", "beforeinput");
     rejectNumber(screen.getByLabelText("模式页码"), "1", "paste");
+    rejectNumber(screen.getByLabelText("时间线页码"), "1", "paste", "2🚀");
+    rejectNumber(screen.getByLabelText("模式页码"), "1", "beforeinput", "2🚀");
     jump("模式", "1");
     jump("时间线", "1");
     expect(screen.getByLabelText("日志原文")).toBeVisible();

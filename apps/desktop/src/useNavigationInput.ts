@@ -13,12 +13,22 @@ export function useNavigationInput(reject: () => void) {
   useLayoutEffect(() => {
     const field = input.current;
     if (!field) return;
-    function check(event: Event, text: string | null | undefined) {
-      if (text && /[\r\n]/.test(text)) {
+    // The browser can drop a whole surrogate pair when only one code unit
+    // fits, leaving a valid destination. Count the edit before truncation.
+    const check = (event: Event, text: string | null | undefined) => {
+      if (!text) return;
+      const { maxLength, selectionStart, selectionEnd } = field;
+      const selected = (selectionEnd ?? 0) - (selectionStart ?? 0);
+      if (
+        (event.cancelable &&
+          maxLength >= 0 &&
+          field.value.length - selected + text.length > maxLength) ||
+        /[\r\n]/.test(text)
+      ) {
         event.preventDefault();
         reject();
       }
-    }
+    };
     const insert = (event: InputEvent) => check(event, event.data);
     const paste = (event: ClipboardEvent) =>
       check(event, event.clipboardData?.getData("text/plain"));
