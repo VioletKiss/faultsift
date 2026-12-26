@@ -96,6 +96,24 @@ async function closeSession(
   return "unknown";
 }
 
+function restoreOrigin(origin: HTMLElement | null, preventScroll?: boolean) {
+  if (origin === document.activeElement) return;
+  if (!(origin instanceof HTMLInputElement)) {
+    origin?.focus({ preventScroll });
+    return;
+  }
+  // Navigation fields select all on focus. Read the live range just before
+  // returning so a newer edit made during the open also survives.
+  const {
+    selectionStart: start,
+    selectionEnd: end,
+    selectionDirection,
+  } = origin;
+  origin.focus({ preventScroll });
+  if (document.activeElement === origin && start !== null && end !== null)
+    origin.setSelectionRange(start, end, selectionDirection ?? undefined);
+}
+
 export default function App() {
   const [profile, setProfile] = useState<Profile>("springModern");
   const [session, setSession] = useState<Session>(null),
@@ -171,7 +189,7 @@ export default function App() {
     ) {
       // The picker or worker was cancelled. The original control may have
       // disappeared while a page loaded or the old session became stale.
-      start.origin?.focus({ preventScroll: start.preserveScroll });
+      restoreOrigin(start.origin, start.preserveScroll);
       if (document.activeElement === document.body) openButton.current?.focus();
       restored.current = document.activeElement !== focused;
     }

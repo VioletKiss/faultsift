@@ -10981,6 +10981,92 @@ describe("desktop investigation", () => {
     },
   );
 
+  it.each([
+    ["文件字节偏移", "dismiss", "307", 1, 2, "backward", "357"],
+    [
+      "定位分钟（日志本地时间）",
+      "cancel",
+      "1970-01-01 00:7",
+      14,
+      14,
+      "none",
+      "1970-01-01 00:57",
+    ],
+    ["样本段号", "revisit", "307", 0, 1, "forward", "507"],
+  ] as const)(
+    "resumes the latest Ctrl+O edit after cancellation in %s",
+    async (label, action, value, start, end, direction, edited) => {
+      const invoke = await openScopedSample(() => ({
+        ...evidence,
+        sampleEndPage: 399,
+      }));
+      const field = screen.getByLabelText<HTMLInputElement>(label);
+      const registration = deferred<void>(),
+        result = deferred<null>();
+      invoke
+        .mockClear()
+        .mockImplementationOnce(() => registration.promise)
+        .mockImplementationOnce(() => result.promise);
+      field.focus();
+      fireEvent.change(field, { target: { value: value.slice(0, -1) } });
+      fireEvent.keyDown(field, { ctrlKey: true, key: "o" });
+      fireEvent.change(field, { target: { value } });
+      if (action === "revisit") field.setSelectionRange(1, 2, "backward");
+      else field.setSelectionRange(start, end, direction);
+      await act(async () => registration.resolve());
+      const cancel = screen.getByRole("button", { name: "取消" });
+      expect(cancel).toHaveFocus();
+      if (action === "revisit") {
+        field.focus();
+        field.setSelectionRange(start, end, direction);
+        cancel.focus();
+      }
+      if (action !== "dismiss") fireEvent.click(cancel);
+      await act(async () => result.resolve(null));
+      expect(field).toHaveFocus();
+      expect(field).toHaveValue(value);
+      expect(field.selectionStart).toBe(start);
+      expect(field.selectionEnd).toBe(end);
+      expect(field.selectionDirection).toBe(direction);
+      field.setRangeText("5");
+      expect(field).toHaveValue(edited);
+      field.blur();
+      field.focus();
+      expect(field.selectionStart).toBe(0);
+      expect(field.selectionEnd).toBe(field.value.length);
+      expect(
+        invoke.mock.calls
+          .map(([cmd]) => cmd)
+          .filter((cmd) => cmd !== "open_progress"),
+      ).toEqual(
+        action === "dismiss"
+          ? ["begin_open", "open_log"]
+          : ["begin_open", "open_log", "cancel_open"],
+      );
+    },
+  );
+
+  it("returns Ctrl+O focus to the scale checkbox without editing it", async () => {
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") return { ...timeline, total: 17 };
+      if (cmd === "pattern_page") return patterns;
+    });
+    render(<App />);
+    openFile();
+    const field = await screen.findByRole("checkbox", { name: "按本页缩放" });
+    field.focus();
+    const result = deferred<null>();
+    invoke
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(() => result.promise);
+    fireEvent.keyDown(field, { ctrlKey: true, key: "o" });
+    expect(await screen.findByRole("button", { name: "取消" })).toHaveFocus();
+    await act(async () => result.resolve(null));
+    expect(field).toHaveFocus();
+    expect(field).not.toBeChecked();
+  });
+
   it.each(["close", "page", "input", "moved"])(
     "does not pass the held cancel key to the restored Ctrl+O origin (%s)",
     async (kind) => {
