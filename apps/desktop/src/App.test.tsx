@@ -10,6 +10,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import type { Group, Progress, Summary } from "./api";
+import profileLines from "./test/profile-examples.txt?raw";
 
 const zeroGrouping = {
   eligible: "0",
@@ -11219,30 +11220,22 @@ describe("desktop investigation", () => {
     const details = summary.closest("details")!;
     expect(details).not.toHaveAttribute("open");
     fireEvent.click(summary);
-    function expectExample(label: string, line: string) {
+    // The desktop Rust test opens these same rows. Preserve level padding.
+    const lines = profileLines.replace(/\r?\n$/, "").split(/\r?\n/);
+    const profiles = [
+      ["springModern", "Spring Boot Modern"],
+      ["springClassic", "Spring Boot Classic"],
+      ["logback", "Logback"],
+      ["log4j2", "Log4j2"],
+    ] as const;
+    expect(lines).toHaveLength(profiles.length);
+    for (const [index, [value, label]] of profiles.entries()) {
+      if (index > 0) fireEvent.change(selector, { target: { value } });
+      expect(selector).toHaveValue(value);
       expect(details).toHaveAttribute("open");
       expect(summary.textContent).toBe(`${prefix}${label} 格式示例`);
-      expect(details.querySelector("code")?.textContent).toBe(line);
+      expect(details.querySelector("code")?.textContent).toBe(lines[index]);
     }
-    expectExample(
-      "Spring Boot Modern",
-      "2026-09-03T10:15:20.123Z  WARN [ctx] 1 --- [app] [main] com.example.orders.PaymentTimeoutHandler : timeout",
-    );
-    fireEvent.change(selector, { target: { value: "springClassic" } });
-    expectExample(
-      "Spring Boot Classic",
-      "2026-09-03 10:15:20.123  WARN 1 --- [main] com.example.orders.PaymentTimeoutHandler : timeout",
-    );
-    fireEvent.change(selector, { target: { value: "logback" } });
-    expectExample(
-      "Logback",
-      "2026-09-03 10:15:20,123 [main] WARN  Pay - timeout",
-    );
-    fireEvent.change(selector, { target: { value: "log4j2" } });
-    expectExample(
-      "Log4j2",
-      "2026-09-03 10:15:20.123 [main] WARN  Pay - timeout",
-    );
     fireEvent.click(summary);
     expect(details).not.toHaveAttribute("open");
   }

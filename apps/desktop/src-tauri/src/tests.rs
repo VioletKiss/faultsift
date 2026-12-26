@@ -621,6 +621,56 @@ fn summary_identifies_the_profile_used_to_parse_the_document() {
 }
 
 #[test]
+fn displayed_profile_examples_link_one_warn_to_the_complete_source_sample() {
+    // 2026-09-03 10:15 on the selected profile's time axis.
+    const MINUTE: i64 = 1_788_430_500;
+    let spring = "com.example.orders.PaymentTimeoutHandler";
+    let cases = [
+        (Profile::SpringModern, "springModern", true, spring),
+        (Profile::SpringClassic, "springClassic", false, spring),
+        (Profile::Logback, "logback", false, "Pay"),
+        (Profile::Log4j2, "log4j2", false, "Pay"),
+    ];
+    let examples = include_str!("../../src/test/profile-examples.txt").lines();
+    assert_eq!(examples.clone().count(), cases.len());
+    for ((profile, name, utc, logger), line) in cases.into_iter().zip(examples) {
+        for ending in ["\n", "\r\n", ""] {
+            let log = format!("{line}{ending}");
+            let file = Fixture::new(log.as_bytes());
+            let doc = Document::open(&file.0, profile, &OpenJob::default()).unwrap();
+            let summary = tauri::ipc::InvokeError::from(doc.summary("1".into())).0;
+            assert_eq!(summary["profile"], name);
+            assert_eq!(summary["utc"], utc, "{name}");
+            assert_eq!(summary["events"], "1", "{name}");
+            assert_eq!(summary["groups"], 1, "{name} {ending:?}");
+            assert_eq!(summary["noHeaders"], false, "{name}");
+
+            let buckets = tauri::ipc::InvokeError::from(doc.buckets(0).unwrap()).0;
+            assert_eq!(buckets["total"], 1, "{name}");
+            let bucket = &buckets["rows"][0];
+            assert_eq!(bucket["start"], MINUTE);
+            assert_eq!(bucket["warn"], "1");
+            assert_eq!(bucket["error"], "0");
+            assert_eq!(bucket["patterns"], "1");
+
+            let groups = tauri::ipc::InvokeError::from(doc.groups(Some(MINUTE), 0).unwrap()).0;
+            assert_eq!(groups["total"], 1);
+            let group = &groups["rows"][0];
+            assert_eq!(group["index"], 0);
+            assert_eq!(group["count"], "1");
+            assert_eq!(group["logger"], logger);
+            assert_eq!(group["message"], "timeout");
+
+            let sample = doc.evidence(0, Sample::First, 0).unwrap();
+            assert_eq!(sample.bytes, log.as_bytes());
+            assert_eq!(sample.sample_start, "0");
+            assert_eq!(sample.sample_end, log.len().to_string());
+            assert_eq!(sample.selected_start..sample.selected_end, 0..log.len());
+        }
+    }
+}
+
+#[test]
 fn summary_flags_only_nonempty_all_fallback_results() {
     let info = row(0, "L", "started").replace("ERROR", " INFO");
     let malformed = info.replace("1970-01-01", "1970-02-30");
