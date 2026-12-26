@@ -9342,6 +9342,183 @@ describe("desktop investigation", () => {
     },
   );
 
+  async function replacementByte(y: number, last = false) {
+    const invoke = await openScopedSample(() => evidence);
+    vi.stubGlobal("innerHeight", 520);
+    vi.stubGlobal("innerWidth", last ? 959 : 960);
+    locateByte("0");
+    const pane = screen.getByLabelText("日志原文");
+    const marker = pane.querySelector("[data-byte-target]")!;
+    const status = within(byteField().closest("form")!).getByRole("status");
+    const sticky = () => {
+      const bar = document.querySelector(".replacement-progress");
+      if (!bar) return 0;
+      return (last ? 94 : 70) + (bar.querySelector('[role="alert"]') ? 64 : 0);
+    };
+    const computed = window.getComputedStyle;
+    vi.stubGlobal("getComputedStyle", (node: Element, pseudo?: string) => {
+      const style = computed(node, pseudo);
+      if (node === document.documentElement)
+        style.scrollPaddingTop = `${sticky()}px`;
+      return style;
+    });
+    const shift = vi.fn((_x: number, dy: number) => {
+      y -= dy;
+    });
+    vi.stubGlobal("scrollBy", shift);
+    // At the last row the marker starts 17 px above the bottom. Shortening
+    // the pane alone leaves it below the new edge until the reader scrolls.
+    const gap = last ? 203 : 170;
+    status.getBoundingClientRect = () => new DOMRect(0, y, 460, 35);
+    pane.getBoundingClientRect = () => {
+      const space = parseFloat(
+        pane.style.getPropertyValue("--byte-status-space"),
+      );
+      const height = Math.max(100, Math.min(330, innerHeight - (space || 0)));
+      return new DOMRect(0, y + gap, 460, height);
+    };
+    const row = last ? 285 : 32;
+    marker.getBoundingClientRect = () =>
+      new DOMRect(0, y + gap + row + 140 - pane.scrollTop, 16, 15);
+    locateByte("00");
+    fireEvent.click(screen.getByRole("button", { name: "跳到标记" }));
+    pane.scrollTop = 140;
+    expect(pane).toHaveFocus();
+    const result = deferred<null>();
+    invoke.mockClear().mockImplementation(async (cmd) => {
+      if (cmd === "open_log") return result.promise;
+      if (cmd === "open_progress") return { scanned: "1", total: "2" };
+      if (cmd === "cancel_open") throw temporary;
+    });
+    vi.useFakeTimers();
+    const open = () =>
+      fireEvent.keyDown(document.activeElement!, { ctrlKey: true, key: "o" });
+    return { pane, marker, status, sticky, shift, result, open, invoke };
+  }
+
+  it.each(["registration", "failure only", "last row"])(
+    "keeps the byte readout clear of replacement feedback (%s)",
+    async (scenario) => {
+      const last = scenario === "last row";
+      const y = last ? 0.25 : scenario === "failure only" ? 95 : 9.25;
+      const reader = await replacementByte(y, last);
+      const { pane, marker, shift, invoke } = reader;
+      const original = pane.getBoundingClientRect();
+      const expectPair = () => {
+        expect(
+          reader.status.getBoundingClientRect().top,
+        ).toBeGreaterThanOrEqual(reader.sticky());
+        const box = pane.getBoundingClientRect();
+        const byte = marker.getBoundingClientRect();
+        expect(byte.top - 2).toBeGreaterThanOrEqual(box.top);
+        expect(byte.bottom + 2).toBeLessThanOrEqual(Math.min(520, box.bottom));
+        if (last) expect(box.height).toBeLessThan(original.height);
+        else {
+          expect(box.height).toBe(original.height);
+          expect(pane.scrollTop).toBe(140);
+        }
+      };
+      await act(async () => reader.open());
+      const cancel = screen.getByRole("button", { name: "取消" });
+      expect(cancel).toHaveFocus();
+      expectPair();
+      const shifts = scenario === "failure only" ? 0 : 1;
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      expect(shift).toHaveBeenCalledTimes(shifts);
+      for (let retry = 0; retry < 2; retry++) {
+        await act(async () => fireEvent.click(cancel));
+        expect(screen.getByText(/取消失败，可重试/)).toBeVisible();
+        expect(cancel).toHaveFocus();
+        expectPair();
+        expect(shift).toHaveBeenCalledTimes(shifts + 1);
+      }
+      invoke.mockResolvedValueOnce(undefined);
+      await act(async () => fireEvent.click(cancel));
+      expect(cancel).toBeDisabled();
+      const focus = vi.spyOn(pane, "focus");
+      await act(async () => reader.result.resolve(null));
+      expect(pane).toHaveFocus();
+      // Native focus would round a fractional pane bottom into another
+      // window scroll and clip the readout on the next Ctrl+O.
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+      focus.mockRestore();
+      const restored = pane.getBoundingClientRect();
+      expect(restored.top).toBe(original.top);
+      expect(restored.height).toBe(original.height);
+      expect(pane.scrollTop).toBe(140);
+      expect(pane.querySelector("[data-byte-target]")).toBe(marker);
+      expect(byteField()).toHaveValue("00");
+      expect(byteField()).toHaveAttribute("aria-invalid", "true");
+      expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+        "begin_open",
+        "open_log",
+        "open_progress",
+        "cancel_open",
+        "cancel_open",
+        "cancel_open",
+      ]);
+    },
+  );
+
+  it.each([
+    "other origin",
+    "selection",
+    "no room",
+    "scrolled status",
+    "scrolled marker",
+    "later focus",
+    "later scroll",
+    "scrolled up",
+  ])("leaves the reader alone during replacement (%s)", async (scenario) => {
+    const { pane, marker, shift, result, open, invoke } = await replacementByte(
+      scenario.startsWith("later") ? 95 : 10,
+    );
+    const selection = window.getSelection()!;
+    if (scenario === "selection") selection.selectAllChildren(marker);
+    if (scenario === "no room") vi.stubGlobal("innerHeight", 237);
+    if (scenario === "other origin") byteField().focus();
+    const registration = deferred<void>();
+    invoke.mockImplementationOnce(() => registration.promise);
+    open();
+    if (scenario === "scrolled status") {
+      shift(0, 15);
+      shift.mockClear();
+    }
+    if (scenario === "scrolled marker") pane.scrollTop = 210;
+    await act(async () => registration.resolve());
+    const cancel = screen.getByRole("button", { name: "取消" });
+    if (scenario === "scrolled up") {
+      shift(0, -400);
+      shift.mockClear();
+    }
+    if (scenario === "later scroll") pane.scrollTop += 10;
+    const scroll = pane.scrollTop;
+    await act(async () => {
+      fireEvent.click(cancel);
+      if (scenario === "later focus") byteField().focus();
+    });
+    expect(screen.getByText(/取消失败，可重试/)).toBeVisible();
+    expect(scenario === "later focus" ? byteField() : cancel).toHaveFocus();
+    if (scenario === "no room") {
+      expect(marker.getBoundingClientRect().top - 2).toBeGreaterThanOrEqual(
+        pane.getBoundingClientRect().top,
+      );
+      expect(marker.getBoundingClientRect().bottom + 2).toBeLessThanOrEqual(
+        innerHeight,
+      );
+    }
+    const focus = vi.spyOn(pane, "focus");
+    await act(async () => result.resolve(null));
+    if (scenario === "scrolled up") {
+      expect(pane).toHaveFocus();
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    }
+    focus.mockRestore();
+    expect(shift).not.toHaveBeenCalled();
+    expect(pane.scrollTop).toBe(scroll);
+    selection.removeAllRanges();
+  });
+
   it("keeps one replacement banner and its cancellation error with the retained reader", async () => {
     const invoke = await openScopedSample(() => evidence);
     const source = screen.getByLabelText("日志原文");

@@ -7,7 +7,7 @@ import {
   useState,
 } from "react";
 import { call, desktopFailure, type Profile, type Summary } from "./api";
-import { Investigation } from "./Investigation";
+import { Investigation, replacementReadout } from "./Investigation";
 import { OpenProgress } from "./OpenProgress";
 import { preventRepeatedEnter } from "./useNavigationInput";
 import "./App.css";
@@ -23,7 +23,10 @@ export default function App() {
   const [profile, setProfile] = useState<Profile>("springModern");
   const [doc, setDoc] = useState<Summary | null>(null),
     [operation, setOperation] = useState<"open" | "close" | null>(null),
-    [registered, setRegistered] = useState<string | null>(null),
+    [registered, setRegistered] = useState<{
+      request: string;
+      readout: ReturnType<typeof replacementReadout>;
+    } | null>(null),
     [error, setError] = useState<{
       operation: "open" | "close";
       message: string;
@@ -41,6 +44,7 @@ export default function App() {
   const opening = useRef<{
     origin: HTMLElement | null;
     initial: Element | null;
+    preserveScroll?: boolean;
   } | null>(null);
   useLayoutEffect(() => {
     const start = opening.current;
@@ -50,8 +54,18 @@ export default function App() {
         registered &&
         start &&
         (focused === document.body || focused === start.initial)
-      )
-        cancelButton.current?.focus({ preventScroll: doc !== null });
+      ) {
+        const { readout } = registered;
+        const button = cancelButton.current;
+        readout?.fit();
+        button?.focus({ preventScroll: doc !== null });
+        return () => {
+          const active = document.activeElement;
+          start.preserveScroll = readout?.restore(
+            active === button || active === document.body,
+          );
+        };
+      }
       return;
     }
     opening.current = null;
@@ -65,7 +79,7 @@ export default function App() {
     ) {
       // The picker or worker was cancelled. The original control may have
       // disappeared while a page loaded or the old session became stale.
-      start.origin?.focus();
+      start.origin?.focus({ preventScroll: start.preserveScroll });
       if (document.activeElement === document.body) openButton.current?.focus();
       restored.current = document.activeElement !== focused;
     }
@@ -87,7 +101,10 @@ export default function App() {
       setError(null);
       try {
         await call("begin_open", { request });
-        setRegistered(request);
+        setRegistered({
+          request,
+          readout: event ? undefined : replacementReadout(initial),
+        });
         const next = await call("open_log", { request, profile });
         if (next) setDoc(next);
       } catch (e) {
@@ -244,8 +261,9 @@ export default function App() {
       </header>
       {registered && (
         <OpenProgress
-          key={registered}
-          request={registered}
+          key={registered.request}
+          request={registered.request}
+          onCancelFailure={registered.readout?.fit}
           replacing={doc !== null}
           cancelButton={cancelButton}
         />

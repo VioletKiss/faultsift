@@ -1845,6 +1845,17 @@ function containsByte(data: Evidence, offset: string) {
 function byteStatus(source: HTMLPreElement) {
   return source.parentElement?.querySelector('.byte-jump [role="status"]');
 }
+function reserveByteStatus(
+  source: HTMLPreElement,
+  status: Element,
+  top: number,
+) {
+  const space =
+    top +
+    source.getBoundingClientRect().top -
+    status.getBoundingClientRect().top;
+  source.style.setProperty("--byte-status-space", `${Math.ceil(space)}px`);
+}
 function revealSource(
   source: HTMLPreElement | null,
   target: SourceTarget,
@@ -1856,11 +1867,7 @@ function revealSource(
   if (status) {
     // At the last byte there is no inner scroll left to make room for
     // the readout. Size the pane before positioning the marker.
-    const space =
-      top +
-      source.getBoundingClientRect().top -
-      status.getBoundingClientRect().top;
-    source.style.setProperty("--byte-status-space", `${Math.ceil(space)}px`);
+    reserveByteStatus(source, status, top);
   }
   let mark: Element | null = null;
   if (target === "segment") {
@@ -1929,6 +1936,80 @@ function revealByteStatus(
   window.scrollBy(0, -clipped);
   return true;
 }
+
+// Snapshot the pair before the sticky banner takes focus. Native scroll
+// anchoring can change scrollY without moving the readout on screen.
+export function replacementReadout(source: Element | null) {
+  if (!(source instanceof HTMLPreElement)) return;
+  const anchor = visibleByte(source);
+  const status = byteStatus(source);
+  if (!anchor || !status || window.getSelection()?.isCollapsed === false)
+    return;
+  const { marker } = anchor;
+  const position = () => ({
+    y: status.getBoundingClientRect().top,
+    scroll: source.scrollTop,
+    space: source.style.getPropertyValue("--byte-status-space"),
+  });
+  const original = position();
+  if (original.y < viewportTop()) return;
+  const { innerWidth, innerHeight } = window;
+  let last = original;
+  const current = () =>
+    status.isConnected &&
+    source.contains(marker) &&
+    source.style.getPropertyValue("--byte-status-space") === last.space;
+  const unchanged = () =>
+    window.innerWidth === innerWidth &&
+    window.innerHeight === innerHeight &&
+    window.getSelection()?.isCollapsed !== false &&
+    source.scrollTop === last.scroll &&
+    Math.abs(status.getBoundingClientRect().top - last.y) <= 1;
+
+  return {
+    fit() {
+      if (!current() || !unchanged()) return;
+      if (last === original && document.activeElement !== source) return;
+      const top = viewportTop();
+      if (!revealByteStatus(source, status, top)) {
+        // At the end of the page make room without jumping or focusing
+        // the reader. Move only the portion clipped by the shorter pane.
+        reserveByteStatus(source, status, top);
+        const shift = Math.ceil(top - status.getBoundingClientRect().top);
+        const pane = source.getBoundingClientRect();
+        const byte = marker.getBoundingClientRect();
+        const excess = Math.ceil(
+          byte.bottom + 4 - Math.min(pane.bottom, innerHeight - shift),
+        );
+        if (byte.top - excess - 2 < pane.top) {
+          // A very tall readout would push the byte above the pane.
+          source.style.setProperty("--byte-status-space", last.space);
+          return;
+        }
+        if (excess > 0) source.scrollTop += excess;
+        revealByteStatus(source, status, top);
+      }
+      last = position();
+    },
+    restore(ownsFocus: boolean) {
+      if (last === original || !current()) return;
+      const resume = ownsFocus && unchanged();
+      if (last.space !== original.space)
+        source.style.setProperty("--byte-status-space", original.space);
+      if (resume) {
+        source.scrollTop = original.scroll;
+        const delta = Math.round(
+          status.getBoundingClientRect().top - original.y,
+        );
+        if (delta) window.scrollBy(0, delta);
+      }
+      // Native focus scrolling would undo either the restoration above
+      // or the user's deliberate scroll while Cancel had focus.
+      return ownsFocus;
+    },
+  };
+}
+
 function followByteOnResize(pane: HTMLPreElement) {
   const status = byteStatus(pane);
   const reveal = () => revealSource(pane, "byte", true);

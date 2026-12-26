@@ -14,10 +14,12 @@ const pollMs = 200;
 // A keyed instance lives exactly as long as its registered open request.
 export function OpenProgress({
   request,
+  onCancelFailure,
   replacing,
   cancelButton,
 }: {
   request: string;
+  onCancelFailure?: () => void;
   replacing: boolean;
   cancelButton: RefObject<HTMLButtonElement | null>;
 }) {
@@ -30,9 +32,13 @@ export function OpenProgress({
   useLayoutEffect(() => {
     // The replacement button is already in view. Native focus scrolling
     // would move the retained evidence when cancellation fails.
-    if (error && document.activeElement === document.body)
+    if (!error) return;
+    const focused = document.activeElement;
+    if (focused === cancelButton.current || focused === document.body)
+      onCancelFailure?.();
+    if (focused === document.body)
       cancelButton.current?.focus({ preventScroll: replacing });
-  }, [error, cancelButton, replacing]);
+  }, [error, cancelButton, replacing, onCancelFailure]);
 
   useEffect(() => {
     let disposed = false;
