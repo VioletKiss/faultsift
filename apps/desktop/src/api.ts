@@ -98,18 +98,20 @@ export type ExceptionClass = {
 };
 export type ClassKind = "primary" | "cause";
 type PreviewRange = { start: string; end: string; truncated: boolean };
-type PreviewDirection = { offset: string; codePoint: number };
+export type PreviewCharacter = { offset: string; codePoint: number };
 export type Group = {
   index: number;
   firstMinute: number | null;
   logger: string;
   loggerRange: PreviewRange | null;
   loggerInvalidByte?: string;
-  loggerDirection?: PreviewDirection;
+  loggerDirection?: PreviewCharacter;
+  loggerSpecial?: PreviewCharacter;
   message: string;
   messageRange: PreviewRange | null;
   messageInvalidByte?: string;
-  messageDirection?: PreviewDirection;
+  messageDirection?: PreviewCharacter;
+  messageSpecial?: PreviewCharacter;
   exception: {
     primary: ExceptionClass | null;
     cause: ExceptionClass | null;

@@ -181,13 +181,17 @@ pub(crate) struct Group {
     #[serde(skip_serializing_if = "Option::is_none")]
     logger_invalid_byte: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    logger_direction: Option<PreviewDirection>,
+    logger_direction: Option<PreviewControl>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    logger_special: Option<PreviewControl>,
     pub message: String,
     message_range: Option<PreviewRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
     message_invalid_byte: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    message_direction: Option<PreviewDirection>,
+    message_direction: Option<PreviewControl>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_special: Option<PreviewControl>,
     exception: Option<ExceptionPreview>,
     count: String,
     global: String,
@@ -196,11 +200,12 @@ pub(crate) struct Group {
 struct Preview {
     text: String,
     invalid_byte: Option<u64>,
-    direction: Option<PreviewDirection>,
+    direction: Option<PreviewControl>,
+    special: Option<PreviewControl>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PreviewDirection {
+struct PreviewControl {
     offset: String,
     code_point: u32,
 }
@@ -501,7 +506,7 @@ impl Document {
         };
         let mut buf = vec![0; n];
         self.snapshot.read_at(r.offset(), &mut buf)?;
-        let direction = preview_direction(&buf, r.offset().get());
+        let (direction, special) = preview_controls(&buf, r.offset().get());
         let (mut text, invalid_byte) = match String::from_utf8(buf) {
             Ok(text) => (text, None),
             Err(error) => {
@@ -518,6 +523,7 @@ impl Document {
             text,
             invalid_byte,
             direction,
+            special,
         })
     }
     fn class_preview(
@@ -566,12 +572,14 @@ impl Document {
                 logger_range: preview_range(logger, LOGGER_PREVIEW_BYTES),
                 logger_invalid_byte: logger_preview.invalid_byte.map(|offset| offset.to_string()),
                 logger_direction: logger_preview.direction,
+                logger_special: logger_preview.special,
                 message: message_preview.text,
                 message_range: preview_range(message, PREVIEW_BYTES),
                 message_invalid_byte: message_preview
                     .invalid_byte
                     .map(|offset| offset.to_string()),
                 message_direction: message_preview.direction,
+                message_special: message_preview.special,
                 exception: match status {
                     ExceptionStatus::None => None,
                     ExceptionStatus::Recognized | ExceptionStatus::Partial => {
@@ -813,25 +821,39 @@ fn is_direction_control(ch: char) -> bool {
     )
 }
 
-fn preview_direction(bytes: &[u8], mut start: u64) -> Option<PreviewDirection> {
-    if bytes.is_ascii() {
-        return None;
-    }
+// Match the special character labels in Investigation.tsx, including ASCII controls.
+fn is_preview_special(ch: char) -> bool {
+    (ch.is_control() && ch != '\t') || matches!(ch, '\u{ad}' | '\u{200b}' | '\u{2060}' | '\u{feff}')
+}
+
+fn preview_controls(
+    bytes: &[u8],
+    mut start: u64,
+) -> (Option<PreviewControl>, Option<PreviewControl>) {
+    let mut direction = None;
+    let mut special = None;
     for chunk in bytes.utf8_chunks() {
         let valid = chunk.valid();
-        if let Some((offset, ch)) = valid
-            .char_indices()
-            .find(|&(_, ch)| is_direction_control(ch))
-        {
-            return Some(PreviewDirection {
+        for (offset, ch) in valid.char_indices() {
+            let target = if direction.is_none() && is_direction_control(ch) {
+                &mut direction
+            } else if special.is_none() && is_preview_special(ch) {
+                &mut special
+            } else {
+                continue;
+            };
+            *target = Some(PreviewControl {
                 offset: (start + offset as u64).to_string(),
                 code_point: u32::from(ch),
             });
+            if direction.is_some() && special.is_some() {
+                return (direction, special);
+            }
         }
         // Advance within the checked field range by original bytes, including malformed ones.
         start += (valid.len() + chunk.invalid().len()) as u64;
     }
-    None
+    (direction, special)
 }
 
 // Use byte indices in the adjusted page. A lossy string would shift offsets
@@ -972,10 +994,31 @@ mod tests {
     }
 
     #[test]
-    fn preview_direction_preserves_large_offsets_across_malformed_chunks() {
-        let direction = preview_direction(b"\xff\xe2\x82!\xe2\x80\xae", (1 << 53) + 1).unwrap();
+    fn preview_controls_preserve_large_offsets_across_malformed_chunks() {
+        let (direction, special) =
+            preview_controls(b"\xff\xe2\x82!\xe2\x80\xae\x80\0", (1 << 53) + 1);
+        let direction = direction.unwrap();
         assert_eq!(direction.offset, "9007199254740997");
         assert_eq!(direction.code_point, 0x202e);
+        let special = special.unwrap();
+        assert_eq!(special.offset, "9007199254741001");
+        assert_eq!(special.code_point, 0);
+    }
+
+    #[test]
+    fn preview_specials_cover_the_68_displayed_code_points() {
+        for code in (0..=8)
+            .chain(10..=31)
+            .chain(127..=159)
+            .chain([0xad, 0x200b, 0x2060, 0xfeff])
+        {
+            let text = format!("\t{}!\x1b", char::from_u32(code).unwrap());
+            let (direction, special) = preview_controls(text.as_bytes(), 10);
+            assert!(direction.is_none());
+            let special = special.unwrap();
+            assert_eq!(special.offset, "11");
+            assert_eq!(special.code_point, code);
+        }
     }
 
     #[test]

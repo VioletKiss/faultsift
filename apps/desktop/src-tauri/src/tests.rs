@@ -1757,7 +1757,7 @@ fn logger_ranges_distinguish_shared_previews_and_follow_the_global_first_event()
 #[test]
 fn preview_directions_identify_only_real_controls_in_log4j2_fields() {
     let header = "1970-01-01 00:00:00.000 [main] ERROR ";
-    let mut file = format!("{header}שלום - عربي U+202E \\u202e").into_bytes();
+    let mut file = format!("{header}שלום\u{200c} - عربي U+202E \\u202e\t[U+200B] 👩‍💻").into_bytes();
     file.extend_from_slice(b"\xe2\x80\xff\xae\n");
     let mut offsets = Vec::new();
     for code in BIDI_CONTROLS {
@@ -1773,6 +1773,10 @@ fn preview_directions_identify_only_real_controls_in_log4j2_fields() {
     assert_eq!(page["total"], 13);
     assert!(rows[0].get("loggerDirection").is_none());
     assert!(rows[0].get("messageDirection").is_none());
+    for group in rows.as_array().unwrap() {
+        assert!(group.get("loggerSpecial").is_none());
+        assert!(group.get("messageSpecial").is_none());
+    }
     for (i, (logger, message)) in offsets.into_iter().enumerate() {
         let group = &rows[i + 1];
         for (field, offset) in [("loggerDirection", logger), ("messageDirection", message)] {
@@ -1784,7 +1788,31 @@ fn preview_directions_identify_only_real_controls_in_log4j2_fields() {
 }
 
 #[test]
-fn preview_directions_keep_first_sample_offsets_after_invalid_bytes_and_page_splits() {
+fn preview_specials_locate_nul_and_a_log4j2_message_across_a_page_cut() {
+    let header = "1970-01-01 00:00:00.000 [";
+    let fields = "] ERROR a\0\x1b - 🙂";
+    let thread = "t".repeat(8191 - header.len() - fields.len());
+    let log = format!("{header}{thread}{fields}\u{feff}\u{2060}\n");
+    let f = Fixture::new(log.as_bytes());
+    let d = Document::open(&f.0, Profile::Log4j2, &OpenJob::default()).unwrap();
+    let page = tauri::ipc::InvokeError::from(d.groups(None, 0).unwrap()).0;
+    let row = &page["rows"][0];
+    assert_eq!(
+        row["loggerSpecial"]["offset"],
+        log.find('\0').unwrap().to_string()
+    );
+    assert_eq!(row["loggerSpecial"]["codePoint"], 0);
+    let special = &row["messageSpecial"];
+    assert_eq!(special["offset"], "8191");
+    assert_eq!(special["codePoint"], 0xfeff);
+    assert_eq!(special.as_object().unwrap().len(), 2);
+    let found = d.source_at_byte(0, Sample::First, "8191").unwrap();
+    assert_eq!(found.page, 1);
+    assert_eq!(found.evidence.bytes, log.as_bytes()[8191..]);
+}
+
+#[test]
+fn preview_controls_keep_first_sample_offsets_after_invalid_bytes_and_page_splits() {
     let header = "1970-01-01 00:00:00,000 [] ERROR ";
     let thread = "t".repeat(8191 - header.len() - 2);
     let mut file = Vec::new();
@@ -1793,15 +1821,15 @@ fn preview_directions_keep_first_sample_offsets_after_invalid_bytes_and_page_spl
             format!("1970-01-01 00:0{minute}:00,000 [{thread}] ERROR ").as_bytes(),
         );
         file.extend_from_slice(b"\xe2\x82");
-        file.extend_from_slice("\u{202e}\u{200f} - ".as_bytes());
+        file.extend_from_slice("\u{202e}\u{200f}\u{200b}\0 - ".as_bytes());
         file.extend_from_slice(b"\xff!");
-        file.extend_from_slice("界\u{061c}\u{2069}\n".as_bytes());
+        file.extend_from_slice("界\u{ad}\u{061c}\u{2069}\n".as_bytes());
     }
     let f = Fixture::new(&file);
     let d = Document::open(&f.0, Profile::Logback, &OpenJob::default()).unwrap();
     let page = tauri::ipc::InvokeError::from(d.groups(Some(60), 0).unwrap()).0;
     let group = &page["rows"][0];
-    let message = 8191 + "\u{202e}\u{200f} - ".len();
+    let message = 8191 + "\u{202e}\u{200f}\u{200b}\0 - ".len();
     assert_eq!(group["global"], "2");
     assert_eq!(group["loggerInvalidByte"], "8189");
     assert_eq!(group["messageInvalidByte"], message.to_string());
@@ -1809,9 +1837,16 @@ fn preview_directions_keep_first_sample_offsets_after_invalid_bytes_and_page_spl
     assert_eq!(group["loggerDirection"]["codePoint"], 0x202e);
     assert_eq!(
         group["messageDirection"]["offset"],
-        (message + 2 + "界".len()).to_string()
+        (message + 2 + "界\u{ad}".len()).to_string()
     );
     assert_eq!(group["messageDirection"]["codePoint"], 0x061c);
+    assert_eq!(group["loggerSpecial"]["offset"], "8197");
+    assert_eq!(group["loggerSpecial"]["codePoint"], 0x200b);
+    assert_eq!(
+        group["messageSpecial"]["offset"],
+        (message + 2 + "界".len()).to_string()
+    );
+    assert_eq!(group["messageSpecial"]["codePoint"], 0xad);
     let found = d.source_at_byte(0, Sample::First, "8191").unwrap();
     assert_eq!(found.page, 1);
     assert_eq!(found.evidence.direction_control.unwrap().index, 0);
@@ -1819,13 +1854,25 @@ fn preview_directions_keep_first_sample_offsets_after_invalid_bytes_and_page_spl
 }
 
 #[test]
-fn preview_directions_respect_both_utf8_aligned_caps() {
+fn preview_controls_respect_both_utf8_aligned_caps() {
+    check_preview_caps(
+        ("loggerDirection", '\u{202e}'),
+        ("messageDirection", '\u{200e}'),
+    );
+    check_preview_caps(
+        ("loggerSpecial", '\u{2060}'),
+        ("messageSpecial", '\u{200b}'),
+    );
+}
+
+fn check_preview_caps(logger_control: (&str, char), message_control: (&str, char)) {
     let mut log = String::new();
     for remaining in [3, 2, 1, 0] {
         let logger = "x".repeat(96 - remaining);
         let message = "y".repeat(192 - remaining);
         log.push_str(&format!(
-            "1970-01-01 00:00:00,000 [main] ERROR {logger}\u{202e}! - {message}\u{200e}!\n"
+            "1970-01-01 00:00:00,000 [main] ERROR {logger}{}! - {message}{}!\n",
+            logger_control.1, message_control.1
         ));
     }
     let f = Fixture::new(log.as_bytes());
@@ -1833,10 +1880,7 @@ fn preview_directions_respect_both_utf8_aligned_caps() {
     let page = tauri::ipc::InvokeError::from(d.groups(None, 0).unwrap()).0;
     let rows = page["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 4);
-    for (field, ch) in [
-        ("loggerDirection", '\u{202e}'),
-        ("messageDirection", '\u{200e}'),
-    ] {
+    for (field, ch) in [logger_control, message_control] {
         assert_eq!(rows[0][field]["offset"], log.find(ch).unwrap().to_string());
         assert!(rows[1..].iter().all(|group| group.get(field).is_none()));
     }

@@ -24,6 +24,7 @@ import {
   type Evidence,
   type Group,
   type Peak,
+  type PreviewCharacter,
   type Sample,
   type Summary,
 } from "./api";
@@ -2234,10 +2235,25 @@ function HeaderDetail({
   const range = logger ? group.loggerRange : group.messageRange;
   if (logger && !range) return null;
   const direction = logger ? group.loggerDirection : group.messageDirection;
-  const code = direction && unicodeLabel(direction.codePoint);
+  const special = logger ? group.loggerSpecial : group.messageSpecial;
   const label = logger ? "首个样本 Logger" : "首个样本消息";
   const locate = logger ? "定位首个样本 Logger " : "定位首个样本消息";
   const action = logger ? "Logger " : "消息";
+  function inspect(name: string, character?: PreviewCharacter) {
+    if (!character) return null;
+    const { offset, codePoint } = character;
+    const code = unicodeLabel(codePoint);
+    return (
+      <button
+        aria-label={`${name} · ${previewLabels[field]} · ${code}`}
+        title={`在十六进制中查看字节 ${offset}`}
+        onKeyDown={preventRepeatedEnter}
+        onClick={() => jump("byte", offset)}
+      >
+        {name} {code}
+      </button>
+    );
+  }
   return (
     <div className={`${field}-detail`} role="group" aria-label={label}>
       {range ? (
@@ -2268,16 +2284,8 @@ function HeaderDetail({
             field={field}
             locate={(offset) => jump("byte", offset)}
           />
-          {direction && (
-            <button
-              aria-label={`定位方向控制符 · ${previewLabels[field]} · ${code}`}
-              title={`在十六进制中查看字节 ${direction.offset}`}
-              onKeyDown={preventRepeatedEnter}
-              onClick={() => jump("byte", direction.offset)}
-            >
-              定位方向控制符 {code}
-            </button>
-          )}
+          {inspect("定位方向控制符", direction)}
+          {inspect("定位特殊字符", special)}
           {!logger && (
             <PreviewText
               field="detail"

@@ -2557,6 +2557,7 @@ describe("desktop investigation", () => {
     );
     const [row] = resultRows("故障模式列表");
     expect(screen.queryByRole("button", { name: /定位无效字节/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /定位特殊字符/ })).toBeNull();
     expect(row).toHaveAccessibleName(/消息含方向控制符 空白标记 U\+202E/);
     expect(row).toHaveTextContent("Logger 已截断 · 起始字节 0");
     expect(row).toHaveAccessibleName(
@@ -2817,6 +2818,83 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(calls);
   });
 
+  it("inspects the first special byte in each global preview alongside direction and encoding actions", async () => {
+    const row: Group = {
+      ...group,
+      logger: "L\0",
+      loggerRange: { start: "0", end: "2", truncated: false },
+      loggerSpecial: { offset: "1", codePoint: 0 },
+      message: "�\u202e\u200b\u2060",
+      messageRange: { start: "3", end: "13", truncated: false },
+      messageInvalidByte: "3",
+      messageDirection: { offset: "4", codePoint: 0x202e },
+      messageSpecial: { offset: "7", codePoint: 0x200b },
+    };
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return { ...patterns, rows: [row] };
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page")
+        return {
+          ...evidence,
+          bytes: [
+            76,
+            0,
+            32,
+            255,
+            ...new TextEncoder().encode(row.message.slice(1)),
+          ],
+          sampleEnd: "13",
+          selectedEnd: 13,
+          invalidUtf8: 3,
+          directionControl: { index: 4, codePoint: 0x202e },
+          loggerSpan: { start: 0, end: 2 },
+          messageSpan: { start: 3, end: 13 },
+        };
+    });
+    render(<App />);
+    openFile();
+    const pattern = await screen.findByRole("button", { name: /〔U\+0000〕/ });
+    expect(pattern.querySelector("button")).toBeNull();
+    fireEvent.click(pattern);
+    const source = await screen.findByLabelText("日志原文");
+    const before = invoke.mock.calls.length;
+    expect(
+      screen.getAllByRole("button", { name: /定位特殊字符/ }),
+    ).toHaveLength(2);
+    for (const [field, label, code, offset, byte] of [
+      ["logger", "首个样本 Logger", "U+0000", "1", "00"],
+      ["message", "首个样本消息", "U+200B", "7", "e2"],
+    ]) {
+      const preview = label + (field === "logger" ? " 预览" : "预览");
+      const button = within(screen.getByLabelText(label)).getByRole("button", {
+        name: "定位特殊字符 · " + preview + " · " + code,
+      });
+      expectFreshEnter(button);
+      expect(button).toHaveTextContent("定位特殊字符 " + code);
+      expect(button).toHaveAttribute("title", "在十六进制中查看字节 " + offset);
+      for (let i = 0; i < 2; i++) {
+        button.focus();
+        fireEvent.click(button);
+        expect(source).toHaveFocus();
+        expect(byteField()).toHaveValue(offset);
+        expect(
+          source.querySelector("[data-" + field + "] [data-byte-target]"),
+        ).toHaveTextContent(byte);
+      }
+    }
+    fireEvent.keyDown(source, { key: "ArrowRight" });
+    expect(byteField()).toHaveValue("8");
+    fireEvent.click(
+      screen.getByRole("button", { name: /^定位方向控制符 · 首个样本消息/ }),
+    );
+    expect(byteField()).toHaveValue("4");
+    fireEvent.click(inspectPreview("message"));
+    expect(byteField()).toHaveValue("3");
+    expect(invoke).toHaveBeenCalledTimes(before);
+  });
+
   it("keeps a selection and its draft on re-entry but resets the draft on a repeated logger jump", async () => {
     const invoke = await openScopedSample(
       () => ({
@@ -2871,12 +2949,16 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(before);
   });
 
-  it.each(["invalid", "direction"])(
+  it.each(["invalid", "direction", "special"])(
     "retries a %s preview byte on First and ignores a superseded lookup",
     async (kind) => {
       const offset = "9007199254740993";
       const invalid = kind === "invalid";
-      const bytes = invalid ? [65, 255] : [65, 0xe2, 0x80, 0xae];
+      const direction = kind === "direction";
+      const message = direction ? "\u202e" : "\u200b";
+      const bytes = invalid
+        ? [65, 255]
+        : [65, ...new TextEncoder().encode(message)];
       const first = {
         ...evidence,
         start: "9007199254740992",
@@ -2885,7 +2967,7 @@ describe("desktop investigation", () => {
         selectedEnd: bytes.length,
         bytes,
         invalidUtf8: invalid ? 1 : null,
-        directionControl: invalid ? null : { index: 1, codePoint: 0x202e },
+        directionControl: direction ? { index: 1, codePoint: 0x202e } : null,
         messageSpan: { start: 1, end: bytes.length },
       };
       const later = {
@@ -2906,7 +2988,7 @@ describe("desktop investigation", () => {
         },
         {
           ...group,
-          message: invalid ? "�" : "\u202e",
+          message: invalid ? "�" : message,
           messageRange: {
             start: offset,
             end: first.sampleEnd,
@@ -2914,7 +2996,9 @@ describe("desktop investigation", () => {
           },
           ...(invalid
             ? { messageInvalidByte: offset }
-            : { messageDirection: { offset, codePoint: 0x202e } }),
+            : direction
+              ? { messageDirection: { offset, codePoint: 0x202e } }
+              : { messageSpecial: { offset, codePoint: 0x200b } }),
         },
       );
       const last = screen.getByRole("button", { name: "末个样本" });
@@ -2923,7 +3007,9 @@ describe("desktop investigation", () => {
       const button = invalid
         ? inspectPreview("message")
         : screen.getByRole("button", {
-            name: "定位方向控制符 · 首个样本消息预览 · U+202E",
+            name: direction
+              ? "定位方向控制符 · 首个样本消息预览 · U+202E"
+              : "定位特殊字符 · 首个样本消息预览 · U+200B",
           });
       const expected = [
         "source_at_byte",
