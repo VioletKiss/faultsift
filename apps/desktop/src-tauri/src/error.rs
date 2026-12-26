@@ -1,4 +1,7 @@
-use faultsift_core::{patterns::PatternError, timeline::TimelineError};
+use faultsift_core::{
+    patterns::{BudgetResource, PatternError},
+    timeline::{CapacityResource, TimelineError},
+};
 use faultsift_file_access::{FileAccessError, StaleReason};
 use faultsift_java_parser::JavaParserError;
 use faultsift_line_access::LineAccessError;
@@ -6,7 +9,7 @@ use std::io::ErrorKind;
 
 pub(crate) type Reply<T> = Result<T, CommandError>;
 
-// Only fixed messages cross the IPC boundary. Core errors can contain paths and OS details.
+// Only fixed text and configured limits cross IPC. Core errors can contain paths and OS details.
 #[derive(Debug, serde::Serialize)]
 #[serde(tag = "kind", content = "message", rename_all = "camelCase")]
 pub(crate) enum CommandError {
@@ -14,6 +17,33 @@ pub(crate) enum CommandError {
     SessionExpired(&'static str),
     Retryable(&'static str),
     Other(&'static str),
+    #[serde(rename = "other")]
+    Capacity(CapacityNotice),
+}
+
+#[derive(Debug)]
+pub(crate) enum CapacityNotice {
+    Timeline(CapacityResource, usize),
+    Patterns(BudgetResource, usize),
+}
+
+impl serde::Serialize for CapacityNotice {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Timeline(CapacityResource::Buckets, limit) => serializer.collect_str(&format_args!(
+                "时间线活跃分钟数达到容量上限（{limit} 分钟），请选择时间范围更短的日志分片。"
+            )),
+            Self::Timeline(CapacityResource::PatternBuckets, limit) => serializer.collect_str(&format_args!(
+                "分钟与故障模式的不同组合达到容量上限（{limit} 组），请选择时间范围更短的日志分片。"
+            )),
+            Self::Patterns(BudgetResource::Patterns, limit) => serializer.collect_str(&format_args!(
+                "故障模式种数达到容量上限（{limit} 种），请选择包含较少故障模式的日志分片。"
+            )),
+            Self::Patterns(BudgetResource::TableBytes, limit) => serializer.collect_str(&format_args!(
+                "模式表容量上限为 {limit} 字节，无法容纳更多模式。请选择包含较少故障模式的日志分片。"
+            )),
+        }
+    }
 }
 
 impl CommandError {
@@ -79,8 +109,11 @@ impl From<TimelineError> for CommandError {
         match error {
             Patterns(PatternError::Source(source)) => source.into(),
             Patterns(PatternError::Parser(JavaParserError::LineAccess(source))) => source.into(),
-            Capacity { .. } | Patterns(PatternError::BudgetExceeded(_)) => {
-                Self::Other("已达到桌面分析容量上限，请选择较小的日志分片。")
+            Capacity {
+                resource, limit, ..
+            } => Self::Capacity(CapacityNotice::Timeline(resource, limit)),
+            Patterns(PatternError::BudgetExceeded(failure)) => {
+                Self::Capacity(CapacityNotice::Patterns(failure.resource, failure.limit))
             }
             Allocation | Patterns(PatternError::Allocation) => Self::MEMORY,
             _ => Self::Other("无法完成日志分析，请重新选择文件。"),

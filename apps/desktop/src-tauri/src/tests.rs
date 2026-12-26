@@ -82,27 +82,71 @@ fn command_errors_distinguish_failed_reads_and_invalid_snapshots_without_leaking
     check_error(nested.into(), "fileChanged", "重新打开");
 }
 
+fn check_analysis_error(error: TimelineError, expected: &str) {
+    let value = tauri::ipc::InvokeError::from(CommandError::from(error)).0;
+    assert_eq!(value.as_object().unwrap().len(), 2);
+    assert_eq!(value["kind"], "other");
+    assert_eq!(value["message"], expected);
+}
+
 #[test]
-fn capacity_errors_suggest_a_smaller_log_without_core_diagnostics() {
-    use faultsift_core::timeline::CapacityResource;
+fn capacity_errors_report_only_the_limiting_resource_limit_and_advice() {
+    use faultsift_core::{
+        patterns::{BudgetFailure, BudgetResource},
+        timeline::CapacityResource,
+    };
     use faultsift_file_access::{ByteRange, FileSnapshot};
     use faultsift_line_access::{LineNumber, LineRange};
 
     let file = Fixture::new(row(0, "L", "limit").as_bytes());
     let snapshot = FileSnapshot::open(&file.0, Default::default()).unwrap();
-    let error = TimelineError::Capacity {
-        resource: CapacityResource::Buckets,
-        limit: 0,
-        generation: snapshot.generation(),
-        event_bytes: ByteRange::new(ByteOffset::new(0), snapshot.len()).unwrap(),
-        event_lines: LineRange::new(LineNumber::new(0), LineNumber::new(1)).unwrap(),
+    let generation = snapshot.generation();
+    let event_bytes = ByteRange::new(ByteOffset::new(0), snapshot.len()).unwrap();
+    let event_lines = LineRange::new(LineNumber::new(0), LineNumber::new(1)).unwrap();
+    let timeline = |resource, limit| TimelineError::Capacity {
+        resource,
+        limit,
+        generation,
+        event_bytes,
+        event_lines,
     };
-    let value = tauri::ipc::InvokeError::from(CommandError::from(error)).0;
-    assert_eq!(value["kind"], "other");
-    assert_eq!(
-        value["message"],
-        "已达到桌面分析容量上限，请选择较小的日志分片。"
+    let patterns = |resource, limit, used, required| {
+        TimelineError::Patterns(PatternError::BudgetExceeded(BudgetFailure {
+            resource,
+            limit,
+            used,
+            required,
+            generation,
+            event_bytes,
+            event_lines,
+        }))
+    };
+    check_analysis_error(
+        timeline(CapacityResource::Buckets, 0),
+        "时间线活跃分钟数达到容量上限（0 分钟），请选择时间范围更短的日志分片。",
     );
+    check_analysis_error(
+        timeline(CapacityResource::PatternBuckets, 23),
+        "分钟与故障模式的不同组合达到容量上限（23 组），请选择时间范围更短的日志分片。",
+    );
+    check_analysis_error(
+        patterns(BudgetResource::Patterns, 7, 7, 8),
+        "故障模式种数达到容量上限（7 种），请选择包含较少故障模式的日志分片。",
+    );
+    check_analysis_error(
+        patterns(BudgetResource::TableBytes, 1_048_579, 1_048_576, 1_048_832),
+        "模式表容量上限为 1048579 字节，无法容纳更多模式。请选择包含较少故障模式的日志分片。",
+    );
+}
+
+#[test]
+fn allocation_failures_still_report_insufficient_memory() {
+    for error in [
+        TimelineError::Allocation,
+        TimelineError::Patterns(PatternError::Allocation),
+    ] {
+        check_analysis_error(error, "可用内存不足，请释放内存后重试。");
+    }
 }
 
 #[test]
