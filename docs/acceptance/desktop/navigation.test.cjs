@@ -20,6 +20,7 @@ const {
   verifyPlainMode,
 } = require("./breaks.cjs");
 const { verifyDrag } = require("./drag.cjs");
+const { verifyEdit } = require("./edits.cjs");
 const { patternFixture, verifyRows, verifyPage } = require("./patterns.cjs");
 const {
   classFixture,
@@ -3280,6 +3281,55 @@ test("a held cancellation retry must reach the old button without activating it"
     assert.throws(() => verifyRestored({ ...state, ...change }), {
       code: "ERR_ASSERTION",
     });
+});
+
+function checkEdit(step, draft, changes) {
+  const state = {
+    focused: true,
+    retained: true,
+    reads: 0,
+    invalid: "false",
+    error: null,
+    ...draft,
+  };
+  verifyEdit(state, step);
+  for (const change of [
+    { focused: false },
+    { retained: false },
+    { reads: 1 },
+    ...changes,
+  ])
+    assert.throws(
+      () => verifyEdit({ ...state, ...change }, step),
+      assert.AssertionError,
+    );
+}
+
+test("cancelling an open preserves the backward selection for a single digit correction", () => {
+  for (const step of ["selected", "restored"])
+    checkEdit(step, { value: "307", range: [1, 2, "backward"] }, [
+      { value: "" },
+      { range: [0, 3, "backward"] },
+      { range: [1, 2, "forward"] },
+      { range: [1, 1, "none"] },
+    ]);
+  checkEdit("corrected", { value: "357" }, [{ value: "5" }, { value: "307" }]);
+  checkEdit("discarded", { value: "" }, [{ value: "357" }]);
+});
+
+test("segment overflow rejects the valid prefix and clears the diagnostic on Escape", () => {
+  const error = "请输入 1 到 5 之间的整数段号";
+  checkEdit("rejected", { value: "", invalid: "true", error }, [
+    { value: "2" },
+    { invalid: "false" },
+    { error: null },
+    { error: "请输入 1 到 4 之间的整数段号" },
+  ]);
+  checkEdit("reset", { value: "1" }, [
+    { value: "" },
+    { invalid: "true" },
+    { error },
+  ]);
 });
 
 test("returning from a blank CRLF requires the next rendered line and identical scroll positions", () => {
