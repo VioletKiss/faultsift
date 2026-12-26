@@ -13850,7 +13850,7 @@ describe("desktop investigation", () => {
     ["timeline_page", "时间线", "事件时间线", "时间线分钟"],
     ["pattern_page", "故障模式", "故障模式", "故障模式列表"],
   ])(
-    "restores the entry after repeated initial %s failures without selecting it",
+    "reveals only keyboard retries of %s and restores the entry without selecting it",
     async (command, label, heading, toolbar) => {
       let attempts = 0;
       const invoke = bridge((cmd) => {
@@ -13865,13 +13865,25 @@ describe("desktop investigation", () => {
         screen.findByRole("button", { name: "重试读取" + label });
       const first = await retry();
       expect(screen.getByRole("heading", { name: doc.name })).toHaveFocus();
+      const title = screen.getByRole("heading", { name: heading });
+      const focus = vi.spyOn(title, "focus");
+      const reveal = vi.fn();
+      title.scrollIntoView = reveal;
       first.focus();
-      fireEvent.click(first);
-      expect(screen.getByRole("heading", { name: heading })).toHaveFocus();
+      fireEvent.click(first, { detail: 1 });
+      expect(title).toHaveFocus();
+      expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+      expect(reveal).not.toHaveBeenCalled();
       const next = await retry();
       expect(next).toHaveFocus();
       expectFreshEnter(next);
-      fireEvent.click(next);
+      fireEvent.click(next, { detail: 0 });
+      expect(title).toHaveFocus();
+      expect(screen.getByText(`正在读取${label}…`)).toBeVisible();
+      expect(reveal).toHaveBeenCalledExactlyOnceWith({
+        block: "nearest",
+        inline: "nearest",
+      });
       await screen.findByRole("toolbar", { name: toolbar });
       const [entry] = resultRows(toolbar);
       expect(entry).toHaveFocus();
@@ -13932,9 +13944,16 @@ describe("desktop investigation", () => {
       });
       render(<App />);
       openFile();
-      fireEvent.click(
-        await screen.findByRole("button", { name: "重试读取故障模式" }),
-      );
+      const retry = await screen.findByRole("button", {
+        name: "重试读取故障模式",
+      });
+      const title = screen.getByRole("heading", { name: "故障模式" });
+      const reveal = vi.fn();
+      title.scrollIntoView = reveal;
+      retry.focus();
+      fireEvent.click(retry, { detail: 0 });
+      expect(title).toHaveFocus();
+      expect(reveal).toHaveBeenCalledTimes(1);
       const minute = screen.getByRole("button", { name: /00:01，WARN/ });
       minute.focus();
       if (outcome === "scope") fireEvent.click(minute);
@@ -13942,6 +13961,7 @@ describe("desktop investigation", () => {
       const changed = outcome === "scope" || outcome === "replacement";
       if (changed) await screen.findByText("current.Service");
       await act(async () => late.resolve());
+      expect(reveal).toHaveBeenCalledTimes(1);
       expect(
         outcome === "replacement"
           ? screen.getByRole("heading", { name: "other.log" })

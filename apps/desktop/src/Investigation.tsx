@@ -311,6 +311,12 @@ function usePageTurn(
     // Holding Enter at the edge must not turn the page in reverse.
     focusAndReveal(button?.disabled ? range.current : button);
   }, [heading, page, bucket, data, error, restoreEntry]);
+  function focusWhileLoading(keyboard: boolean) {
+    // A visible pager or retry button can have its heading above the window.
+    // Reveal keyboard focus without pulling the control away from a pointer.
+    if (keyboard) focusAndReveal(heading.current);
+    else heading.current?.focus({ preventScroll: true });
+  }
   return {
     previous,
     next,
@@ -343,14 +349,11 @@ function usePageTurn(
         bucket: destinationBucket,
         destination: direction,
       };
-      // The pager can be visible with its heading above the window.
-      // Reveal keyboard focus without pulling the pager away from a pointer.
-      if (keyboard) focusAndReveal(heading.current);
-      else heading.current?.focus({ preventScroll: true });
+      focusWhileLoading(keyboard);
     },
-    retry(destination: "entry" | "frequent") {
+    retry(destination: "entry" | "frequent", keyboard: boolean) {
       pending.current ??= { page, bucket, destination };
-      heading.current?.focus({ preventScroll: true });
+      focusWhileLoading(keyboard);
       result.retry();
     },
   };
@@ -435,7 +438,7 @@ function LoadState({
 }: {
   label: string;
   error?: DesktopFailure;
-  retry: () => void;
+  retry: MouseEventHandler<HTMLButtonElement>;
   retryButton?: Ref<HTMLButtonElement>;
 }) {
   if (!error)
@@ -981,7 +984,7 @@ function TimelinePanel({
         <LoadState
           label="时间线"
           error={res.error}
-          retry={() => turn.retry("entry")}
+          retry={(event) => turn.retry("entry", event.detail === 0)}
           retryButton={turn.retryButton}
         />
       )}
@@ -1558,7 +1561,12 @@ function PatternPanel({
           label="故障模式"
           error={res.error}
           retryButton={turn.retryButton}
-          retry={() => turn.retry(pending.current ? "frequent" : "entry")}
+          retry={(event) =>
+            turn.retry(
+              pending.current ? "frequent" : "entry",
+              event.detail === 0,
+            )
+          }
         />
       )}
       <GroupingDetails doc={doc} />
