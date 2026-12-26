@@ -121,32 +121,32 @@ fn truncation_during_a_source_read_permanently_invalidates_the_snapshot() {
 fn progress_belongs_only_to_the_pending_open_and_cancellation_wins_before_finish() {
     let sessions = Sessions::default();
     let file = Fixture::new(b"data\r\n");
-    sessions.begin("a").unwrap();
-    let job = sessions.start("a").unwrap();
-    assert_eq!(sessions.progress("a", true).unwrap(), None);
+    sessions.begin("ui:1").unwrap();
+    let job = sessions.start("ui:1").unwrap();
+    assert_eq!(sessions.progress("ui:1", true).unwrap(), None);
     let candidate = Document::open(&file.0, Profile::SpringClassic, &job).unwrap();
     assert_eq!(
-        sessions.progress("a", true).unwrap(),
+        sessions.progress("ui:1", true).unwrap(),
         Some(Progress {
             scanned: "6".into(),
             total: "6".into(),
             name: Some(file.0.file_name().unwrap().to_str().unwrap().into()),
         })
     );
-    assert_eq!(sessions.progress("b", true).unwrap(), None);
-    sessions.cancel("a").unwrap();
-    assert_eq!(sessions.progress("a", true).unwrap(), None);
+    assert_eq!(sessions.progress("ui:2", true).unwrap(), None);
+    sessions.cancel("ui:1").unwrap();
+    assert_eq!(sessions.progress("ui:1", true).unwrap(), None);
     assert!(sessions.finish(Ok(Some(candidate))).unwrap().is_none());
-    sessions.begin("b").unwrap();
-    let second = sessions.start("b").unwrap();
-    assert_eq!(sessions.progress("b", true).unwrap(), None);
+    sessions.begin("ui:2").unwrap();
+    let second = sessions.start("ui:2").unwrap();
+    assert_eq!(sessions.progress("ui:2", true).unwrap(), None);
     let name = "second.log".into();
     second.record(0, u64::MAX, &name);
     second.record(9007199254740993, u64::MAX, &name);
-    sessions.cancel("a").unwrap();
-    assert_eq!(sessions.progress("a", true).unwrap(), None);
+    sessions.cancel("ui:1").unwrap();
+    assert_eq!(sessions.progress("ui:1", true).unwrap(), None);
     assert_eq!(
-        sessions.progress("b", true).unwrap(),
+        sessions.progress("ui:2", true).unwrap(),
         Some(Progress {
             scanned: "9007199254740993".into(),
             total: "18446744073709551615".into(),
@@ -154,18 +154,18 @@ fn progress_belongs_only_to_the_pending_open_and_cancellation_wins_before_finish
         })
     );
     assert!(sessions.finish(Err("failed".into())).is_err());
-    assert_eq!(sessions.progress("b", true).unwrap(), None);
+    assert_eq!(sessions.progress("ui:2", true).unwrap(), None);
 }
 
 #[test]
 fn empty_file_progress_serializes_only_the_requested_basename_and_exact_counters() {
     let file = Fixture::with_suffix(b"", "-服务\u{202e}日志\u{202c}.log");
     let sessions = Sessions::default();
-    sessions.begin("empty").unwrap();
-    let job = sessions.start("empty").unwrap();
+    sessions.begin("ui:1").unwrap();
+    let job = sessions.start("ui:1").unwrap();
     let candidate = Document::open(&file.0, Profile::SpringClassic, &job).unwrap();
     let sample = |include_name| {
-        tauri::ipc::InvokeError::from(sessions.progress("empty", include_name).unwrap().unwrap()).0
+        tauri::ipc::InvokeError::from(sessions.progress("ui:1", include_name).unwrap().unwrap()).0
     };
     let named = sample(true);
     assert_eq!(named.as_object().unwrap().len(), 3);
@@ -183,7 +183,7 @@ fn empty_file_progress_serializes_only_the_requested_basename_and_exact_counters
         tauri::ipc::InvokeError::from(summary).0["name"],
         named["name"]
     );
-    assert_eq!(sessions.progress("empty", true).unwrap(), None);
+    assert_eq!(sessions.progress("ui:1", true).unwrap(), None);
 }
 
 #[test]
@@ -1208,23 +1208,50 @@ fn evidence_pages_are_byte_exact_across_unicode_binary_and_long_events() {
     assert!(d.evidence(0, Sample::First, i64::MAX).is_err());
 }
 #[test]
+fn open_registration_retry_preserves_the_ready_snapshot_and_publication_order() {
+    let f = Fixture::new(row(0, "L", "ready").as_bytes());
+    let sessions = Sessions::default();
+    sessions.begin("ui:1").unwrap();
+    sessions.start("ui:1").unwrap();
+    let first = sessions.finish(Ok(Some(f.document()))).unwrap().unwrap();
+    let ready = sessions.current(&first.id).unwrap();
+    sessions.begin("ui:2").unwrap();
+    sessions.begin("ui:4").unwrap();
+    assert!(sessions.start("ui:2").is_err());
+    let active = sessions.start("ui:4").unwrap();
+    assert!(sessions.begin("ui:5").is_err());
+    sessions.cancel("ui:2").unwrap();
+    assert!(!active.cancelled());
+    assert!(sessions.finish(Err("failed".into())).is_err());
+    assert!(std::sync::Arc::ptr_eq(
+        &sessions.current(&first.id).unwrap(),
+        &ready
+    ));
+    sessions.begin("ui:6").unwrap();
+    sessions.start("ui:6").unwrap();
+    let second = sessions.finish(Ok(Some(f.document()))).unwrap().unwrap();
+    assert_eq!((first.id.as_str(), second.id.as_str()), ("1", "2"));
+    assert!(sessions.current(&first.id).is_err());
+}
+
+#[test]
 fn cancel_failure_replacement_and_stale_handles_do_not_mix_sessions() {
     let f = Fixture::new(row(0, "L", "oops").as_bytes());
     let writer = OpenOptions::new().append(true).open(&f.0).unwrap();
     let sessions = Sessions::default();
-    sessions.begin("a").unwrap();
+    sessions.begin("ui:1").unwrap();
     let a = sessions.finish(Ok(Some(f.document()))).unwrap().unwrap();
-    sessions.begin("b").unwrap();
-    let stop = sessions.start("b").unwrap();
-    assert!(sessions.begin("c").is_err());
-    sessions.cancel("a").unwrap();
+    sessions.begin("ui:2").unwrap();
+    let stop = sessions.start("ui:2").unwrap();
+    assert!(sessions.begin("ui:3").is_err());
+    sessions.cancel("ui:1").unwrap();
     assert!(!stop.cancelled());
-    sessions.cancel("b").unwrap();
+    sessions.cancel("ui:2").unwrap();
     assert!(sessions.finish(Err("cancelled".into())).unwrap().is_none());
-    sessions.begin("d").unwrap();
+    sessions.begin("ui:4").unwrap();
     assert!(sessions.finish(Err("failed".into())).is_err());
     assert!(sessions.current(&a.id).is_ok());
-    sessions.begin("e").unwrap();
+    sessions.begin("ui:5").unwrap();
     let b = sessions.finish(Ok(Some(f.document()))).unwrap().unwrap();
     check_error(
         sessions.current(&a.id).err().unwrap(),
@@ -1254,20 +1281,20 @@ fn cancel_failure_replacement_and_stale_handles_do_not_mix_sessions() {
 fn cancellation_before_worker_start_and_stale_publication_preserve_ready_file() {
     let sessions = Sessions::default();
     let ready = Fixture::new(row(0, "L", "ready").as_bytes());
-    sessions.begin("ready").unwrap();
+    sessions.begin("ui:1").unwrap();
     let id = sessions
         .finish(Ok(Some(ready.document())))
         .unwrap()
         .unwrap()
         .id;
-    sessions.begin("early").unwrap();
-    sessions.cancel("early").unwrap();
-    assert!(sessions.start("early").unwrap().cancelled());
-    assert!(sessions.start("early").is_err());
+    sessions.begin("ui:2").unwrap();
+    sessions.cancel("ui:2").unwrap();
+    assert!(sessions.start("ui:2").unwrap().cancelled());
+    assert!(sessions.start("ui:2").is_err());
     assert!(sessions.finish(Ok(None)).unwrap().is_none());
     let changed = Fixture::new(row(0, "M", "changed").as_bytes());
     let mut writer = OpenOptions::new().append(true).open(&changed.0).unwrap();
-    sessions.begin("changed").unwrap();
+    sessions.begin("ui:3").unwrap();
     let candidate = changed.document();
     writer.write_all(b"extra").unwrap();
     check_error(

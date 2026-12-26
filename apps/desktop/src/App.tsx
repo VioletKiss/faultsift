@@ -30,6 +30,8 @@ export default function App() {
     } | null>(null);
   const busy = operation !== null;
   const active = useRef(false);
+  const [owner] = useState(() => crypto.randomUUID());
+  const attempt = useRef(0n);
   const openButton = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
@@ -71,7 +73,8 @@ export default function App() {
   const open = useCallback(
     async (event?: MouseEvent<HTMLButtonElement>) => {
       if (active.current) return;
-      const request = crypto.randomUUID();
+      // A rejected call may have registered with the host before its reply was lost.
+      const request = `${owner}:${++attempt.current}`;
       const initial = document.activeElement;
       opening.current = {
         initial,
@@ -95,7 +98,7 @@ export default function App() {
         setRegistered(null);
       }
     },
-    [profile],
+    [owner, profile],
   );
   useEffect(() => {
     const key = (e: KeyboardEvent) => {

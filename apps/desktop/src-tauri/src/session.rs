@@ -12,6 +12,9 @@ pub(crate) struct Sessions(Mutex<Slot>);
 #[derive(Default)]
 struct Slot {
     sequence: u64,
+    // Retain the current window's highest accepted attempt even after finish.
+    // Only publication advances the ready document's sequence.
+    last_open: Option<(String, u64)>,
     pending: Option<Pending>,
     ready: Option<(String, Arc<Document>)>,
 }
@@ -61,13 +64,29 @@ impl Sessions {
         self.0.lock().map_err(|_| "会话不可用，请重启应用。".into())
     }
     pub fn begin(&self, request: &str) -> Reply<()> {
-        let mut slot = self.lock()?;
-        if slot.pending.is_some() {
-            return Err("另一个文件正在打开。".into());
-        }
-        if request.len() > 64 || request.is_empty() {
+        if request.len() > 64 {
             return Err("打开请求无效".into());
         }
+        let (client, number) = request.split_once(':').ok_or("打开请求无效")?;
+        if client.is_empty() || !matches!(number.as_bytes().first(), Some(b'1'..=b'9')) {
+            return Err("打开请求无效".into());
+        }
+        let attempt = number.parse::<u64>().map_err(|_| "打开请求无效")?;
+        let mut slot = self.lock()?;
+        let previous = slot.last_open.as_ref().filter(|(id, _)| id == client);
+        if previous.is_some_and(|(_, last)| attempt <= *last) {
+            return Err("打开请求已失效".into());
+        }
+        // A failed bridge call can strand a registration before start.
+        // Once start wins this lock, only finish may release the worker.
+        if slot
+            .pending
+            .as_ref()
+            .is_some_and(|job| job.started || previous.is_none())
+        {
+            return Err("另一个文件正在打开。".into());
+        }
+        slot.last_open = Some((client.to_owned(), attempt));
         slot.pending = Some(Pending {
             id: request.to_owned(),
             job: Arc::default(),
@@ -152,17 +171,76 @@ mod tests {
     use super::*;
 
     #[test]
+    fn open_registration_rejects_malformed_stale_and_unrelated_requests() {
+        let sessions = Sessions::default();
+        for bad in [
+            "",
+            ":1",
+            "a",
+            "a:",
+            "a:0",
+            "a:01",
+            "a:+1",
+            "a:-1",
+            "a:1:1",
+            "a:18446744073709551616",
+            &format!("{}:1", "x".repeat(63)),
+        ] {
+            assert!(sessions.begin(bad).is_err(), "{bad}");
+        }
+        sessions.begin("a:9").unwrap();
+        sessions.cancel("a:9").unwrap();
+        for bad in ["a:9", "a:8", "b:10", "a:10x", "a:18446744073709551616"] {
+            assert!(sessions.begin(bad).is_err(), "{bad}");
+        }
+        assert!(sessions.start("a:9").unwrap().cancelled());
+        assert!(sessions.begin("a:10").is_err());
+        sessions.finish(Ok(None)).unwrap();
+        assert!(sessions.begin("a:9").is_err());
+        sessions.begin("a:10").unwrap();
+        assert!(sessions.start("a:9").is_err());
+        assert!(!sessions.start("a:10").unwrap().cancelled());
+    }
+
+    #[test]
+    fn open_registration_can_advance_only_before_start() {
+        let sessions = Sessions::default();
+        sessions.begin("a:9").unwrap();
+        sessions.begin("a:10").unwrap();
+        let newest = "a:18446744073709551615";
+        sessions.begin(newest).unwrap();
+        for old in ["a:9", "a:10", "a:18446744073709551614"] {
+            assert!(sessions.begin(old).is_err());
+            assert!(sessions.start(old).is_err());
+            sessions.cancel(old).unwrap();
+        }
+        let job = sessions.start(newest).unwrap();
+        assert!(!job.cancelled());
+        assert!(sessions.start(newest).is_err());
+        job.record(7, 8, &"sample.log".into());
+        assert_eq!(sessions.progress("a:10", true).unwrap(), None);
+        assert_eq!(
+            sessions.progress(newest, false).unwrap().unwrap().scanned,
+            "7"
+        );
+        sessions.finish(Ok(None)).unwrap();
+        assert!(sessions.begin(newest).is_err());
+        assert!(sessions.begin("a:10").is_err());
+        sessions.begin(&format!("{}:1", "x".repeat(62))).unwrap();
+    }
+
+    #[test]
     fn sampling_skips_a_busy_session_without_losing_progress() {
         let sessions = Sessions::default();
-        sessions.begin("a").unwrap();
-        let job = sessions.start("a").unwrap();
+        sessions.begin("ui:1").unwrap();
+        let job = sessions.start("ui:1").unwrap();
         let name = "scan.log".into();
         job.record(0, 32, &name);
         let guard = sessions.lock().unwrap();
         job.record(16, 32, &name);
-        assert_eq!(sessions.progress("a", true).unwrap(), None);
+        assert_eq!(sessions.progress("ui:1", true).unwrap(), None);
         drop(guard);
-        let sample = sessions.progress("a", true).unwrap().unwrap();
+        let sample = sessions.progress("ui:1", true).unwrap().unwrap();
         assert_eq!(sample.scanned, "16");
         assert_eq!(sample.name.as_deref(), Some("scan.log"));
     }

@@ -8889,6 +8889,68 @@ describe("desktop investigation", () => {
     ]);
   });
 
+  it.each(["first open", "replacement"])(
+    "orders manual retries of a %s across consecutive bridge failures",
+    async (operation) => {
+      const replacing = operation === "replacement";
+      const invoke = replacing
+        ? await openScopedSample(() => evidence)
+        : bridge((cmd) => {
+            if (cmd === "timeline_page") return timeline;
+            if (cmd === "pattern_page") return patterns;
+          });
+      if (!replacing) render(<App />);
+      const source = screen.queryByLabelText("日志原文");
+      if (replacing) {
+        locateByte("0");
+        fireEvent.change(byteField(), { target: { value: "123" } });
+      }
+      const before = invoke.mock.calls.length;
+      invoke
+        .mockRejectedValueOnce(Error("private: lost begin reply"))
+        .mockRejectedValueOnce(Error("private: dropped begin"))
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(Error("private: dropped open"))
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce({ ...doc, id: "13", name: "fresh.log" });
+
+      for (const calls of [1, 2, 4]) {
+        openFile();
+        const alert = await screen.findByRole("alert");
+        expect(alert).toHaveTextContent("未能与桌面应用通信，请重试。");
+        expect(alert).not.toHaveTextContent("private");
+        expect(invoke).toHaveBeenCalledTimes(before + calls);
+        if (replacing) {
+          expect(alert).toHaveTextContent("未切换文件");
+          expect(screen.getByLabelText("日志原文")).toBe(source);
+          expect(screen.getByText("字节 0 · 样本内")).toBeVisible();
+          expect(byteField()).toHaveValue("123");
+        }
+        fireEvent.click(
+          within(alert).getByRole("button", { name: "关闭提示" }),
+        );
+      }
+      openFile();
+      expect(await screen.findByText("fresh.log")).toHaveFocus();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByLabelText("日志原文")).toBeNull();
+      const owner = String(invoke.mock.calls[0][1].request).split(":")[0];
+      const first = replacing ? 2 : 1;
+      expect(
+        invoke.mock.calls
+          .slice(before, before + 6)
+          .map(([cmd, args]) => [cmd, args.request]),
+      ).toEqual([
+        ["begin_open", `${owner}:${first}`],
+        ["begin_open", `${owner}:${first + 1}`],
+        ["begin_open", `${owner}:${first + 2}`],
+        ["open_log", `${owner}:${first + 2}`],
+        ["begin_open", `${owner}:${first + 3}`],
+        ["open_log", `${owner}:${first + 3}`],
+      ]);
+    },
+  );
+
   it.each(["dismiss", "cancel", "move", "retry", "detach"])(
     "restores Ctrl+O focus only while the reader still owns it (%s)",
     async (action) => {
