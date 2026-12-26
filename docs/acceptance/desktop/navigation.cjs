@@ -4,7 +4,12 @@ const { exerciseReplacement } = require("./replacement.cjs");
 const { exerciseReaderReturn, exerciseSelection } = require("./selection.cjs");
 const { exerciseReaderKeys } = require("./reader.cjs");
 const { exercisePatterns } = require("./patterns.cjs");
-const { checkActivity, checkMinute } = require("./minutes.cjs");
+const {
+  checkActivity,
+  checkMinute,
+  readSampleMinute,
+  verifySampleMinute,
+} = require("./minutes.cjs");
 
 const compact = { width: 660, height: 520 };
 const pageSize = 8192;
@@ -278,7 +283,7 @@ function verifyClass(state, { page, last = false, hex = false, jump = null }) {
 }
 
 // This function runs in the packaged document via Runtime.evaluate.
-function readEvidence(jump, hex, viewport) {
+function readEvidence(jump, hex, viewport, readSampleMinute) {
   const $ = (selector) => document.querySelector(selector);
   const source = $(".source-text");
   const mark = $(".source-text mark");
@@ -397,6 +402,7 @@ function readEvidence(jump, hex, viewport) {
     hex: $(".source-toolbar button").getAttribute("aria-pressed"),
     sample: $(".segmented [aria-pressed=true]").textContent,
     cue: $(".sample-minute").textContent,
+    sampleMinute: readSampleMinute(),
     minute: $(".bucket[aria-pressed=true] time")?.textContent ?? null,
     totals: [...document.querySelectorAll(".bucket")].map((row) => [
       row.querySelector(".patterns").textContent,
@@ -411,12 +417,72 @@ function readEvidence(jump, hex, viewport) {
 }
 
 // Run in WebView2. Wait for a real resize and a frame at the new dimensions.
-// Do not move focus or scroll to restore the byte under test.
-function watchResize({ width, height }) {
-  const source = document.querySelector(".source-text:focus");
+// Do not move focus or scroll to restore the target under test.
+function watchResize({ width, height }, kind) {
+  const source = document.querySelector(".source-text");
   const marker = source?.querySelector("[data-byte-target]");
-  if (!marker) throw Error("Expected a focused marked page");
-  const initial = source.scrollHeight;
+  function selected(selector) {
+    const matches = document.querySelectorAll(selector + "[aria-pressed=true]");
+    if (matches.length !== 1) throw Error("Expected one selected " + selector);
+    return matches[0];
+  }
+  const row = kind === "byte" ? null : selected("." + kind);
+  const other = row && selected(kind === "pattern" ? ".bucket" : ".pattern");
+  const owner = kind === "byte" ? source : row;
+  if (!marker || !owner || owner !== document.activeElement)
+    throw Error("Expected a marked page and focus on " + kind);
+  const initial = row ? row.clientWidth : source.scrollHeight;
+  const list = row?.parentElement;
+  function inspectRow() {
+    const box = row.getBoundingClientRect();
+    const pane = list.getBoundingClientRect();
+    const left = Math.max(0, pane.left + list.clientLeft);
+    const top = Math.max(0, pane.top + list.clientTop);
+    const right = Math.min(
+      innerWidth,
+      pane.left + list.clientLeft + list.clientWidth,
+    );
+    const bottom = Math.min(
+      innerHeight,
+      pane.top + list.clientTop + list.clientHeight,
+    );
+    const style = getComputedStyle(row);
+    const thickness = parseFloat(style.outlineWidth);
+    const margin = Math.max(0, thickness + parseFloat(style.outlineOffset));
+    return {
+      selected:
+        selected("." + kind) === row &&
+        row.parentElement === list &&
+        selected(kind === "pattern" ? ".bucket" : ".pattern") === other,
+      tabStop: [row, other].every(
+        (button) =>
+          button.tabIndex === 0 &&
+          [...button.parentElement.children].filter(
+            (child) => child.tabIndex === 0,
+          ).length === 1,
+      ),
+      indicator: row.matches(":focus-visible") && thickness > 0,
+      visible:
+        row.checkVisibility({
+          visibilityProperty: true,
+          opacityProperty: true,
+        }) &&
+        box.width > 0 &&
+        box.height > 0 &&
+        box.top - margin >= top - 0.5 &&
+        box.bottom + margin <= bottom + 0.5 &&
+        box.left - margin >= left - 0.5 &&
+        box.right + margin <= right + 0.5 &&
+        row.contains(
+          document.elementFromPoint(
+            box.left + box.width / 2,
+            box.top + box.height / 2,
+          ),
+        ),
+    };
+  }
+  if (row && !Object.values(inspectRow()).every(Boolean))
+    throw Error("Expected visible selected " + kind + " before resize");
   const arrived = () => innerWidth === width && innerHeight === height;
   let painted = false;
   function resized(event) {
@@ -424,18 +490,28 @@ function watchResize({ width, height }) {
     requestAnimationFrame(() => requestAnimationFrame(() => (painted = true)));
   }
   window.addEventListener("resize", resized);
-  window.byteResize = {
+  window.evidenceResize = {
     ready: () => painted && arrived(),
     result() {
+      const state = {
+        resized: painted && arrived(),
+        retained:
+          document.activeElement === owner &&
+          source === document.querySelector(".source-text") &&
+          marker === source.querySelector("[data-byte-target]"),
+      };
+      if (row)
+        return {
+          ...state,
+          reflowed: row.clientWidth !== initial,
+          ...inspectRow(),
+        };
       const box = marker.getBoundingClientRect();
       const pane = source.getBoundingClientRect();
       const outline = parseFloat(getComputedStyle(marker).outlineWidth);
       return {
-        resized: painted && arrived(),
+        ...state,
         reflowed: source.scrollHeight !== initial,
-        retained:
-          source === document.querySelector(".source-text:focus") &&
-          marker === source.querySelector("[data-byte-target]"),
         outlined:
           outline > 0 &&
           box.top - outline >= Math.max(0, pane.top) - 1 &&
@@ -447,7 +523,7 @@ function watchResize({ width, height }) {
     },
     stop() {
       window.removeEventListener("resize", resized);
-      delete window.byteResize;
+      delete window.evidenceResize;
     },
   };
 }
@@ -456,6 +532,16 @@ function verifyResize(state) {
   assert(state.resized && state.reflowed, "expected a resize with hex reflow");
   assert(state.retained, "lost focused source or marker during resize");
   assert(state.outlined, "clipped byte outline after resize");
+}
+
+function verifyRowResize(state, kind) {
+  assert(state.resized && state.reflowed, kind + " did not resize");
+  assert(state.retained, "lost focused " + kind + " or marked evidence");
+  assert(state.selected && state.tabStop, kind + " selection and Tab stop");
+  assert(
+    state.indicator && state.visible,
+    "clipped or missing " + kind + " focus indicator after resize",
+  );
 }
 
 // These functions run in WebView2. Capture targets before React moves focus.
@@ -725,12 +811,14 @@ async function verifyNavigation(
     checks.push({ name, count: state.count, events: state.events.length });
   }
 
-  async function roundTrip(selected) {
+  async function roundTrip(selected, retained) {
     // Start on the selected minute before opening evidence. On the return
     // from the reader, start on the selected pattern instead.
     for (const held of [false, true]) {
       await transfer({ forward: !selected, held, selected });
+      if (selected && !held) await resizeRow("bucket", retained);
       await transfer({ forward: selected, held, selected });
+      if (selected && !held) await resizeRow("pattern", retained);
     }
   }
 
@@ -768,7 +856,7 @@ async function verifyNavigation(
     `,
     );
     const state = await evaluate(
-      `(${readEvidence})(${JSON.stringify(jump)}, ${hex}, ${JSON.stringify(viewport)})`,
+      `(${readEvidence})(${JSON.stringify(jump)}, ${hex}, ${JSON.stringify(viewport)}, ${readSampleMinute})`,
     );
     assert(state.fits, name);
     if (control) {
@@ -796,6 +884,7 @@ async function verifyNavigation(
     );
     assert.equal(state.count, count);
     assert.equal(state.sample, last ? "末个样本" : "首个样本");
+    verifySampleMinute(state.sampleMinute, minute, last);
     const sampleMinute = last ? "03" : "17";
     assert(
       state.cue.includes(
@@ -871,6 +960,26 @@ async function verifyNavigation(
       deviceScaleFactor: 1,
       mobile: false,
     });
+  const viewports = [{ width: 1050, height: 680 }, compact];
+  async function resizeEvidence(label, viewport, kind) {
+    await evaluate(`(${watchResize})(${JSON.stringify(viewport)}, '${kind}')`);
+    try {
+      resize(viewport);
+      await wait(label, "window.evidenceResize.ready()");
+      const state = await evaluate("window.evidenceResize.result()");
+      if (kind === "byte") verifyResize(state);
+      else verifyRowResize(state, kind);
+    } finally {
+      await evaluate("window.evidenceResize.stop()");
+    }
+  }
+  async function resizeRow(kind, retained) {
+    for (const viewport of viewports) {
+      const label = `resize focused ${kind} ${viewport.width}x${viewport.height}`;
+      await resizeEvidence(label, viewport, kind);
+      await check(label, "17", { ...retained, viewport });
+    }
+  }
   resize(compact);
   await wait(
     "compact landing",
@@ -936,18 +1045,11 @@ async function verifyNavigation(
     );
   const readerTrip = async (name, address, position) => {
     if (name === "repeated") {
-      for (const viewport of [{ width: 1050, height: 680 }, compact]) {
+      for (const viewport of viewports) {
         const label = `resize marked range ${viewport.width}x${viewport.height}`;
-        await evaluate(`(${watchResize})(${JSON.stringify(viewport)})`);
-        try {
-          resize(viewport);
-          await wait(label, "window.byteResize.ready()");
-          verifyResize(await evaluate("window.byteResize.result()"));
-          await position(address);
-          await check(label, "17", { address, hex: true, viewport });
-        } finally {
-          await evaluate("window.byteResize.stop()");
-        }
+        await resizeEvidence(label, viewport, "byte");
+        await position(address);
+        await check(label, "17", { address, hex: true, viewport });
       }
     }
     await exerciseReaderReturn(
@@ -1035,13 +1137,13 @@ async function verifyNavigation(
     "selected row",
     "!!document.querySelector('.pattern[aria-pressed=true]:focus')",
   );
-  await roundTrip(true);
+  const retained = { page: 3, hex: true, address: nested, reveal: false };
+  await roundTrip(true, retained);
   await enter(".patterns footer button", "查看所选原文");
   await wait(
     "reader heading",
     "!!document.querySelector('.evidence h2:focus')",
   );
-  const retained = { page: 3, hex: true, address: nested, reveal: false };
   await check("return to marker", "17", retained);
   await submitByte(fixture.length);
   await wait("past EOF", "!!document.querySelector('.byte-jump [role=alert]')");
@@ -1148,6 +1250,7 @@ module.exports = {
   verifyNotices,
   verifyRead,
   verifyResize,
+  verifyRowResize,
   verifyTransfer,
   verifyNavigation,
 };

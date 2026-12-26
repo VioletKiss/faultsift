@@ -7,7 +7,11 @@ const { probePort, connect } = require("../v0.1.0/run_desktop.cjs");
 const { runIsolated } = require("./run_navigation.cjs");
 const { patternFixture, verifyRows, verifyPage } = require("./patterns.cjs");
 const { verifyReaderKey } = require("./reader.cjs");
-const { checkActivity, verifyMinute } = require("./minutes.cjs");
+const {
+  checkActivity,
+  verifyMinute,
+  verifySampleMinute,
+} = require("./minutes.cjs");
 const {
   selectionCase,
   verifyPosition,
@@ -30,6 +34,7 @@ const {
   verifyNotices,
   verifyRead,
   verifyResize,
+  verifyRowResize,
   verifyTransfer,
 } = require("./navigation.cjs");
 
@@ -205,6 +210,25 @@ test("the marked page must reflow without replacing the focused evidence or clip
     assert.throws(() => verifyResize({ ...state, [field]: false }), {
       code: "ERR_ASSERTION",
     });
+  }
+});
+
+test("a resized result must retain the focused selection, single Tab stop and marked page", () => {
+  const state = {
+    resized: true,
+    reflowed: true,
+    retained: true,
+    selected: true,
+    tabStop: true,
+    indicator: true,
+    visible: true,
+  };
+  for (const kind of ["bucket", "pattern"]) {
+    verifyRowResize(state, kind);
+    for (const field of Object.keys(state))
+      assert.throws(() => verifyRowResize({ ...state, [field]: false }, kind), {
+        code: "ERR_ASSERTION",
+      });
   }
 });
 
@@ -874,6 +898,77 @@ test("activity combines the earliest peak and checks both visible counts and UTC
   assert.deepEqual(checks, [
     { name: "activity counts", counts: ["2 次", "1 次"] },
   ]);
+});
+
+test("sample minute counts follow file order across global and scoped evidence", () => {
+  const first = "样本分钟 1970-01-01 00:17 · UTC · 此模式 1 次";
+  const last = "样本分钟 1970-01-01 00:03 · UTC · 此模式 2 次";
+  const label = "定位样本分钟";
+  const global = { label, count: "此模式 1 次", description: [first] };
+  verifySampleMinute(global, null, false);
+  assert.throws(
+    () => verifySampleMinute({ ...global, count: null }, null, false),
+    /global first sample minute count/,
+  );
+  for (const change of [
+    { count: "此模式 3 次" },
+    { label: "定位当前分钟" },
+    { label: null },
+    { description: null },
+    { description: [null] },
+    { description: [last] },
+    { description: [first, "属于当前分钟"] },
+  ])
+    assert.throws(() =>
+      verifySampleMinute({ ...global, ...change }, null, false),
+    );
+
+  for (const [isLast, minute, count, destination, comparison] of [
+    [false, "17", "此模式 1 次", first, "属于当前分钟"],
+    [true, "03", "此模式 2 次", last, "属于当前分钟"],
+    [
+      false,
+      "03",
+      "此模式 1 次",
+      first,
+      "不在当前分钟（1970-01-01 00:03 UTC）· 样本分钟晚 14 分钟",
+    ],
+    [
+      true,
+      "17",
+      "此模式 2 次",
+      last,
+      "不在当前分钟（1970-01-01 00:17 UTC）· 样本分钟早 14 分钟",
+    ],
+  ]) {
+    const state = { label, count, description: [destination, comparison] };
+    const check = (change) =>
+      verifySampleMinute({ ...state, ...change }, minute, isLast);
+    check({});
+    assert.throws(() =>
+      check({ count: isLast ? "此模式 1 次" : "此模式 2 次" }),
+    );
+    for (const description of [
+      [destination],
+      [destination, null],
+      [comparison, destination],
+      [destination.replace(" UTC", ""), comparison],
+      [destination.replace(count, "此模式 3 次"), comparison],
+      [destination, destination],
+    ])
+      assert.throws(() => check({ description }), /jump description/);
+    if (comparison.includes("14 分钟")) {
+      for (const wrong of [
+        comparison.replace(isLast ? "早" : "晚", isLast ? "晚" : "早"),
+        comparison.replace("00:" + minute, "00:04"),
+        comparison.replace("14 分钟", "13 分钟"),
+      ])
+        assert.throws(
+          () => check({ description: [destination, wrong] }),
+          /jump description/,
+        );
+    }
+  }
 });
 
 const earlier = {
