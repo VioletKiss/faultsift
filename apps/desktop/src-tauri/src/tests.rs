@@ -979,6 +979,11 @@ fn source_line_continuations_agree_across_adjusted_page_edges() {
         assert_eq!(next.bytes, file[cut..]);
         let first = tauri::ipc::InvokeError::from(first).0;
         let next = tauri::ipc::InvokeError::from(next).0;
+        let split_crlf = &file[cut - 1..=cut] == b"\r\n";
+        assert_eq!(first["startsWithSplitCrlf"], false);
+        assert_eq!(first["endsWithSplitCrlf"], split_crlf);
+        assert_eq!(next["startsWithSplitCrlf"], split_crlf);
+        assert_eq!(next["endsWithSplitCrlf"], false);
         assert_eq!(first["continuesPreviousLine"], false);
         assert_eq!(
             first["continuesNextLine"], continues,
@@ -994,6 +999,9 @@ fn source_line_continuations_agree_across_adjusted_page_edges() {
     check(b"\r\n", b"x", 0, false);
     check(b"\r", b"\n", 0, true);
     check(b"\r", b"x", 0, true);
+    check(b"x", b"\n", 0, true);
+    check(b"x", b"\r\n", 0, true);
+    check(b"\r", b"\r\n", 0, true);
     check(b"\0", b"x", 0, true);
     check(b"\n\xe2\x82", b"!", 0, true);
     for scalar in ["é", "界", "🗼"] {
@@ -1003,6 +1011,32 @@ fn source_line_continuations_agree_across_adjusted_page_edges() {
             check(left, right, shift, false);
             check(&left[1..], right, shift, true);
         }
+    }
+}
+
+#[test]
+fn byte_jumps_identify_both_halves_of_split_crlf_and_a_final_lone_cr() {
+    let mut file = row(0, "L", "failed").into_bytes();
+    for edge in [8192, 16384] {
+        file.resize(edge - 1, b'x');
+        file.extend_from_slice(b"\r\n");
+    }
+    file.push(b'\r');
+    let f = Fixture::new(&file);
+    let d = f.document();
+    for offset in [8191, 8192, 16383, 16384, 16385] {
+        let found = d
+            .source_at_byte(0, Sample::First, &offset.to_string())
+            .unwrap();
+        let page = offset / 8192;
+        assert_eq!(found.page, page);
+        let wire = tauri::ipc::InvokeError::from(found.evidence).0;
+        assert_eq!(wire["startsWithSplitCrlf"], page > 0);
+        assert_eq!(wire["endsWithSplitCrlf"], page < 2);
+        assert_eq!(
+            wire,
+            tauri::ipc::InvokeError::from(d.evidence(0, Sample::First, page).unwrap()).0
+        );
     }
 }
 

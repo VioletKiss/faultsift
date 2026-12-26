@@ -321,6 +321,8 @@ pub(crate) struct Evidence {
     pub bytes: Vec<u8>,
     continues_previous_line: bool,
     continues_next_line: bool,
+    starts_with_split_crlf: bool,
+    ends_with_split_crlf: bool,
     pub invalid_utf8: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     invalid_utf8_starts: Vec<u32>,
@@ -661,6 +663,7 @@ impl Document {
             return Ok(SourceBoundary {
                 offset: at,
                 splits_line: false,
+                splits_crlf: false,
             });
         }
         // A split scalar needs up to three bytes on either side. Keep
@@ -739,6 +742,8 @@ impl Document {
             start: start.to_string(),
             continues_previous_line: left.splits_line,
             continues_next_line: right.splits_line,
+            starts_with_split_crlf: left.splits_crlf,
+            ends_with_split_crlf: right.splits_crlf,
             invalid_utf8,
             invalid_utf8_starts,
             direction_control,
@@ -765,6 +770,7 @@ impl Document {
 struct SourceBoundary {
     offset: u64,
     splits_line: bool,
+    splits_crlf: bool,
 }
 
 fn aligned_boundary(start: u64, bytes: &[u8], split: usize) -> SourceBoundary {
@@ -787,6 +793,10 @@ fn aligned_boundary(start: u64, bytes: &[u8], split: usize) -> SourceBoundary {
     SourceBoundary {
         offset: start + cut as u64,
         splits_line: cut > 0 && !completes_line_terminator(bytes[cut - 1]),
+        splits_crlf: cut > 0
+            && cut < bytes.len()
+            && bytes[cut - 1] == b'\r'
+            && completes_line_terminator(bytes[cut]),
     }
 }
 
@@ -945,12 +955,14 @@ mod tests {
             let first = aligned_boundary(0, "🙂".as_bytes(), split);
             assert_eq!(first.offset, 0);
             assert!(!first.splits_line);
+            assert!(!first.splits_crlf);
         }
         let start = u64::MAX - 5;
         for (text, splits) in [("\n🙂", false), ("\r🙂", true)] {
             let last = aligned_boundary(start, text.as_bytes(), 4);
             assert_eq!(last.offset, u64::MAX - 4);
             assert_eq!(last.splits_line, splits);
+            assert!(!last.splits_crlf);
         }
     }
 

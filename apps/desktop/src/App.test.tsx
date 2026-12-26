@@ -80,6 +80,8 @@ const evidence = {
   start: "0",
   continuesPreviousLine: false,
   continuesNextLine: false,
+  startsWithSplitCrlf: false,
+  endsWithSplitCrlf: false,
   sampleStart: "0",
   sampleEnd: "1",
   bytes: [65],
@@ -5164,6 +5166,75 @@ describe("desktop investigation", () => {
     expect(screen.queryByText(/接续上一段|延续到下一段/)).toBeNull();
   });
 
+  it("identifies both halves of split CRLF on paging and byte jumps without changing the evidence", async () => {
+    const first = "首行接续上一段（首字节 LF 与上段 CR 组成 CRLF）";
+    const last = "末行延续到下一段（末字节 CR 与下段 LF 组成 CRLF）";
+    // Small stand-ins for three pages of A\r\nB\r\nC, cut at both terminators.
+    const sample = {
+      ...evidence,
+      sampleEnd: "6",
+      sampleEndPage: 2,
+      lastLine: "2",
+    };
+    const head = {
+      previous: true,
+      continuesPreviousLine: true,
+      startsWithSplitCrlf: true,
+    };
+    const tail = { continuesNextLine: true, endsWithSplitCrlf: true };
+    const pages = [
+      { ...sample, ...tail, bytes: [65, 13], selectedEnd: 2 },
+      {
+        ...sample,
+        ...head,
+        ...tail,
+        start: "2",
+        bytes: [10, 66, 13],
+        selectedEnd: 3,
+      },
+      { ...sample, ...head, start: "5", bytes: [10, 67] },
+    ];
+    const invoke = await openScopedSample(
+      ({ page }) => pages[Number(page)],
+      ({ offset }) => {
+        const page = offset === "5" ? 2 : 1;
+        return { page, evidence: pages[page] };
+      },
+    );
+    const check = async (hint: string, bytes: string) => {
+      const source = await screen.findByLabelText("日志原文");
+      const ranges = screen.getByLabelText("原文字节范围");
+      expect(within(ranges).getByText(hint)).toBeVisible();
+      expect(source.getAttribute("aria-description")).toContain(hint);
+      expect(source.textContent).toBe(bytes);
+      return source;
+    };
+    await check(last, "A\r");
+    fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+    const both = `${first} · ${last}`;
+    await check(both, "\nB\r");
+    locateByte("5");
+    const lf = await check(first, "0a 43");
+    expect(lf).toHaveFocus();
+    expect(lf).toHaveAttribute("aria-description", first);
+    expect(lf.querySelector("mark [data-byte-target]")).toHaveTextContent("0a");
+    locateByte("4");
+    const cr = await check(both, "0a 42 0d");
+    expect(cr).toHaveFocus();
+    expect(cr).toHaveAttribute("aria-description", both);
+    expect(cr.querySelector("mark [data-byte-target]")).toHaveTextContent("0d");
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd.startsWith("source_"))
+        .map(([cmd, args]) => [cmd, args.page ?? args.offset]),
+    ).toEqual([
+      ["source_page", 0],
+      ["source_page", 1],
+      ["source_at_byte", "5"],
+      ["source_at_byte", "4"],
+    ]);
+  });
+
   it("keeps the full sample interval across an adjusted UTF-8 split and counts only the bytes on this page", async () => {
     const sample = {
       ...evidence,
@@ -5305,9 +5376,17 @@ describe("desktop investigation", () => {
     fireEvent.click(last);
     await screen.findByLabelText("日志原文");
     await act(async () =>
-      retired.resolve({ ...long, bytes: [255], invalidUtf8: 0 }),
+      retired.resolve({
+        ...long,
+        bytes: [255, 13],
+        invalidUtf8: 0,
+        endsWithSplitCrlf: true,
+      }),
     );
-    expect(screen.queryByText("末行延续到下一段")).toBeNull();
+    expect(screen.queryByText(/末行延续到下一段|CRLF/)).toBeNull();
+    expect(screen.getByLabelText("日志原文")).not.toHaveAttribute(
+      "aria-description",
+    );
     expect(last).toHaveFocus();
     expect(screen.getByLabelText("日志原文")).toHaveTextContent("41");
     expect(screen.queryByLabelText("原文编码提示")).toBeNull();

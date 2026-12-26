@@ -1551,8 +1551,12 @@ function selectionContent(
 }
 function lineContinuation(data: Evidence) {
   return [
-    data.continuesPreviousLine && "首行接续上一段",
-    data.continuesNextLine && "末行延续到下一段",
+    data.startsWithSplitCrlf
+      ? "首行接续上一段（首字节 LF 与上段 CR 组成 CRLF）"
+      : data.continuesPreviousLine && "首行接续上一段",
+    data.endsWithSplitCrlf
+      ? "末行延续到下一段（末字节 CR 与下段 LF 组成 CRLF）"
+      : data.continuesNextLine && "末行延续到下一段",
   ]
     .filter(Boolean)
     .join(" · ");

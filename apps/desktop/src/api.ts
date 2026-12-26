@@ -139,6 +139,8 @@ export type Evidence = {
   start: string;
   continuesPreviousLine: boolean;
   continuesNextLine: boolean;
+  startsWithSplitCrlf: boolean;
+  endsWithSplitCrlf: boolean;
   sampleStart: string;
   sampleEnd: string;
   bytes: number[];
