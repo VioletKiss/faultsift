@@ -6,6 +6,12 @@ const path = require("node:path");
 const { probePort, connect } = require("../v0.1.0/run_desktop.cjs");
 const { runIsolated } = require("./run_navigation.cjs");
 const {
+  frequencyFixture,
+  verifyPreview,
+  verifySplit,
+  verifyGlobal,
+} = require("./frequency.cjs");
+const {
   breakFixture,
   verifyBreakByte,
   verifyBlank,
@@ -2976,4 +2982,184 @@ test("returning from a blank CRLF requires the next rendered line and identical 
       () => verifyBlank({ ...state, ...change }, text, state),
       /CR and LF differ/,
     );
+});
+
+test("frequency input has two distinct leaders and a CRLF on the first cut", () => {
+  assert.equal(frequencyFixture.length, 11544);
+  assert.equal(frequencyFixture.toString("hex", 8191, 8193), "0d0a");
+  const lines = frequencyFixture
+    .toString()
+    .split("\n")
+    .filter((l) => l.startsWith("1970-"));
+  const counts = new Map();
+  const scoped = [];
+  for (const line of lines) {
+    const name = line.match(/orders\.(\w+)/)[1];
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+    if (line.startsWith("1970-01-01 00:03")) scoped.push(name);
+  }
+  assert.deepEqual(scoped, ["Current", "Minute", "Minute", "Global"]);
+  assert.equal(counts.size, 43);
+  assert.equal([...counts.keys()][39], "Global");
+  assert.equal([...counts.keys()][42], "Peer");
+  assert.deepEqual(
+    [...counts].filter(([, n]) => n > 1),
+    [
+      ["Minute", 3],
+      ["Global", 5],
+      ["Peer", 5],
+    ],
+  );
+});
+
+test("frequency preview rejects mixed scopes, hidden notices and wrong IDs", () => {
+  const rows = [
+    ["orders.Minute", "orderId=11", "2 / 3"],
+    ["orders.Current", "orderId=22", "1 / 1"],
+    ["orders.Global", "orderId=71", "1 / 5"],
+  ];
+  const notes = [
+    ["预览来自其他分钟 · 1970-01-01 00:17 日志本地时间"],
+    [],
+    ["预览无有效时间"],
+  ];
+  const state = {
+    compact: true,
+    minute: ["1970-01-01 00:03"],
+    page: "1–3 / 3",
+    jump: "定位最高频 · 2 次",
+    rows,
+    notes,
+  };
+  verifyPreview(state);
+  for (const change of [
+    { minute: [] },
+    { jump: "定位全文件并列最高频 · 5 次" },
+    { rows: rows.with(0, ["orders.Minute", "orderId=12", "2 / 3"]) },
+    { rows: rows.with(2, ["orders.Global", "orderId=71", "5 / 5"]) },
+    { notes: notes.with(0, [null]) },
+    { notes: notes.with(0, ["预览来自其他分钟 · 1970-01-01 00:03 UTC"]) },
+    { notes: notes.with(1, notes[2]) },
+    { notes: notes.with(2, []) },
+  ])
+    assert.throws(() => verifyPreview({ ...state, ...change }), {
+      code: "ERR_ASSERTION",
+    });
+});
+
+const frequencyHex = (start) =>
+  frequencyFixture.subarray(start).toString("hex").match(/../g).join(" ");
+
+test("frequency evidence checks the exact bytes and both split descriptions", () => {
+  const cr = "末行延续到下一段（末字节 CR 与下段 LF 组成 CRLF）";
+  const lf = "首行接续上一段（首字节 LF 与上段 CR 组成 CRLF）";
+  const text = frequencyFixture.toString("utf8", 0, 8192);
+  const left = {
+    compact: true,
+    minute: ["1970-01-01 00:03"],
+    rows: [["orders.Minute", "orderId=11", "2 / 3"]],
+    selected: [0],
+    focused: true,
+    sample: "首个样本",
+    sampleRange: "样本行 1–2 · 字节 [0, 8193)",
+    edges: [cr],
+    description:
+      cr +
+      "。选中原文后，点击十六进制或按 Ctrl+Enter 定位选区首字节并查看字节范围",
+    byte: null,
+    hex: "false",
+    range: "本段字节 [0, 8192)",
+    text,
+    mark: text,
+  };
+  const right = {
+    ...left,
+    focused: false,
+    byteFocus: true,
+    hex: "true",
+    address: "字节 8192 · 样本内",
+    byte: "0a",
+    range: "本段字节 [8192, 11544)",
+    text: frequencyHex(8192),
+    mark: "0a",
+    edges: [lf],
+    description: lf,
+  };
+  verifySplit(left, false);
+  verifySplit(right, true);
+  for (const change of [
+    { edges: [null] },
+    { description: lf },
+    { focused: false },
+    { mark: text.trimEnd() },
+    { text: text.trimEnd() },
+  ])
+    assert.throws(() => verifySplit({ ...left, ...change }, false), {
+      code: "ERR_ASSERTION",
+    });
+  for (const change of [
+    { edges: [cr] },
+    { description: cr },
+    { byte: "0d" },
+    { byteFocus: false },
+    { mark: "0a 31" },
+    { address: "字节 8191 · 样本内" },
+  ])
+    assert.throws(() => verifySplit({ ...right, ...change }, true), {
+      code: "ERR_ASSERTION",
+    });
+});
+
+test("whole-file jump verifies tied group, focused row and retained last sample", () => {
+  const first = {
+    compact: true,
+    minute: [],
+    jump: "定位全文件并列最高频 · 5 次",
+    title: "按列表顺序定位第一个",
+    page: "21–40 / 43",
+    rows: Array(20).fill(null).with(19, ["orders.Global", "orderId=71", "5"]),
+    selected: [19],
+    notes: Array(20).fill([]),
+    edges: [],
+    focused: true,
+    sample: "首个样本",
+    sampleRange: "样本行 41–41 · 字节 [10656, 10720)",
+    hex: "false",
+    range: "本段字节 [10656, 11544)",
+    text: frequencyFixture.toString("utf8", 10656),
+    mark: frequencyFixture.toString("utf8", 10656, 10720),
+  };
+  const last = {
+    ...first,
+    sample: "末个样本",
+    sampleRange: "样本行 54–54 · 字节 [11480, 11544)",
+    hex: "true",
+    range: "本段字节 [11480, 11544)",
+    text: frequencyHex(11480),
+    mark: frequencyHex(11480),
+  };
+  verifyGlobal(first, "first");
+  verifyGlobal({ ...last, focused: false }, "last");
+  verifyGlobal(last, "repeat");
+  for (const change of [
+    { page: "1–20 / 43" },
+    { title: "" },
+    { rows: first.rows.with(19, ["orders.Peer", "orderId=80", "5"]) },
+    { selected: [18] },
+    { focused: false },
+    { mark: last.mark },
+  ])
+    assert.throws(() => verifyGlobal({ ...first, ...change }, "first"), {
+      code: "ERR_ASSERTION",
+    });
+  for (const change of [
+    { focused: false },
+    { hex: "false" },
+    { sample: first.sample },
+    { sampleRange: first.sampleRange },
+    { text: first.text },
+  ])
+    assert.throws(() => verifyGlobal({ ...last, ...change }, "repeat"), {
+      code: "ERR_ASSERTION",
+    });
 });

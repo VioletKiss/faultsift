@@ -8,6 +8,7 @@ const { exerciseReaderKeys } = require("./reader.cjs");
 const { exercisePatterns } = require("./patterns.cjs");
 const { exerciseClasses } = require("./classes.cjs");
 const { exerciseBreaks } = require("./breaks.cjs");
+const { exerciseFrequency } = require("./frequency.cjs");
 const { exercisePreviews } = require("./preview.cjs");
 const {
   checkActivity,
@@ -758,6 +759,7 @@ async function verifyNavigation(
   pickDirections,
   pickClasses,
   pickBreaks,
+  pickFrequency,
 ) {
   // Keep input command IDs separate from connect()'s Runtime.evaluate IDs.
   let id = 100000;
@@ -1284,6 +1286,13 @@ async function verifyNavigation(
   });
   await exerciseOpenRetry({ evaluate, wait, send, enter, pickBreaks, checks });
   await exerciseSessionReplies({ evaluate, wait, enter, pickClasses, checks });
+  resize(compact);
+  await wait(
+    "compact frequency window",
+    "innerWidth===660 && innerHeight===520",
+  );
+  await pickFrequency();
+  await exerciseFrequency({ evaluate, wait, enter, submitByte, checks });
 }
 
 module.exports = {

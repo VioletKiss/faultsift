@@ -10,6 +10,7 @@ const { fixture, verifyNavigation } = require("./navigation.cjs");
 const { patternFixture } = require("./patterns.cjs");
 const { classFixture } = require("./classes.cjs");
 const { breakFixture } = require("./breaks.cjs");
+const { frequencyFixture } = require("./frequency.cjs");
 const { previewFixture, directionFixture } = require("./preview.cjs");
 
 async function checkFixture(file, length, expected) {
@@ -145,6 +146,10 @@ async function main() {
     classSha256: createHash("sha256").update(classFixture).digest("hex"),
     breakBytes: breakFixture.length,
     breakSha256: createHash("sha256").update(breakFixture).digest("hex"),
+    frequencyBytes: frequencyFixture.length,
+    frequencySha256: createHash("sha256")
+      .update(frequencyFixture)
+      .digest("hex"),
     attempts: 0,
     rejectedPorts: 0,
     checks: [],
@@ -156,14 +161,17 @@ async function main() {
     const directions = path.join(run, "preview", "rc-sentinel.log");
     const classes = path.join(run, "classes", "rc-desktop.log");
     const breaks = path.join(run, "classes", "rc-sentinel.log");
+    const frequency = path.join(run, "frequency", "rc-desktop.log");
     fs.mkdirSync(path.dirname(previews));
     fs.mkdirSync(path.dirname(classes));
+    fs.mkdirSync(path.dirname(frequency));
     fs.writeFileSync(file, fixture, { flag: "wx" });
     fs.writeFileSync(patterns, patternFixture, { flag: "wx" });
     fs.writeFileSync(previews, previewFixture, { flag: "wx" });
     fs.writeFileSync(directions, directionFixture, { flag: "wx" });
     fs.writeFileSync(classes, classFixture, { flag: "wx" });
     fs.writeFileSync(breaks, breakFixture, { flag: "wx" });
+    fs.writeFileSync(frequency, frequencyFixture, { flag: "wx" });
     await runIsolated(
       run,
       report,
@@ -202,8 +210,9 @@ async function main() {
           () => pickLogback(directions),
           () => pickLogback(classes),
           () => pickLogback(breaks),
+          () => pickLogback(frequency),
         );
-        assert(report.checks.length > 0);
+        assert.equal(report.checks.length, 163);
       },
     ).finally(async () => {
       const hashes = await Promise.allSettled([
@@ -213,6 +222,7 @@ async function main() {
         checkFixture(directions, report.directionBytes, report.directionSha256),
         checkFixture(classes, report.classBytes, report.classSha256),
         checkFixture(breaks, report.breakBytes, report.breakSha256),
+        checkFixture(frequency, report.frequencyBytes, report.frequencySha256),
       ]);
       for (const result of hashes)
         if (result.status === "rejected") throw result.reason;
