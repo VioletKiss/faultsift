@@ -32,6 +32,7 @@ const { verifyPointer } = require("./pointer.cjs");
 const { verifyReaderKey } = require("./reader.cjs");
 const { holdActivity } = require("./activity.cjs");
 const { interruptOpens, verifyOpenFailure } = require("./retry.cjs");
+const { loseSessionReplies } = require("./session.cjs");
 const {
   checkActivity,
   verifyMinute,
@@ -2255,6 +2256,275 @@ test("overlap while awaiting a registration cannot count as a lost reply", async
   await assert.rejects(pending, /unexpected open command/);
   assert.throws(gate.count);
   restore();
+});
+
+const installSession = new Function(
+  "window",
+  `return (${loseSessionReplies})(window, ${installInvoke}, ${classFixture.length})`,
+);
+const request = "ui:8";
+const previousId = "9007199254740993";
+const id = "9007199254740994";
+const publication = {
+  id,
+  name: "rc-desktop.log",
+  profile: "logback",
+  events: "3",
+  bytes: String(classFixture.length),
+  groups: 2,
+  grouping: { eligible: "3" },
+};
+const expired = { kind: "sessionExpired", message: "gone" };
+const sessionReads = {
+  timeline_page: { id, page: 0 },
+  pattern_page: { id, page: 0, bucket: null },
+  pattern_activity: { id, index: 0 },
+  source_page: { id, index: 0, page: 0, sample: "first" },
+};
+const sessionSteps = {
+  begin_open: { request },
+  open_log: { request, profile: "logback" },
+  recover_open: { request, previousId },
+  ...sessionReads,
+  close_log: { id },
+  confirm: { id },
+};
+const sessionOrder = Object.keys(sessionSteps);
+const progress = { request, includeName: true };
+
+async function sessionBridge(stop, overrides = {}) {
+  const calls = [];
+  const options = { headers: { test: "session" } };
+  const replies = {
+    begin_open: null,
+    open_log: publication,
+    open_progress: { scanned: "0", total: publication.bytes },
+    recover_open: structuredClone(publication),
+    ...Object.fromEntries(Object.keys(sessionReads).map((cmd) => [cmd, {}])),
+    close_log: null,
+    confirm: () => Promise.reject(expired),
+    ...overrides,
+  };
+  let closing = false;
+  const core = Object.freeze({
+    async invoke(...args) {
+      const [cmd] = args;
+      const step = closing && cmd === "close_log" ? "confirm" : cmd;
+      if (cmd === "close_log") closing = true;
+      calls.push(step);
+      assert.equal(this, core);
+      assert.equal(args.length, 3);
+      assert.equal(args[1], sessionSteps[step] ?? progress);
+      assert.equal(args[2], options);
+      const reply = replies[step];
+      return typeof reply === "function" ? reply() : reply;
+    },
+  });
+  const host = Object.freeze({ core });
+  const win = { __TAURI__: host };
+  const gate = installSession(win);
+  function send(step, input = sessionSteps[step]) {
+    const cmd = step === "confirm" ? "close_log" : step;
+    return win.__TAURI__.core.invoke(cmd, input, options);
+  }
+  function restore(success = false) {
+    assert.equal(gate.restore(), success);
+    assert.equal(win.__TAURI__, host);
+  }
+  // Replay the valid prefix up to (but excluding) the step under test.
+  for (const step of sessionOrder) {
+    if (step === "close_log") assert.equal(gate.close(), true);
+    if (step === stop) break;
+    if (step === "open_log")
+      await assert.rejects(send(step), /injected open reply loss/);
+    else if (step === "close_log")
+      await assert.rejects(send(step), /injected close reply loss/);
+    else if (step === "confirm")
+      await assert.rejects(send(step), (error) => error === expired);
+    else assert.equal(await send(step), replies[step]);
+  }
+  return { gate, replies, calls, send, restore };
+}
+
+test("only successful open and close replies are lost, with real recovery and expiry", async () => {
+  const picker = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const { gate, replies, calls, send, restore } = await sessionBridge(
+    "open_log",
+    {
+      open_log: picker.promise,
+      close_log: release.promise,
+    },
+  );
+  const opening = send("open_log");
+  assert.equal(await send("open_progress", progress), replies.open_progress);
+  assert.equal(gate.opened(), false);
+  picker.resolve(publication);
+  await assert.rejects(opening, /injected open reply loss/);
+  assert.equal(gate.opened(), false);
+  assert.equal(await send("recover_open"), replies.recover_open);
+  assert.equal(gate.opened(), true);
+  const commands = Object.keys(sessionReads).reverse();
+  const reads = commands.map(async (cmd) => {
+    assert.equal(await send(cmd), replies[cmd]);
+  });
+  assert.equal(gate.read(), false);
+  await Promise.all(reads);
+  assert.equal(gate.read(), true);
+  assert.equal(gate.close(), true);
+  const closing = send("close_log");
+  assert.equal(gate.closed(), false);
+  release.resolve(null);
+  await assert.rejects(closing, /injected close reply loss/);
+  assert.equal(gate.closed(), false);
+  await assert.rejects(send("confirm"), (error) => error === expired);
+  assert.equal(gate.closed(), true);
+  assert.deepEqual(calls, [
+    "begin_open",
+    "open_log",
+    "open_progress",
+    "recover_open",
+    ...commands,
+    "close_log",
+    "confirm",
+  ]);
+  restore(true);
+});
+
+test("pending picker samples require a matching request and a successful host call", async () => {
+  const failure = new Error("poll");
+  for (const input of [
+    { request },
+    { ...progress, request: "old" },
+    progress,
+  ]) {
+    const picker = Promise.withResolvers();
+    const { gate, calls, send, restore } = await sessionBridge("open_log", {
+      open_log: picker.promise,
+      open_progress: () => Promise.reject(failure),
+    });
+    const opening = send("open_log");
+    const forwarded = input === progress;
+    await assert.rejects(send("open_progress", input), (error) =>
+      forwarded ? error === failure : error !== failure,
+    );
+    assert.equal(calls.length, forwarded ? 3 : 2);
+    picker.resolve(publication);
+    await assert.rejects(opening);
+    assert.throws(gate.opened);
+    restore();
+  }
+});
+
+test("real command failures propagate unchanged and invalidate the session smoke", async () => {
+  for (const step of sessionOrder) {
+    const failure =
+      step === "close_log" ? expired : { kind: "retryable", message: step };
+    const { gate, send, restore } = await sessionBridge(step, {
+      [step]: () => Promise.reject(failure),
+    });
+    await assert.rejects(send(step), (error) => error === failure);
+    assert.throws(gate.closed);
+    restore();
+  }
+});
+
+test("cancellation, malformed publication, changed recovery and false expiry fail", async () => {
+  for (const [step, reply] of [
+    ["open_log", null],
+    ...[
+      { id: 1 },
+      { id: "01" },
+      { name: "rc-sentinel.log" },
+      { profile: "springModern" },
+      { bytes: classFixture.length },
+      { events: 3 },
+      { groups: 1 },
+    ].map((patch) => ["open_log", { ...publication, ...patch }]),
+    ["recover_open", null],
+    ["recover_open", { ...publication, id: previousId }],
+    ["recover_open", { ...publication, grouping: { eligible: "2" } }],
+    ["confirm", null],
+    ["confirm", expired],
+    ["confirm", () => Promise.reject({ ...expired, message: " " })],
+  ]) {
+    const { gate, send, restore } = await sessionBridge(step, {
+      [step]: reply,
+    });
+    await assert.rejects(send(step));
+    assert.throws(step === "confirm" ? gate.closed : gate.opened);
+    restore();
+  }
+});
+
+test("mismatched, duplicate and late commands fail before reaching the host", async () => {
+  for (const [stage, cmd, input] of [
+    ["begin_open", "begin_open", { request: "" }],
+    ["open_log", "begin_open"],
+    ["open_log", "open_log", { request, profile: "springModern" }],
+    ["open_log", "open_log", { request: "old", profile: "logback" }],
+    ["recover_open", "open_progress", progress],
+    ["recover_open", "recover_open", { request: "old", previousId }],
+    ["recover_open", "recover_open", { request, previousId, extra: true }],
+    ...[id, "1", "01", null, 1].map((previousId) => [
+      "recover_open",
+      "recover_open",
+      { request, previousId },
+    ]),
+    ["timeline_page", "recover_open"],
+    ["timeline_page", "timeline_page", { id: previousId, page: 0 }],
+    ["timeline_page", "timeline_page", { id, page: 1 }],
+    ["pattern_page", "timeline_page"],
+    ["pattern_page", "pattern_page", { id, page: 0, bucket: 0 }],
+    ["pattern_activity", "pattern_activity", { id, index: 1 }],
+    [
+      "source_page",
+      "source_page",
+      { ...sessionReads.source_page, sample: "last" },
+    ],
+    ["source_page", "close_log"],
+    ["close_log", "close_log", { id: previousId }],
+    ["confirm", "close_log", { id: previousId }],
+    ["confirm", "source_page"],
+    ["released", "close_log"],
+  ]) {
+    const { gate, calls, send, restore } = await sessionBridge(stage);
+    const count = calls.length;
+    await assert.rejects(send(cmd, input));
+    assert.equal(calls.length, count);
+    assert.throws(gate.closed);
+    restore();
+  }
+});
+
+test("overlapping session calls cannot be repaired by a late success", async () => {
+  for (const step of sessionOrder) {
+    const pending = Promise.withResolvers();
+    const { gate, calls, send, restore } = await sessionBridge(step, {
+      [step]: pending.promise,
+    });
+    const result = send(step);
+    const count = calls.length;
+    await assert.rejects(send(step));
+    assert.equal(calls.length, count);
+    if (step === "confirm") {
+      pending.reject(expired);
+      await assert.rejects(result, (error) => error === expired);
+    } else {
+      pending.resolve(publication);
+      await Promise.allSettled([result]);
+    }
+    assert.throws(gate.closed);
+    restore();
+  }
+});
+
+test("missing calls fail the smoke while restoring the frozen bridge", async () => {
+  for (const step of sessionOrder) {
+    const { gate, restore } = await sessionBridge(step);
+    if (step in sessionReads) assert.throws(gate.close);
+    restore();
+  }
 });
 
 const installActivity = new Function(
