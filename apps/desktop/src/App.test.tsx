@@ -9123,16 +9123,32 @@ describe("desktop investigation", () => {
       });
       render(<App />);
       openFile();
-      const turn = async (direction: string, page: number, edge: boolean) => {
+      await screen.findByRole("button", { name: label + "下一页" });
+      const title = screen.getByRole("heading", { name: heading });
+      const focus = vi.spyOn(title, "focus");
+      const turn = async (
+        direction: string,
+        page: number,
+        input: "keyboard" | "pointer",
+      ) => {
         const arrow = () =>
           screen.getByRole("button", { name: label + direction });
+        const reveal = vi.fn();
+        title.scrollIntoView = reveal;
         arrow().focus();
-        fireEvent.click(arrow());
-        expect(screen.getByRole("heading", { name: heading })).toHaveFocus();
+        fireEvent.click(arrow(), { detail: input === "keyboard" ? 0 : 1 });
+        expect(title).toHaveFocus();
+        expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
+        if (input === "keyboard")
+          expect(reveal).toHaveBeenCalledExactlyOnceWith({
+            block: "nearest",
+            inline: "nearest",
+          });
+        else expect(reveal).not.toHaveBeenCalled();
         const range = await screen.findByText(
           `${page * size + 1}–${Math.min((page + 1) * size, total)} / ${total}`,
         );
-        if (edge) {
+        if (page === 0 || page === 2) {
           expect(range).toHaveFocus();
           expect(range.tabIndex).toBe(-1);
           expect(arrow()).toBeDisabled();
@@ -9141,11 +9157,10 @@ describe("desktop investigation", () => {
           expect(arrow()).toHaveFocus();
         }
       };
-      await screen.findByRole("button", { name: label + "下一页" });
-      await turn("下一页", 1, false);
-      await turn("下一页", 2, true);
-      await turn("上一页", 1, false);
-      await turn("上一页", 0, true);
+      await turn("下一页", 1, "keyboard");
+      await turn("下一页", 2, "pointer");
+      await turn("上一页", 1, "pointer");
+      await turn("上一页", 0, "keyboard");
       expect(
         invoke.mock.calls
           .filter(([cmd]) => cmd === command)
@@ -9176,16 +9191,22 @@ describe("desktop investigation", () => {
       vi.spyOn(panel, "getBoundingClientRect").mockReturnValue(
         new DOMRect(0, 0, 600, 372),
       );
+      const title = screen.getByRole("heading", { name: "故障模式" });
+      const reveal = vi.fn();
+      title.scrollIntoView = reveal;
       next.focus();
-      fireEvent.click(next);
+      fireEvent.click(next, { detail: 0 });
       expect(panel.style.minHeight).toBe("372px");
-      expect(screen.getByRole("heading", { name: "故障模式" })).toHaveFocus();
+      expect(title).toHaveFocus();
+      expect(reveal).toHaveBeenCalledTimes(1);
+      fireEvent.keyDown(title, { key: "Enter", repeat: true });
       const minute = screen.getByRole("button", { name: /1970-01-01/ });
       minute.focus();
       if (outcome === "scope") fireEvent.click(minute);
       await act(async () => pending.resolve());
       expect(panel.style.minHeight).toBe("");
       expect(minute).toHaveFocus();
+      expect(reveal).toHaveBeenCalledTimes(1);
       if (outcome === "failure") {
         expect(
           screen.getByRole("button", { name: "重试读取故障模式" }),

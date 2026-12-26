@@ -999,6 +999,10 @@ html:has(.patterns) {
   padding: 7px 12px;
   font-size: 0.85rem;
 }
+.timeline h2,
+.patterns h2 {
+  scroll-margin-block: 6px;
+}
 .pager {
   flex-wrap: wrap;
 }

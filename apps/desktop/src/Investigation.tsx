@@ -329,7 +329,11 @@ function usePageTurn(
     jump(page: number, bucket: number | null) {
       pending.current = { page, bucket, destination: "jump" };
     },
-    start(direction: -1 | 1, destinationBucket: number | null) {
+    start(
+      direction: -1 | 1,
+      destinationBucket: number | null,
+      keyboard: boolean,
+    ) {
       // Avoid pushing the next panel off screen when the rows return.
       const panel = heading.current?.closest("section");
       if (panel)
@@ -339,7 +343,10 @@ function usePageTurn(
         bucket: destinationBucket,
         destination: direction,
       };
-      heading.current?.focus({ preventScroll: true });
+      // The pager can be visible with its heading above the window.
+      // Reveal keyboard focus without pulling the pager away from a pointer.
+      if (keyboard) focusAndReveal(heading.current);
+      else heading.current?.focus({ preventScroll: true });
     },
     retry(destination: "entry" | "frequent") {
       pending.current ??= { page, bucket, destination };
@@ -366,8 +373,8 @@ function Pager({
   destinationBucket: number | null;
 }) {
   const pages = Math.ceil(total / size);
-  function step(direction: -1 | 1) {
-    turn.start(direction, destinationBucket);
+  function step(direction: -1 | 1, keyboard: boolean) {
+    turn.start(direction, destinationBucket, keyboard);
     change(page + direction);
   }
   return (
@@ -393,7 +400,7 @@ function Pager({
         ref={turn.previous}
         aria-label={label + "上一页"}
         disabled={page === 0}
-        onClick={() => step(-1)}
+        onClick={(event) => step(-1, event.detail === 0)}
       >
         ‹
       </button>
@@ -401,7 +408,7 @@ function Pager({
         ref={turn.next}
         aria-label={label + "下一页"}
         disabled={(page + 1) * size >= total}
-        onClick={() => step(1)}
+        onClick={(event) => step(1, event.detail === 0)}
       >
         ›
       </button>
