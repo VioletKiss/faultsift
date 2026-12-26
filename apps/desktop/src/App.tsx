@@ -258,7 +258,11 @@ export default function App() {
         });
         registeredWithHost = true;
         const next = await call("open_log", { request, profile });
-        if (next) setSession(next);
+        if (next === null) return;
+        // An unusable reply can still follow a successful host publication.
+        if (!isNewerSession(next?.id, session?.id))
+          throw new Error("Invalid open_log session ID");
+        setSession(next);
       } catch (e) {
         if (registeredWithHost && !isDesktopFailure(e)) {
           // The host may have replaced the document before losing the reply.

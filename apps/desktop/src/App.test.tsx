@@ -10357,6 +10357,106 @@ describe("desktop investigation", () => {
     },
   );
 
+  it.each([undefined, 13, "0", "013", "18446744073709551616", "9", doc.id])(
+    "confirms an invalid direct session ID (%s) before loading any evidence",
+    async (id) => {
+      const replacing = id === "9" || id === doc.id;
+      const published = { ...doc, id: "14", name: "published.log" };
+      const invoke = bridge((cmd) => {
+        if (cmd === "open_log") return { ...doc, id, name: "unverified.log" };
+        if (cmd === "recover_open") return published;
+        if (cmd === "timeline_page") return timeline;
+        if (cmd === "pattern_page") return patterns;
+      });
+      render(<App />);
+      if (replacing) {
+        invoke.mockResolvedValueOnce(undefined).mockResolvedValueOnce(doc);
+        await act(async () => openFile());
+        invoke.mockClear();
+      }
+      await act(async () => openFile());
+      const request = invoke.mock.calls[0][1].request;
+      expect(invoke.mock.calls).toEqual([
+        ["begin_open", { request }],
+        ["open_log", { request, profile: "springModern" }],
+        ["recover_open", { request, previousId: replacing ? doc.id : null }],
+        ["timeline_page", expect.objectContaining({ id: published.id })],
+        ["pattern_page", expect.objectContaining({ id: published.id })],
+      ]);
+      expect(screen.getByText(published.name)).toHaveFocus();
+      expect(screen.queryByText("unverified.log")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
+
+  it.each(["unchanged", "malformed", "lost"])(
+    "settles a missing direct reply with one automatic confirmation (%s)",
+    async (result) => {
+      const invoke = await openScopedSample(() => evidence);
+      const source = screen.getByLabelText("日志原文");
+      invoke
+        .mockClear()
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(undefined);
+      if (result === "lost") invoke.mockRejectedValueOnce(Error("private"));
+      else invoke.mockResolvedValueOnce(result === "unchanged" ? null : doc);
+      await act(async () => openFile());
+      const request = invoke.mock.calls[0][1].request;
+      const recovery = ["recover_open", { request, previousId: doc.id }];
+      expect(invoke.mock.calls).toEqual([
+        ["begin_open", { request }],
+        ["open_log", { request, profile: "springModern" }],
+        recovery,
+      ]);
+      const alert = screen.getByRole("alert");
+      expect(alert).not.toHaveTextContent("private");
+      if (result === "unchanged") {
+        expect(alert).toHaveTextContent("未切换文件");
+        expect(screen.getByLabelText("日志原文")).toBe(source);
+      } else {
+        expect(alert).toHaveTextContent("无法确认打开结果");
+        expect(screen.queryByText(doc.name)).toBeNull();
+        expect(screen.queryByLabelText("日志原文")).toBeNull();
+      }
+      const retry = { name: "重新确认" };
+      if (result !== "lost") {
+        expect(within(alert).queryByRole("button", retry)).toBeNull();
+        return;
+      }
+      invoke.mockClear().mockResolvedValueOnce({
+        ...doc,
+        id: "13",
+        bytes: "0",
+        events: "0",
+      });
+      await act(async () =>
+        fireEvent.click(within(alert).getByRole("button", retry)),
+      );
+      expect(screen.getByText("日志文件为空")).toHaveFocus();
+      expect(invoke.mock.calls).toEqual([recovery]);
+    },
+  );
+
+  it("accepts adjacent direct IDs at the u64 limit without confirmation", async () => {
+    const invoke = bridge(() => {});
+    render(<App />);
+    for (const id of ["18446744073709551614", "18446744073709551615"]) {
+      invoke
+        .mockClear()
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce({ ...doc, id })
+        .mockResolvedValueOnce(timeline)
+        .mockResolvedValueOnce(patterns);
+      await act(async () => openFile());
+      expect(invoke.mock.calls.map(([cmd, args]) => [cmd, args.id])).toEqual([
+        ["begin_open", undefined],
+        ["open_log", undefined],
+        ["timeline_page", id],
+        ["pattern_page", id],
+      ]);
+    }
+  });
+
   it.each([
     undefined,
     doc,
