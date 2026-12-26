@@ -258,10 +258,15 @@ html:has(.replacement-progress [role="alert"]) {
   margin-top: 4px;
   line-height: 1.5;
 }
+.app:has(> .landing) {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
 .landing {
   display: grid;
   place-items: center;
-  min-height: calc(100vh - 62px);
+  flex: 1;
   padding: 36px;
   background: linear-gradient(135deg, #eaf0f7, #f7f9fc 60%, #e6edf6);
 }
@@ -284,6 +289,15 @@ html:has(.replacement-progress [role="alert"]) {
 }
 .open-card select {
   min-width: 200px;
+}
+@media (max-height: 610px) {
+  /* Leave the whole alert in view when a scrolled reader is retired. */
+  .banner.error ~ .landing {
+    padding-block: 12px;
+  }
+  .banner.error ~ .landing .open-card {
+    padding-block: 20px;
+  }
 }
 .file-symbol {
   width: 38px;

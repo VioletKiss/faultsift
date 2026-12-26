@@ -8920,6 +8920,7 @@ describe("desktop investigation", () => {
         const alert = await screen.findByRole("alert");
         expect(alert).toHaveTextContent("未能与桌面应用通信，请重试。");
         expect(alert).not.toHaveTextContent("private");
+        expect(screen.queryByRole("button", { name: "重新确认" })).toBeNull();
         expect(invoke).toHaveBeenCalledTimes(before + calls);
         if (replacing) {
           expect(alert).toHaveTextContent("未切换文件");
@@ -9053,7 +9054,11 @@ describe("desktop investigation", () => {
       expect(screen.queryByLabelText("日志原文")).toBeNull();
       const dismiss = within(alert).getByRole("button", { name: "关闭提示" });
       expect(dismiss).toHaveFocus();
+      const retry = within(alert).queryByRole("button", { name: "重新确认" });
+      if (replacing) expect(retry).toBeNull();
+      else expect(retry).toBeEnabled();
       fireEvent.click(dismiss);
+      expect(screen.queryByRole("button", { name: "重新确认" })).toBeNull();
       expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
       expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
         "begin_open",
@@ -9089,10 +9094,223 @@ describe("desktop investigation", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent(
         "无法确认打开结果",
       );
+      expect(screen.queryByRole("button", { name: "重新确认" })).toBeNull();
       expect(screen.queryByLabelText("日志原文")).toBeNull();
       expect(invoke).toHaveBeenCalledTimes(3);
     },
   );
+
+  async function loseConfirmation(
+    invoke: ReturnType<typeof bridge>,
+    previousId: string | null,
+  ) {
+    invoke
+      .mockClear()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(Error("private: open"))
+      .mockRejectedValueOnce("private: confirmation");
+    await act(async () => openFile());
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("无法确认打开结果");
+    expect(alert).not.toHaveTextContent("private");
+    expect(screen.getByRole("button", { name: "关闭提示" })).toHaveFocus();
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+    const button = within(alert).getByRole("button", { name: "重新确认" });
+    expectFreshEnter(button);
+    const request = invoke.mock.calls[0][1].request;
+    const recovery = ["recover_open", { request, previousId }];
+    expect(invoke.mock.calls).toEqual([
+      ["begin_open", { request }],
+      ["open_log", { request, profile: "springModern" }],
+      recovery,
+    ]);
+    invoke.mockClear();
+    return { button, recovery };
+  }
+
+  it.each(["first open", "replacement"])(
+    "limits manual confirmation to the original %s and focuses the recovered investigation",
+    async (operation) => {
+      const replacing = operation === "replacement";
+      const late = deferred<void>();
+      const invoke = replacing
+        ? await openScopedSample(async ({ page }) => {
+            if (!page) return evidence;
+            await late.promise;
+            throw expired;
+          })
+        : bridge(() => {});
+      if (replacing)
+        fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+      else render(<App />);
+      const { button, recovery } = await loseConfirmation(
+        invoke,
+        replacing ? doc.id : null,
+      );
+      const result = deferred<Summary>();
+      invoke.mockReturnValueOnce(result.promise);
+      fireEvent.change(screen.getByLabelText("日志格式"), {
+        target: { value: "logback" },
+      });
+      vi.useFakeTimers();
+      fireEvent.click(button);
+      expect(screen.getByRole("status")).toHaveTextContent("正在确认打开结果…");
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: /取消|重新确认/ }),
+      ).toBeNull();
+      expect(screen.getByRole("button", { name: /打开日志/ })).toBeDisabled();
+      expect(screen.getByLabelText("日志格式")).toBeDisabled();
+      fireEvent.keyDown(window, { ctrlKey: true, key: "o" });
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(invoke.mock.calls).toEqual([recovery]);
+
+      const id = "9007199254740993";
+      const next = { ...doc, id, name: "published.log" };
+      const empty = {
+        ...next,
+        bytes: "0",
+        events: "0",
+        groups: 0,
+        invalid: "0",
+        grouping: zeroGrouping,
+      };
+      await act(async () => result.resolve(replacing ? next : empty));
+      await act(async () => late.resolve());
+      const name = replacing ? next.name : "日志文件为空";
+      expect(screen.getByRole("heading", { name })).toHaveFocus();
+      expect(screen.getByText("当前格式 Spring Boot Modern")).toBeVisible();
+      expect(screen.getByLabelText("下次打开的日志格式")).toHaveValue(
+        "logback",
+      );
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByLabelText("日志原文")).toBeNull();
+      expect(
+        invoke.mock.calls.slice(1).map(([cmd, args]) => [cmd, args.id]),
+      ).toEqual(
+        replacing
+          ? [
+              ["timeline_page", id],
+              ["pattern_page", id],
+            ]
+          : [],
+      );
+    },
+  );
+
+  it.each([temporary, expired, { ...doc, id: undefined }, doc])(
+    "keeps manual confirmation through transport loss but retires it on a terminal response (%#)",
+    async (reply) => {
+      const invoke = await openScopedSample(() => evidence);
+      const { button, recovery } = await loseConfirmation(invoke, doc.id);
+      invoke.mockRejectedValueOnce(Error("private"));
+      fireEvent.click(button);
+      const retry = await screen.findByRole("button", { name: "重新确认" });
+      expect(screen.getByRole("button", { name: "关闭提示" })).toHaveFocus();
+      expect(screen.getByRole("alert")).not.toHaveTextContent("private");
+      if ("kind" in reply) invoke.mockRejectedValueOnce(reply);
+      else invoke.mockResolvedValueOnce(reply);
+      await act(async () => {
+        fireEvent.click(retry);
+      });
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent("无法确认打开结果");
+      expect(alert).not.toHaveTextContent(
+        /private|读取日志失败|文件会话已关闭/,
+      );
+      expect(screen.queryByRole("button", { name: "重新确认" })).toBeNull();
+      expect(screen.queryByText(doc.name)).toBeNull();
+      expect(invoke.mock.calls).toEqual([recovery, recovery]);
+    },
+  );
+
+  it("explains a negative manual confirmation with no predecessor", async () => {
+    const invoke = bridge(() => null);
+    render(<App />);
+    const { button, recovery } = await loseConfirmation(invoke, null);
+    fireEvent.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "这次没有打开日志",
+    );
+    expect(screen.getByRole("button", { name: "关闭提示" })).toHaveFocus();
+    expect(
+      screen.queryByRole("button", { name: /重新确认|关闭原文件|重试关闭/ }),
+    ).toBeNull();
+    expect(invoke.mock.calls).toEqual([recovery]);
+  });
+
+  it.each(["ready", "unconfirmed close"])(
+    "offers only the original release action after negative manual confirmation (%s)",
+    async (state) => {
+      const id = "9007199254740993";
+      const invoke = bridge((cmd) => {
+        if (cmd === "open_log") return { ...doc, id };
+        if (cmd === "timeline_page") return timeline;
+        if (cmd === "pattern_page") return patterns;
+      });
+      render(<App />);
+      openFile();
+      await screen.findByText("orders.Service");
+      const ready = state === "ready";
+      if (!ready) {
+        invoke.mockRejectedValueOnce(Error()).mockRejectedValueOnce(temporary);
+        fireEvent.click(screen.getByRole("button", { name: "关闭文件" }));
+        await screen.findByRole("button", { name: "重试关闭" });
+      }
+      const { button, recovery } = await loseConfirmation(invoke, id);
+      invoke.mockResolvedValueOnce(null);
+      fireEvent.click(button);
+      const warning = await screen.findByRole("alert");
+      expect(warning).toHaveTextContent(
+        ready ? "新日志未打开" : "无法确认关闭结果",
+      );
+      const release = within(warning).getByRole("button", {
+        name: ready ? "关闭原文件" : "重试关闭",
+      });
+      expect(release).toHaveFocus();
+      expectFreshEnter(release);
+      expect(screen.queryByText(doc.name)).toBeNull();
+      expect(screen.queryByText("orders.Service")).toBeNull();
+      expect(screen.queryByRole("button", { name: "重新确认" })).toBeNull();
+      expect(invoke.mock.calls).toEqual([recovery]);
+      invoke.mockRejectedValueOnce(temporary);
+      release.blur();
+      await act(async () => {
+        fireEvent.click(release);
+      });
+      expect(screen.getByRole("alert")).toHaveTextContent("无法确认关闭结果");
+      const retry = screen.getByRole("button", { name: "重试关闭" });
+      expect(retry).toHaveFocus();
+      fireEvent.click(retry);
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
+      const close = ["close_log", { id }];
+      expect(invoke.mock.calls).toEqual([recovery, close, close]);
+    },
+  );
+
+  it("retires manual confirmation even when the next open is cancelled", async () => {
+    const result = deferred<null>();
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return result.promise;
+    });
+    render(<App />);
+    const { button } = await loseConfirmation(invoke, null);
+    button.focus();
+    fireEvent.keyDown(button, { ctrlKey: true, key: "o" });
+    expect(screen.queryByRole("alert")).toBeNull();
+    const cancel = await screen.findByRole("button", { name: "取消" });
+    expect(cancel).toHaveFocus();
+    fireEvent.click(cancel);
+    await act(async () => result.resolve(null));
+    expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "重新确认" })).toBeNull();
+    expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+      "begin_open",
+      "open_log",
+      "cancel_open",
+    ]);
+  });
 
   it.each(["dismiss", "cancel", "move", "retry", "detach"])(
     "restores Ctrl+O focus only while the reader still owns it (%s)",
@@ -9373,6 +9591,7 @@ describe("desktop investigation", () => {
     expect(alert).toHaveTextContent("打开日志失败，未切换文件");
     expect(alert).toHaveTextContent(temporary.message);
     expect(alert.textContent).not.toContain("备份");
+    expect(screen.queryByRole("button", { name: "重新确认" })).toBeNull();
     expect(invoke.mock.calls.some(([cmd]) => cmd === "recover_open")).toBe(
       false,
     );

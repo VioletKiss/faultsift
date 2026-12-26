@@ -26,7 +26,9 @@ const profileLabels: Record<Profile, string> = {
   log4j2: "Log4j2",
 };
 
-type Session = Summary | { id: string; closeUnconfirmed: true } | null;
+type Retired = { id: string; release: "retained" | "unconfirmed" };
+type Session = Summary | Retired | null;
+type Confirmation = { request: string; previous: Retired | null };
 
 async function closeSession(
   id: string,
@@ -64,8 +66,11 @@ export default function App() {
     [error, setError] = useState<{
       operation: "open" | "close" | "unconfirmed";
       message: string;
+      retry?: Confirmation;
     } | null>(null);
-  const doc = session && "closeUnconfirmed" in session ? null : session;
+  const doc = session && "release" in session ? null : session;
+  const retained =
+    session && "release" in session && session.release === "retained";
   const busy = operation !== null;
   const active = useRef(false);
   const [owner] = useState(() => crypto.randomUUID());
@@ -120,6 +125,58 @@ export default function App() {
       restored.current = document.activeElement !== focused;
     }
   }, [busy, registered, doc, session, error]);
+  const confirmOpen = useCallback(async (pending: Confirmation) => {
+    setOperation("confirm");
+    const { request, previous } = pending;
+    let retry = false;
+    try {
+      const next = await call("recover_open", {
+        request,
+        previousId: previous?.id ?? null,
+      });
+      if (next === null) return "unchanged";
+      if (
+        typeof next?.id === "string" &&
+        /^[1-9][0-9]*$/.test(next.id) &&
+        next.id !== previous?.id
+      ) {
+        setSession(next);
+        return "opened";
+      }
+    } catch (error) {
+      retry = !isDesktopFailure(error);
+    }
+    setSession(null);
+    setError({
+      operation: "unconfirmed",
+      message: retry
+        ? "可重新确认，无需再次扫描。也可重新选择日志。若文件仍被占用，请重启应用。"
+        : "请重新选择日志。若文件仍被占用，请重启应用。",
+      retry: retry ? pending : undefined,
+    });
+    return "unknown";
+  }, []);
+  const retryConfirmation = async () => {
+    const pending = error?.retry;
+    if (!pending || active.current) return;
+    active.current = true;
+    setError(null);
+    try {
+      if ((await confirmOpen(pending)) === "unchanged") {
+        // A matching predecessor ID is enough to close it. It does not
+        // establish freshness or restore the retired reader.
+        if (pending.previous) setSession(pending.previous);
+        else
+          setError({
+            operation: "open",
+            message: "这次没有打开日志，请重新选择日志。",
+          });
+      }
+    } finally {
+      active.current = false;
+      setOperation(null);
+    }
+  };
   const open = useCallback(
     async (event?: MouseEvent<HTMLButtonElement>) => {
       if (active.current) return;
@@ -148,26 +205,13 @@ export default function App() {
       } catch (e) {
         if (registeredWithHost && !isDesktopFailure(e)) {
           // The host may have replaced the document before losing the reply.
-          setOperation("confirm");
-          try {
-            const next = await call("recover_open", {
-              request,
-              previousId: session?.id ?? null,
-            });
-            if (next !== null) {
-              if (!next?.id || next.id === session?.id)
-                throw new Error("Invalid recovered session");
-              setSession(next);
-              return;
-            }
-          } catch {
-            setSession(null);
-            setError({
-              operation: "unconfirmed",
-              message: "请重新选择日志。若文件仍被占用，请重启应用。",
-            });
+          const previous: Retired | null =
+            session &&
+            ("release" in session
+              ? session
+              : { id: session.id, release: "retained" });
+          if ((await confirmOpen({ request, previous })) !== "unchanged")
             return;
-          }
         }
         setError({ operation: "open", message: desktopFailure(e).message });
       } finally {
@@ -176,7 +220,7 @@ export default function App() {
         setRegistered(null);
       }
     },
-    [owner, profile, session?.id],
+    [owner, profile, session, confirmOpen],
   );
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -204,7 +248,7 @@ export default function App() {
       const result = await closeSession(session.id);
       if (result === "closed") setSession(null);
       else if (result === "unknown" || !doc)
-        setSession({ id: session.id, closeUnconfirmed: true });
+        setSession({ id: session.id, release: "unconfirmed" });
       else setError({ operation: "close", message: result.message });
     } finally {
       active.current = false;
@@ -238,6 +282,14 @@ export default function App() {
           >
             关闭提示
           </button>
+          {error.retry && (
+            <button
+              onKeyDown={preventRepeatedEnter}
+              onClick={retryConfirmation}
+            >
+              重新确认
+            </button>
+          )}
           {error.operation === "open" && resume && (
             <button
               onKeyDown={preventRepeatedEnter}
@@ -339,9 +391,11 @@ export default function App() {
       {session && !doc && (
         <div role="alert" className="banner error">
           <div>
-            <strong>无法确认关闭结果</strong>
+            <strong>{retained ? "新日志未打开" : "无法确认关闭结果"}</strong>
             <p>
-              文件可能仍被占用。请重试关闭，或重新选择日志。若仍失败，请重启应用。
+              {retained
+                ? "原文件可能仍被占用。可关闭原文件，或重新选择日志。"
+                : "文件可能仍被占用。请重试关闭，或重新选择日志。若仍失败，请重启应用。"}
             </p>
           </div>
           <button
@@ -350,7 +404,11 @@ export default function App() {
             onClick={close}
             disabled={busy}
           >
-            {operation === "close" ? "正在关闭…" : "重试关闭"}
+            {operation === "close"
+              ? "正在关闭…"
+              : retained
+                ? "关闭原文件"
+                : "重试关闭"}
           </button>
         </div>
       )}
