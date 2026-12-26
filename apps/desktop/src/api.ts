@@ -78,6 +78,7 @@ export type Group = {
   loggerRange: PreviewRange | null;
   message: string;
   messageRange: PreviewRange | null;
+  messageInvalidByte?: string;
   exception: {
     primary: ExceptionClass | null;
     cause: ExceptionClass | null;

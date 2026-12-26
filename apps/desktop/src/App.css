@@ -789,6 +789,14 @@ html:has(.patterns) {
   font-variant-numeric: tabular-nums;
   color: #405b7c;
 }
+.pattern .message-invalid,
+.message-detail .message-invalid {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: #8a430c;
+  font-size: 0.83rem;
+  font-variant-numeric: tabular-nums;
+}
 .pattern .exception-hint,
 .pattern .exception-primary {
   color: #74422c;

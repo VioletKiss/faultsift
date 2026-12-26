@@ -1472,6 +1472,7 @@ fn logger_span_clips_to_utf8_aligned_pages_without_losing_byte_coordinates() {
     let header = format!("1970-01-01 00:00:00.000 [{}] ERROR ", "t".repeat(8192));
     file.extend_from_slice(header.as_bytes());
     let start = file.len();
+    file.push(0xff);
     let split = anchor + 2 * 8192 - 1;
     file.resize(split, b'x');
     file.extend_from_slice("界\u{202e}".as_bytes());
@@ -1482,6 +1483,13 @@ fn logger_span_clips_to_utf8_aligned_pages_without_losing_byte_coordinates() {
     let f = Fixture::new(&file);
     let d = Document::open(&f.0, Profile::Log4j2, &OpenJob::default()).unwrap();
     let page = tauri::ipc::InvokeError::from(d.groups(None, 0).unwrap()).0;
+    assert!(
+        page["rows"][0]["logger"]
+            .as_str()
+            .unwrap()
+            .starts_with('\u{fffd}')
+    );
+    assert!(page["rows"][0].get("messageInvalidByte").is_none());
     let range = &page["rows"][0]["loggerRange"];
     assert_eq!(range["start"], start.to_string());
     assert_eq!(range["end"], end.to_string());
@@ -1532,6 +1540,7 @@ fn message_preview_distinguishes_empty_and_literal_ellipsis_at_the_limit() {
     let empty = &page["rows"][0];
     assert_eq!(empty["message"], "");
     assert!(empty.get("messageRange").unwrap().is_null());
+    assert!(empty.get("messageInvalidByte").is_none());
     let evidence = tauri::ipc::InvokeError::from(d.evidence(0, Sample::First, 0).unwrap()).0;
     assert!(evidence.get("messageSpan").unwrap().is_null());
     let full = &page["rows"][1];
@@ -1543,6 +1552,69 @@ fn message_preview_distinguishes_empty_and_literal_ellipsis_at_the_limit() {
         .unwrap();
     let span = &tauri::ipc::InvokeError::from(found.evidence).0["messageSpan"];
     assert_eq!(span["end"], row(1, "L", &message).len() - 1);
+}
+
+#[test]
+fn message_preview_attributes_only_malformed_bytes_to_the_global_first_sample() {
+    let prefix = "界\u{202e}";
+    let literal = format!("{prefix}\u{fffd}!\u{fffd}");
+    let mut file = row(0, "L", &literal).into_bytes();
+    for minute in [1, 2] {
+        file.extend_from_slice(row(minute, "L", prefix).trim_end_matches('\n').as_bytes());
+        file.extend_from_slice(b"\xe2\x82!\xff\r\n");
+    }
+    let invalid = file
+        .windows(2)
+        .position(|bytes| bytes == b"\xe2\x82")
+        .unwrap();
+    let f = Fixture::new(&file);
+    let d = f.document();
+    let global = tauri::ipc::InvokeError::from(d.groups(None, 0).unwrap()).0;
+    let rows = &global["rows"];
+    assert_eq!(rows[0]["message"], literal);
+    assert!(rows[0].get("messageInvalidByte").is_none());
+    assert_eq!(rows[1]["message"], literal);
+    assert_eq!(rows[1]["messageInvalidByte"], invalid.to_string());
+    let scoped = tauri::ipc::InvokeError::from(d.groups(Some(120), 0).unwrap()).0;
+    let group = &scoped["rows"][0];
+    assert_eq!(group["count"], "1");
+    assert_eq!(group["global"], "2");
+    assert_eq!(group["messageInvalidByte"], invalid.to_string());
+    assert_eq!(group["messageRange"], rows[1]["messageRange"]);
+}
+
+#[test]
+fn message_preview_reports_invalid_bytes_only_inside_the_decoded_prefix() {
+    let header = row(0, "L", "");
+    let header = header.trim_end_matches('\n').as_bytes();
+    let mut file = header.to_vec();
+    let start = file.len();
+    file.push(0xff);
+    file.extend_from_slice("\u{202e}".as_bytes());
+    file.resize(start + 193, b'a');
+    file.push(b'\n');
+    file.extend_from_slice(header);
+    file.resize(file.len() + 192, b'b');
+    file.extend_from_slice(b"\xff\n");
+    file.extend_from_slice(header);
+    file.resize(file.len() + 191, b'c');
+    let edge = file.len();
+    file.extend_from_slice(b"\xe2\x82!\n");
+    file.extend_from_slice(header);
+    let tail = file.len();
+    file.extend_from_slice(b"\xe2\x82");
+
+    let f = Fixture::new(&file);
+    let page = tauri::ipc::InvokeError::from(f.document().groups(None, 0).unwrap()).0;
+    let rows = &page["rows"];
+    assert_eq!(rows[0]["messageInvalidByte"], start.to_string());
+    assert_eq!(rows[0]["messageRange"]["truncated"], true);
+    assert!(rows[1].get("messageInvalidByte").is_none());
+    assert_eq!(rows[1]["messageRange"]["truncated"], true);
+    assert_eq!(rows[2]["messageInvalidByte"], edge.to_string());
+    assert_eq!(rows[2]["messageRange"]["truncated"], true);
+    assert_eq!(rows[3]["message"], "\u{fffd}");
+    assert_eq!(rows[3]["messageInvalidByte"], tail.to_string());
 }
 
 #[test]
@@ -1597,6 +1669,7 @@ fn preview_truncation_preserves_valid_utf8() {
     assert_eq!(page.rows[0].message, format!("A{}…", "界".repeat(63)));
     let row = &tauri::ipc::InvokeError::from(page).0["rows"][0];
     assert_eq!(row["messageRange"]["truncated"], true);
+    assert!(row.get("messageInvalidByte").is_none());
 }
 #[test]
 fn empty_file_has_empty_first_pages() {

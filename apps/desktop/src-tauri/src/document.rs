@@ -178,9 +178,16 @@ pub(crate) struct Group {
     logger_range: Option<PreviewRange>,
     pub message: String,
     message_range: Option<PreviewRange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_invalid_byte: Option<String>,
     exception: Option<ExceptionPreview>,
     count: String,
     global: String,
+}
+#[derive(Default)]
+struct Preview {
+    text: String,
+    invalid_byte: Option<u64>,
 }
 #[derive(Serialize)]
 struct PreviewRange {
@@ -459,9 +466,9 @@ impl Document {
             .and_then(|mut g| g.next())
             .ok_or_else(|| "模式编号超出范围".into())
     }
-    fn preview(&self, range: Option<ByteRange>, limit: usize) -> Reply<String> {
+    fn preview(&self, range: Option<ByteRange>, limit: usize) -> Reply<Preview> {
         let Some(r) = range else {
-            return Ok(String::new());
+            return Ok(Preview::default());
         };
         let truncated = r.length().get() > limit as u64;
         let n = if truncated {
@@ -471,11 +478,19 @@ impl Document {
         };
         let mut buf = vec![0; n];
         self.snapshot.read_at(r.offset(), &mut buf)?;
-        let mut text = String::from_utf8_lossy(&buf).into_owned();
+        let (mut text, invalid_byte) = match String::from_utf8(buf) {
+            Ok(text) => (text, None),
+            Err(error) => {
+                // The invalid byte lies within the checked range, even after boundary alignment.
+                let offset = r.offset().get() + error.utf8_error().valid_up_to() as u64;
+                let text = String::from_utf8_lossy(error.as_bytes()).into_owned();
+                (text, Some(offset))
+            }
+        };
         if truncated {
             text.push('…');
         }
-        Ok(text)
+        Ok(Preview { text, invalid_byte })
     }
     fn class_preview(
         &self,
@@ -485,7 +500,7 @@ impl Document {
         let Some(class) = range else { return Ok(None) };
         let (page, end_page) = class_pages(first, class)?;
         Ok(Some(ClassPreview {
-            name: self.preview(range, PREVIEW_BYTES)?,
+            name: self.preview(range, PREVIEW_BYTES)?.text,
             page,
             end_page,
         }))
@@ -506,13 +521,18 @@ impl Document {
             let index = activity.map_or(pos, |a| a[pos].group_index);
             let group = self.group(index)?;
             let (logger, message) = group.representative.preview_fields();
+            let logger_preview = self.preview(logger, LOGGER_PREVIEW_BYTES)?;
+            let message_preview = self.preview(message, PREVIEW_BYTES)?;
             let (status, primary, cause) = group.representative.exception_fields();
             rows.push(Group {
                 index,
-                logger: self.preview(logger, LOGGER_PREVIEW_BYTES)?,
+                logger: logger_preview.text,
                 logger_range: preview_range(logger, LOGGER_PREVIEW_BYTES),
-                message: self.preview(message, PREVIEW_BYTES)?,
+                message: message_preview.text,
                 message_range: preview_range(message, PREVIEW_BYTES),
+                message_invalid_byte: message_preview
+                    .invalid_byte
+                    .map(|offset| offset.to_string()),
                 exception: match status {
                     ExceptionStatus::None => None,
                     ExceptionStatus::Recognized | ExceptionStatus::Partial => {
