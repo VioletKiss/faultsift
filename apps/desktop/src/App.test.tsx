@@ -2136,7 +2136,7 @@ describe("desktop investigation", () => {
       ...group,
       index,
       firstMinute,
-      logger: `logger${index}`,
+      logger: index === 0 ? "logger0 消息预览" : `logger${index}`,
     }));
     const invoke = bridge((cmd, { bucket }) => {
       if (cmd === "open_log") return { ...doc, utc: true, groups: rows.length };
@@ -2154,21 +2154,23 @@ describe("desktop investigation", () => {
     });
     render(<App />);
     openFile();
-    await screen.findByText("logger0");
+    await screen.findByText(rows[0].logger);
     expect(screen.getByText("Logger / 全文件首个样本消息")).toBeVisible();
     expect(screen.queryByText(/预览来自其他分钟|预览无有效时间/)).toBeNull();
     const [zero, next] = resultRows("时间线分钟");
     fireEvent.click(zero);
     fireEvent.click(next);
-    await screen.findByText("logger0");
+    await screen.findByText(rows[0].logger);
     await act(async () => late.resolve({ total: 1, rows: [rows[1]] }));
     const [other, same, untimed] = resultRows("故障模式列表");
     expect(other).toHaveAccessibleName(
-      "logger0 orderId=17 failed 预览来自其他分钟 · 1970-01-01 00:00 UTC 1 / 3",
+      "logger0 消息预览 消息预览 orderId=17 failed 预览来自其他分钟 · 1970-01-01 00:00 UTC 1 / 3 Logger 预览含 1 处“消息预览”字样",
     );
-    expect(same).toHaveAccessibleName("logger1 orderId=17 failed 1 / 3");
+    expect(same).toHaveAccessibleName(
+      "logger1 消息预览 orderId=17 failed 1 / 3",
+    );
     expect(untimed).toHaveAccessibleName(
-      "logger2 orderId=17 failed 预览无有效时间 1 / 3",
+      "logger2 消息预览 orderId=17 failed 预览无有效时间 1 / 3",
     );
     fireEvent.click(zero);
     expect(
@@ -2262,7 +2264,7 @@ describe("desktop investigation", () => {
           " 个特殊字符"
         : "";
       expect(button).toHaveAccessibleName(
-        "orders.Service " + expected + " 1" + origin,
+        "orders.Service 消息预览 " + expected + " 1" + origin,
       );
     }
     expect(invoke).not.toHaveBeenCalledWith("source_page", expect.anything());
@@ -2326,12 +2328,12 @@ describe("desktop investigation", () => {
         expect(button).toHaveAccessibleName(
           field === "logger"
             ? label +
-                " " +
+                " 消息预览 " +
                 group.message +
                 " 1" +
                 (special ? " Logger 预览含 1 个特殊字符" : "")
             : group.logger +
-                " " +
+                " 消息预览 " +
                 label +
                 " 1" +
                 (special ? " 消息预览含 1 个特殊字符" : ""),
@@ -2360,20 +2362,95 @@ describe("desktop investigation", () => {
     openFile();
     const buttons = await screen.findAllByRole("button", { name: /abc/ });
     const names = [
-      "abc " + literal + " foo 1 消息预览含 1 个特殊字符",
-      "abc " + literal + " foo 1",
-      "abc x " + literal + " foo 1 消息预览含 1 个特殊字符",
-      "abc x " + literal + " foo 1",
-      "特殊字符 abc〔U+200B〕 " +
+      "abc 消息预览 " + literal + " foo 1 消息预览含 1 个特殊字符",
+      "abc " + literal + " 消息预览 foo 1",
+      "abc x 消息预览 " + literal + " foo 1 消息预览含 1 个特殊字符",
+      "abc 消息预览 x " + literal + " foo 1",
+      "特殊字符 abc〔U+200B〕 消息预览 " +
         literal +
         " foo 1 Logger 预览含 1 个特殊字符，消息预览含 1 个特殊字符",
-      "abc " + literal + " 特殊字符 〔U+2060〕 foo 1 消息预览含 2 个特殊字符",
-      "abc " + literal + " 特殊字符 〔U+2060〕 foo 1 消息预览含 1 个特殊字符",
+      "abc 消息预览 " +
+        literal +
+        " 特殊字符 〔U+2060〕 foo 1 消息预览含 2 个特殊字符",
+      "abc " +
+        literal +
+        " 消息预览 特殊字符 〔U+2060〕 foo 1 消息预览含 1 个特殊字符",
     ];
     expect(buttons).toHaveLength(names.length);
     buttons.forEach((button, i) =>
       expect(button).toHaveAccessibleName(names[i]),
     );
+  });
+
+  it("separates pattern fields even when a logger imitates the message cue", async () => {
+    // Each pair would flatten to the same name without the cue or its origin.
+    const cases = [
+      ["abc", "x foo", "abc 消息预览 x foo 1"],
+      ["abc x", "foo", "abc x 消息预览 foo 1"],
+      ["abc", "\tfoo", "abc 消息预览 空白标记 〔Tab〕foo 1"],
+      ["abc 空白标记", "〔Tab〕foo", "abc 空白标记 消息预览 〔Tab〕foo 1"],
+      ["abc", "\u202efoo", "abc 消息预览 消息含方向控制符 U+202E foo 1"],
+      [
+        "abc 消息含方向控制符",
+        "U+202E foo",
+        "abc 消息含方向控制符 消息预览 U+202E foo 1",
+      ],
+      ["abc x", "", "abc x 消息预览 （空消息） · 0 字节 1"],
+      ["abc", "x （空消息） · 0 字节", "abc 消息预览 x （空消息） · 0 字节 1"],
+      ["abc", "x 消息预览 foo", "abc 消息预览 x 消息预览 foo 1"],
+      [
+        "abc 消息预览 x",
+        "foo",
+        "abc 消息预览 x 消息预览 foo 1 Logger 预览含 1 处“消息预览”字样",
+      ],
+      [
+        "abc\u200b",
+        "消息预览 foo",
+        "特殊字符 abc〔U+200B〕 消息预览 消息预览 foo 1 Logger 预览含 1 个特殊字符",
+      ],
+      [
+        "abc\u200b 消息预览",
+        "foo",
+        "特殊字符 abc〔U+200B〕 消息预览 消息预览 foo 1 Logger 预览含 1 个特殊字符，Logger 预览含 1 处“消息预览”字样",
+      ],
+      [
+        "abc 消息预览",
+        "消息预览 消息预览 foo",
+        "abc 消息预览 消息预览 消息预览 消息预览 foo 1 Logger 预览含 1 处“消息预览”字样",
+      ],
+      [
+        "abc 消息预览 消息预览",
+        "消息预览 foo",
+        "abc 消息预览 消息预览 消息预览 消息预览 foo 1 Logger 预览含 2 处“消息预览”字样",
+      ],
+      [
+        "abc\u200b消息预览消息预览",
+        "\u2060foo",
+        "特殊字符 abc〔U+200B〕消息预览消息预览 消息预览 特殊字符 〔U+2060〕foo 1 Logger 预览含 1 个特殊字符，消息预览含 1 个特殊字符，Logger 预览含 2 处“消息预览”字样",
+      ],
+    ];
+    const rows = cases.map(([logger, message], index) => ({
+      ...group,
+      index,
+      logger,
+      message,
+    }));
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return { ...doc, groups: rows.length };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return { total: rows.length, rows };
+    });
+    render(<App />);
+    openFile();
+    const list = await screen.findByLabelText("故障模式列表");
+    const buttons = within(list).getAllByRole("button");
+    expect(buttons).toHaveLength(cases.length);
+    buttons.forEach((button, i) =>
+      expect(button).toHaveAccessibleName(cases[i][2]),
+    );
+    expect(buttons[0].querySelector("strong")?.textContent).toBe("abc");
+    expect(buttons[0].querySelector("small")?.textContent).toBe("x foo");
+    expect(invoke).not.toHaveBeenCalledWith("source_page", expect.anything());
   });
 
   it("distinguishes equal message previews without labeling a literal ellipsis", async () => {

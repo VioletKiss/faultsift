@@ -1132,19 +1132,23 @@ const directionFlags = {
   filename: filenameWarning,
 };
 const emptyMessage = "（空消息） · 0 字节";
+const messageCue = "消息预览";
 // Keep Tab run counts and leave joiners used for shaping and emoji intact.
 const hiddenCharacters = /(?!\t)[\p{Cc}\u00ad\u200b\u2060\ufeff]/gu;
 
-// The accessible name flattens the two visual rows. Put the origin after
-// the numeric count, where literal preview text cannot imitate the suffix.
-function CharacterOrigin({ group }: { group: Group }) {
+// The accessible name flattens the two visual rows. Literal cues in the
+// logger precede the real boundary. Report them after the numeric count,
+// where neither field can imitate the suffix.
+function PreviewOrigin({ group }: { group: Group }) {
   const logger = group.logger.match(hiddenCharacters)?.length;
   const message = group.message.match(hiddenCharacters)?.length;
-  if (!logger && !message) return null;
+  const cues = group.logger.split(messageCue).length - 1;
+  if (!logger && !message && !cues) return null;
   const fields = [];
   if (logger) fields.push(`Logger 预览含 ${logger} 个特殊字符`);
   if (message) fields.push(`消息预览含 ${message} 个特殊字符`);
-  return <span className="character-origin">{fields.join("，")}</span>;
+  if (cues) fields.push(`Logger 预览含 ${cues} 处“${messageCue}”字样`);
+  return <span className="visually-hidden">{fields.join("，")}</span>;
 }
 
 // Preserve ordinary word separators. Inside mixed runs, label every part
@@ -1466,6 +1470,7 @@ function PatternPanel({
                       truncated={g.loggerRange?.truncated}
                     />
                   </strong>
+                  <span className="visually-hidden">{messageCue}</span>
                   <small>
                     <PreviewText
                       field="message"
@@ -1498,7 +1503,7 @@ function PatternPanel({
                   {number(g.count)}
                   {bucket !== null && <small> / {number(g.global)}</small>}
                 </b>
-                <CharacterOrigin group={g} />
+                <PreviewOrigin group={g} />
               </button>
             )}
           </ResultRows>
