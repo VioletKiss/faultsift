@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { exercisePointer } = require("./pointer.cjs");
 
 const cause = "java.net.SocketTimeoutException";
 const primary = [
@@ -191,8 +192,9 @@ async function exercisePatterns({
   enter,
   pressEnter,
   checks,
+  resize,
 }) {
-  async function rows(name, scoped = false) {
+  async function rows(name, scoped = false, point) {
     await wait(
       name,
       `document.querySelectorAll('.pattern').length === ${scoped ? 1 : 4}`,
@@ -204,7 +206,7 @@ async function exercisePatterns({
       ),
       scoped ? "1970-01-01 00:03" : null,
     );
-    checks.push({ name });
+    checks.push(point ? { name, point } : { name });
   }
   await rows("similar patterns");
   await evaluate("document.querySelector('.pattern').focus()");
@@ -252,6 +254,7 @@ async function exercisePatterns({
   await rows("compact scoped cause", true);
   await enter(".timeline header button", "全部时间");
   await rows("restore distinct wrappers");
+  await exercisePointer({ evaluate, wait, send, pressEnter, rows, resize });
 }
 
 module.exports = { patternFixture, verifyRows, verifyPage, exercisePatterns };

@@ -1237,7 +1237,15 @@ async function verifyNavigation(
   );
   await check("marker after cancelled replacement", "17", retained);
   await pickPatterns();
-  await exercisePatterns({ evaluate, wait, send, enter, pressEnter, checks });
+  await exercisePatterns({
+    evaluate,
+    wait,
+    send,
+    enter,
+    pressEnter,
+    checks,
+    resize,
+  });
 }
 
 module.exports = {

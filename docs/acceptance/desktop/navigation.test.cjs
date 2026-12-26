@@ -6,6 +6,7 @@ const path = require("node:path");
 const { probePort, connect } = require("../v0.1.0/run_desktop.cjs");
 const { runIsolated } = require("./run_navigation.cjs");
 const { patternFixture, verifyRows, verifyPage } = require("./patterns.cjs");
+const { verifyPointer } = require("./pointer.cjs");
 const { verifyReaderKey } = require("./reader.cjs");
 const {
   checkActivity,
@@ -103,6 +104,76 @@ test("reused titles, wrong origin, hidden text or stale wrapper hints fail", () 
   );
   rows[0].hints[0][0] = "FaultException";
   assert.throws(() => verifyRows(rows, false));
+});
+
+test("selecting and clearing a minute require trusted clicks on the same stationary row", () => {
+  const input = (x, y) => ({
+    point: [x, y],
+    events: ["pointerdown", "pointerup", "click"].map((type) => [
+      type,
+      true,
+      true,
+      x,
+      y,
+    ]),
+  });
+  const { point, events } = input(80, 396);
+  const box = [15, 380, 620, 413];
+  for (const selected of [true, false]) {
+    const state = {
+      same: true,
+      hit: true,
+      visible: true,
+      focused: true,
+      tabStops: [3],
+      pressed: selected ? [3] : [],
+      feedback: false,
+      source: false,
+      patternSelected: false,
+      minute: "1970-01-01 00:03",
+      box,
+      before: [...box],
+      point,
+      events,
+    };
+    const check = (patch) => verifyPointer({ ...state, ...patch }, selected);
+    check({});
+    check({ box: [14.5, 380.5, 620.5, 412.5] });
+    for (const patch of [
+      { same: false },
+      { hit: false },
+      { visible: false },
+      { focused: false },
+      { tabStops: [2] },
+      { tabStops: [2, 3] },
+      { pressed: selected ? [] : [3] },
+      { pressed: [2] },
+      { pressed: [2, 3] },
+      { feedback: true },
+      { source: true },
+      { patternSelected: true },
+      { minute: "1970-01-01 00:02" },
+      ...box.map((v, i) => ({ box: box.with(i, v + 0.51) })),
+      ...box.map((v, i) => ({ before: box.with(i, v + 0.51) })),
+      input(14, 396),
+      input(621, 396),
+      input(80, 379),
+      input(80, 414),
+      { events: events.slice(0, 2) },
+      { events: [...events, events[2]] },
+      { events: [events[1], events[0], events[2]] },
+      ...events.flatMap((event, i) =>
+        [false, false, 81, 397].map((value, j) => ({
+          events: events.with(i, event.with(j + 1, value)),
+        })),
+      ),
+    ])
+      assert.throws(
+        () => check(patch),
+        assert.AssertionError,
+        JSON.stringify(patch),
+      );
+  }
 });
 
 test("logger ends require the right sample, page, classes and visible focused edge", () => {
