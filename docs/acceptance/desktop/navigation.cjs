@@ -5,6 +5,7 @@ const { exerciseReaderReturn, exerciseSelection } = require("./selection.cjs");
 const { exerciseReaderKeys } = require("./reader.cjs");
 const { exercisePatterns } = require("./patterns.cjs");
 const { exerciseClasses } = require("./classes.cjs");
+const { exerciseBreaks } = require("./breaks.cjs");
 const { exercisePreviews } = require("./preview.cjs");
 const {
   checkActivity,
@@ -754,6 +755,7 @@ async function verifyNavigation(
   pickPreviews,
   pickDirections,
   pickClasses,
+  pickBreaks,
 ) {
   // Keep input command IDs separate from connect()'s Runtime.evaluate IDs.
   let id = 100000;
@@ -1267,6 +1269,15 @@ async function verifyNavigation(
   await wait("wide class window", "innerWidth===1050 && innerHeight===680");
   await pickClasses();
   await exerciseClasses({ evaluate, wait, enter, resize, checks });
+  await pickBreaks();
+  await exerciseBreaks({
+    evaluate,
+    wait,
+    enter,
+    submitByte,
+    resizeEvidence,
+    checks,
+  });
 }
 
 module.exports = {

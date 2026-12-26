@@ -5,6 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { probePort, connect } = require("../v0.1.0/run_desktop.cjs");
 const { runIsolated } = require("./run_navigation.cjs");
+const { breakFixture, verifyBreakByte, verifyBlank } = require("./breaks.cjs");
 const { patternFixture, verifyRows, verifyPage } = require("./patterns.cjs");
 const {
   classFixture,
@@ -67,6 +68,51 @@ function scratch(t) {
 test("the fixture is small and spans multiple nominal source pages", () => {
   assert(Buffer.isBuffer(fixture));
   assert(fixture.length > 8192 && fixture.length < 128 * 1024);
+});
+
+test("the break sample keeps distinct raw positions and complete visible readouts", () => {
+  assert.equal(breakFixture.length, 7204);
+  assert.equal(breakFixture.indexOf("\r\n\r\n"), 5400);
+  assert.equal(breakFixture.toString("utf8", 5399, 5405), "a\r\n\r\nb");
+  const page = breakFixture.toString("hex").match(/../g).join(" ");
+  for (const [address, byte, value] of [
+    [0, "31", "0x31 · 十进制 49 · ASCII “1”"],
+    [5402, "0d", "0x0d · 十进制 13 · CR（回车）"],
+    [5403, "0a", "0x0a · 十进制 10 · LF（换行）"],
+  ]) {
+    const feedback = { visible: true, value };
+    const state = {
+      address: String(address),
+      draft: String(address),
+      sample: "first",
+      sampleRange: "字节 [0, 7204)",
+      page: "本段字节 [0, 7204)",
+      hex: page,
+      marked: page,
+      targets: [{ offset: address * 3, byte }],
+      focused: true,
+      visible: true,
+      feedback,
+    };
+    verifyBreakByte(state, address);
+    for (const change of [
+      { feedback: { ...feedback, visible: false } },
+      { feedback: { ...feedback, value: "0x00" } },
+      { draft: "00" },
+      { address: String(address + 1) },
+      { focused: false },
+      { visible: false },
+      { targets: [{ offset: address * 3 - 3, byte }] },
+      { targets: [...state.targets, ...state.targets] },
+      { marked: page.slice(3) },
+      { hex: page.slice(3) },
+      { sampleRange: "字节 [0, 7203)" },
+    ])
+      assert.throws(
+        () => verifyBreakByte({ ...state, ...change }, address),
+        assert.AssertionError,
+      );
+  }
 });
 
 test("the global and scoped origins distinguish two identical class previews", () => {
@@ -2119,4 +2165,56 @@ test("a held cancellation retry must reach the old button without activating it"
     assert.throws(() => verifyRestored({ ...state, ...change }), {
       code: "ERR_ASSERTION",
     });
+});
+
+test("returning from a blank CRLF requires the next rendered line and identical scroll positions", () => {
+  const text = breakFixture.toString("utf8");
+  const state = {
+    text,
+    mark: text,
+    beforeIndex: text.indexOf("\r\n\r\n") - 1,
+    beforeTop: 158.5625,
+    beforeMeasured: true,
+    lineHeight: 21.45,
+    lfTop: 180,
+    lfBottom: 195,
+    lfLeft: 29,
+    inPane: true,
+    visible: true,
+    scrollTop: 2000,
+    scrollY: 1000,
+    focused: true,
+    button: true,
+    textMode: true,
+    cleared: true,
+  };
+  verifyBlank(state, text);
+  verifyBlank({ ...state, scrollTop: 2001, scrollY: 999 }, text, state);
+  for (const change of [
+    { text: text.slice(1) },
+    { mark: text.slice(1) },
+    { beforeIndex: 5399 }, // UTF-8 byte offset instead of UTF-16 index.
+    { beforeMeasured: false },
+    { lfTop: state.beforeTop },
+    { lineHeight: 0 },
+    { inPane: false },
+    { visible: false },
+    { focused: false },
+    { button: false },
+    { textMode: false },
+    { cleared: false },
+  ])
+    assert.throws(() => verifyBlank({ ...state, ...change }, text), {
+      code: "ERR_ASSERTION",
+    });
+  for (const change of [
+    { scrollY: 1002 },
+    { scrollTop: 1978 },
+    { lfLeft: 32 },
+    { beforeTop: 136.5625, lfTop: 158, lfBottom: 173 },
+  ])
+    assert.throws(
+      () => verifyBlank({ ...state, ...change }, text, state),
+      /CR and LF differ/,
+    );
 });

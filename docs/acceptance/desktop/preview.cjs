@@ -482,6 +482,7 @@ async function exercisePreviews({
 }
 
 module.exports = {
+  readJump,
   directionFixture,
   verifyDirectionActions,
   verifyDirectionJump,
