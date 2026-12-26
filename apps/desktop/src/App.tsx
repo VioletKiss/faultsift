@@ -149,7 +149,11 @@ export default function App() {
     origin: HTMLElement | null;
     initial: Element | null;
     preserveScroll?: boolean;
+    cancelReadout?: ReturnType<typeof replacementReadout>;
   } | null>(null);
+  const fitOnCancelFailure = useCallback(() => {
+    (opening.current?.cancelReadout ?? registered?.readout)?.fit();
+  }, [registered]);
   useLayoutEffect(() => {
     const start = opening.current;
     const focused = document.activeElement;
@@ -419,8 +423,24 @@ export default function App() {
   return (
     <div
       className="app"
-      onFocusCapture={() => {
+      onFocusCapture={(event) => {
         restored.current = false;
+        const start = opening.current;
+        const cancel = cancelButton.current;
+        if (!start || !cancel) return;
+        // A direct handoff can follow a new jump in the retained log.
+        // The original pair already owns its pre-scan restoration.
+        if (!cancel.parentElement?.contains(event.target))
+          start.cancelReadout = undefined;
+        else if (
+          document.activeElement === cancel &&
+          event.relatedTarget instanceof HTMLPreElement &&
+          !registered?.readout?.current()
+        )
+          start.cancelReadout = replacementReadout(
+            event.relatedTarget,
+            "cancel",
+          );
       }}
       onKeyDownCapture={(event) => {
         // Ctrl+O can return to any button or form while Cancel's Enter
@@ -474,7 +494,7 @@ export default function App() {
           <OpenProgress
             key={registered.request}
             request={registered.request}
-            onCancelFailure={registered.readout?.fit}
+            onCancelFailure={fitOnCancelFailure}
             replacing={doc !== null}
             cancelButton={cancelButton}
           />

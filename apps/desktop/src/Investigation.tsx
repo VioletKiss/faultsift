@@ -1766,6 +1766,9 @@ type InspectedEdge = { token: Element; end: boolean; release: () => void };
 type ActivityAnchor = ByteAnchor | { edge: InspectedEdge; top: number };
 function visibleByte(source: HTMLPreElement | null): ByteAnchor | null {
   if (!source || document.activeElement !== source) return null;
+  return byteInView(source);
+}
+function byteInView(source: HTMLPreElement): ByteAnchor | null {
   const marker = source.querySelector("[data-byte-target]");
   if (!marker) return null;
   const pane = source.getBoundingClientRect();
@@ -2049,9 +2052,14 @@ function revealByteStatus(
 
 // Snapshot the pair before the sticky banner takes focus. Native scroll
 // anchoring can change scrollY without moving the readout on screen.
-export function replacementReadout(source: Element | null) {
+export function replacementReadout(
+  source: Element | null,
+  transfer: "register" | "cancel" = "register",
+) {
   if (!(source instanceof HTMLPreElement)) return;
-  const anchor = visibleByte(source);
+  // On a direct transfer to Cancel the pane has just lost focus.
+  const anchor =
+    transfer === "cancel" ? byteInView(source) : visibleByte(source);
   const status = byteStatus(source);
   if (!anchor || !status || window.getSelection()?.isCollapsed === false)
     return;
@@ -2077,9 +2085,15 @@ export function replacementReadout(source: Element | null) {
     Math.abs(status.getBoundingClientRect().top - last.y) <= 1;
 
   return {
+    current,
     fit() {
       if (!current() || !unchanged()) return;
-      if (last === original && document.activeElement !== source) return;
+      if (
+        transfer === "register" &&
+        last === original &&
+        document.activeElement !== source
+      )
+        return;
       const top = viewportTop();
       if (!revealByteStatus(source, status, top)) {
         // At the end of the page make room without jumping or focusing
