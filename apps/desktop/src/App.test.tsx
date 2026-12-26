@@ -8957,11 +8957,11 @@ describe("desktop investigation", () => {
     },
   );
 
-  function expectPaused(workbench: HTMLElement) {
+  function expectPaused(workbench: HTMLElement, message = "正在确认打开结果…") {
     expect(workbench).toBeInTheDocument();
     expect(workbench).toHaveAttribute("inert");
     const status = screen
-      .getByText("正在确认打开结果…")
+      .getByText(message)
       .closest<HTMLElement>('[role="status"]');
     expect(status).toBeVisible();
     expect(workbench).not.toContainElement(status);
@@ -10505,7 +10505,9 @@ describe("desktop investigation", () => {
       expect(
         screen.getByRole("button", { name: "重新选择文件" }),
       ).toBeEnabled();
+      const workbench = screen.getByRole("main");
       fireEvent.click(screen.getByRole("button", { name: "关闭文件" }));
+      expectPaused(workbench, "正在关闭文件…");
       expect(
         await screen.findByRole("heading", { name: "打开日志" }),
       ).toBeVisible();
@@ -11087,26 +11089,22 @@ describe("desktop investigation", () => {
     ).toHaveLength(2);
   });
   it("keeps a valid session when close fails and returns focus for retry", async () => {
-    let closes = 0;
-    bridge((cmd) => {
-      if (cmd === "open_log") return doc;
-      if (cmd === "timeline_page") return timeline;
-      if (cmd === "pattern_page") return patterns;
-      if (cmd === "pattern_activity") return activity;
-      if (cmd === "source_page") return evidence;
-      if (cmd === "close_log" && ++closes === 1) throw temporary;
-    });
-    render(<App />);
-    openFile();
-    fireEvent.click(
-      await screen.findByRole("button", { name: /orders.Service/ }),
-    );
-    const source = await screen.findByLabelText("日志原文");
-    const close = await screen.findByRole("button", { name: "关闭文件" });
+    const invoke = await openScopedSample(() => evidence);
+    const workbench = screen.getByRole("main");
+    const source = screen.getByLabelText("日志原文");
+    const close = screen.getByRole("button", { name: "关闭文件" });
+    locateByte("0");
+    source.scrollTop = 87;
     fireEvent.change(byteField(), { target: { value: "307" } });
+    invoke.mockClear().mockRejectedValueOnce(temporary);
     fireEvent.click(close);
+    expectPaused(workbench, "正在关闭文件…");
     expect(await screen.findByRole("alert")).toHaveTextContent("关闭文件失败");
-    expect(closes).toBe(1);
+    const command = ["close_log", { id: doc.id }];
+    expect(invoke.mock.calls).toEqual([command]);
+    expect(workbench).not.toHaveAttribute("inert");
+    expect(source.scrollTop).toBe(87);
+    expect(source.querySelector("[data-byte-target]")).toHaveTextContent("41");
     expect(byteField()).toHaveValue("307");
     expect(screen.queryByRole("button", { name: "返回原文" })).toBeNull();
     expect(screen.getByLabelText("日志原文")).toBe(source);
@@ -11119,9 +11117,45 @@ describe("desktop investigation", () => {
     expect(
       await screen.findByRole("heading", { name: "打开日志" }),
     ).toBeVisible();
-    expect(closes).toBe(2);
+    expect(invoke.mock.calls).toEqual([command, command]);
     expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
   });
+  it.each(["success", "refusal"])(
+    "keeps a late terminal read inside the paused workbench until close settles (%s)",
+    async (result) => {
+      const read = deferred<void>();
+      const close = deferred<void>();
+      const invoke = await openScopedSample(async ({ page }) => {
+        if (!page) return evidence;
+        await read.promise;
+        throw expired;
+      });
+      const workbench = screen.getByRole("main");
+      fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+      invoke.mockClear().mockImplementationOnce(async () => {
+        await close.promise;
+        if (result === "refusal") throw temporary;
+      });
+      fireEvent.click(screen.getByRole("button", { name: "关闭文件" }));
+      await act(async () => read.resolve());
+      expectPaused(workbench, "正在关闭文件…");
+      const heading = screen.getByText("文件会话已失效");
+      expect(workbench).toContainElement(heading);
+      await act(async () => close.resolve());
+      expect(screen.queryByLabelText("日志原文")).toBeNull();
+      expect(invoke.mock.calls).toEqual([["close_log", { id: doc.id }]]);
+      if (result === "refusal") {
+        expect(workbench).not.toHaveAttribute("inert");
+        expect(heading).toBeVisible();
+        expect(screen.getByText("关闭文件失败")).toBeVisible();
+        expect(screen.getByRole("button", { name: "关闭提示" })).toHaveFocus();
+      } else {
+        expect(workbench).not.toBeInTheDocument();
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
+      }
+    },
+  );
   it.each(["request", "reply"])(
     "confirms a lost close %s once with the original ID and keeps the picker blocked",
     async (lost) => {
@@ -11147,9 +11181,12 @@ describe("desktop investigation", () => {
       await screen.findByText("orders.Service");
       invoke.mockClear();
       const close = ["close_log", { id }];
+      const workbench = screen.getByRole("main");
       fireEvent.click(screen.getByRole("button", { name: "关闭文件" }));
+      expectPaused(workbench, "正在关闭文件…");
       expect(invoke.mock.calls).toEqual([close]);
       await act(async () => first.resolve());
+      expectPaused(workbench, "正在关闭文件…");
       expect(screen.getByRole("button", { name: "正在关闭…" })).toBeDisabled();
       expect(screen.getByRole("button", { name: /打开日志/ })).toBeDisabled();
       fireEvent.keyDown(window, { ctrlKey: true, key: "o" });
@@ -11193,6 +11230,7 @@ describe("desktop investigation", () => {
       retry.blur();
       fireEvent.click(retry);
       expect(screen.getByRole("button", { name: "正在关闭…" })).toBeDisabled();
+      expect(screen.queryByText("正在关闭文件…")).toBeNull();
       fireEvent.keyDown(window, { ctrlKey: true, key: "o" });
       await act(async () => manual.resolve());
       expect(invoke.mock.calls).toEqual([close, close, close]);
@@ -11286,7 +11324,9 @@ describe("desktop investigation", () => {
     expect(screen.queryByText(/未识别到日志头/)).toBeNull();
     expect(screen.queryByText(/^全文件分组明细/)).toBeNull();
     expect(screen.queryByText(untimedLabel)).toBeNull();
+    const workbench = screen.getByRole("main");
     fireEvent.click(screen.getByRole("button", { name: "关闭文件" }));
+    expectPaused(workbench, "正在关闭文件…");
     expect(screen.getByRole("button", { name: "正在关闭…" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "重新选择文件" })).toBeDisabled();
     fireEvent.keyDown(window, { ctrlKey: true, key: "o" });
