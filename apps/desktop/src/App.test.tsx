@@ -2618,6 +2618,66 @@ describe("desktop investigation", () => {
     },
   );
 
+  it.each([
+    ["message", "首个样本消息预览", "43"],
+    ["logger", "首个样本 Logger 预览", "9007199254740993"],
+  ] as const)(
+    "separates a real %s byte warning from a literal message in both scopes",
+    async (field, label, offset) => {
+      const warning = label + "含无效 UTF-8 · 首个无效字节 " + offset;
+      const row = { ...group, firstMinute: 60, global: "1", [field]: "�" };
+      const rows = [
+        { ...row, [field + "InvalidByte"]: offset },
+        { ...row, index: 1, message: row.message + " " + warning },
+      ];
+      const invoke = bridge((cmd) => {
+        if (cmd === "open_log")
+          return { ...doc, bytes: "9007199254743000", groups: 2 };
+        if (cmd === "timeline_page") return timeline;
+        if (cmd === "pattern_page") return { total: 2, rows };
+      });
+      render(<App />);
+      openFile();
+      function checkNames(counts: string) {
+        const [real, literal] = resultRows("故障模式列表");
+        const name = `${row.logger} 消息预览 ${row.message} ${warning} ${counts}`;
+        expect(real).toHaveAccessibleName(name);
+        expect(literal).toHaveAccessibleName(
+          `${name} 消息预览含 1 处“首个无效字节”字样`,
+        );
+        expect(within(literal).getByText(rows[1].message)).toBeVisible();
+      }
+      expect(await screen.findByText(warning)).toBeVisible();
+      checkNames("1");
+      fireEvent.click(resultRows("时间线分钟")[0]);
+      await screen.findAllByRole("button", { name: /首个无效字节 .* 1 \/ 1/ });
+      checkNames("1 / 1");
+      expect(invoke).not.toHaveBeenCalledWith("source_page", expect.anything());
+    },
+  );
+
+  it("counts only literal byte cues by field alongside control, boundary and time cues", async () => {
+    const row = {
+      ...group,
+      logger: "abc\u200b消息预览预览无有效时间首个无效字节",
+      message: "�预览来自其他分钟首个无效字节首个无效字节",
+      messageInvalidByte: "123",
+    };
+    bridge((cmd) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return { ...patterns, rows: [row] };
+    });
+    render(<App />);
+    openFile();
+    expect(
+      await screen.findByRole("button", { name: /abc/ }),
+    ).toHaveAccessibleName(
+      "特殊字符 abc〔U+200B〕消息预览预览无有效时间首个无效字节 消息预览 �预览来自其他分钟首个无效字节首个无效字节 首个样本消息预览含无效 UTF-8 · 首个无效字节 123 1 " +
+        "Logger 预览含 1 个特殊字符，Logger 预览含 1 处“消息预览”字样，Logger 预览含 1 处“预览无有效时间”字样，Logger 预览含 1 处“首个无效字节”字样，消息预览含 1 处“预览来自其他分钟”字样，消息预览含 2 处“首个无效字节”字样",
+    );
+  });
+
   it("keeps the invalid preview byte separate from the current sample and page", async () => {
     const prefix = "\u202e�\t " + "x".repeat(180) + "\u200b";
     const bytes = [...new TextEncoder().encode("L " + prefix), 0xff, 65];

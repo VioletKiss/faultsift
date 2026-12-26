@@ -1137,8 +1137,9 @@ const emptyMessage = "（空消息） · 0 字节";
 const messageCue = "消息预览";
 const otherMinuteCue = "预览来自其他分钟";
 const untimedCue = "预览无有效时间";
+const invalidByteCue = "首个无效字节";
 
-// The accessible name flattens the fields and time notice. Identify literal
+// The accessible name flattens the fields and notices. Identify literal
 // cues after the numeric count, where neither field can imitate the suffix.
 function PreviewOrigin({ group }: { group: Group }) {
   const logger = group.logger.match(hiddenCharacters)?.length;
@@ -1152,7 +1153,7 @@ function PreviewOrigin({ group }: { group: Group }) {
     ["Logger 预览", group.logger],
     ["消息预览", group.message],
   ]) {
-    for (const cue of [otherMinuteCue, untimedCue]) {
+    for (const cue of [otherMinuteCue, untimedCue, invalidByteCue]) {
       const count = text.split(cue).length - 1;
       if (count) fields.push(`${label}含 ${count} 处“${cue}”字样`);
     }
@@ -1248,7 +1249,7 @@ function PreviewEncoding({
   return (
     <>
       <small className={`${field}-invalid`}>
-        {label}含无效 UTF-8 · 首个无效字节 {offset}
+        {label}含无效 UTF-8 · {invalidByteCue} {offset}
       </small>
       {locate && (
         <button
