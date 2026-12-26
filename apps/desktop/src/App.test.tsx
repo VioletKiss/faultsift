@@ -12000,6 +12000,94 @@ describe("desktop investigation", () => {
     selection.removeAllRanges();
   });
 
+  it.each(["cancel", "retry", "open failure", "cleared"])(
+    "releases replacement space after a new byte jump (%s)",
+    async (scenario) => {
+      const invoke = await openScopedSample(() => ({
+        ...evidence,
+        bytes: [65, 90],
+        sampleEnd: "2",
+        selectedEnd: 2,
+      }));
+      locateByte("0");
+      const pane = screen.getByLabelText("日志原文");
+      const space = () => pane.style.getPropertyValue("--byte-status-space");
+      pane.getBoundingClientRect = () => new DOMRect(0, 162.25, 460, 330);
+      const reveal = vi.fn();
+      vi.stubGlobal("scrollBy", reveal);
+      const result = deferred<void>();
+      invoke.mockClear().mockImplementation(async (cmd) => {
+        if (cmd === "cancel_open") throw temporary;
+        if (cmd !== "open_log") return;
+        await result.promise;
+        if (scenario === "open failure") throw temporary;
+        return null;
+      });
+      vi.useFakeTimers();
+      const root = document.documentElement;
+      const padding = root.style.scrollPaddingTop;
+      try {
+        await act(async () =>
+          fireEvent.keyDown(pane, { ctrlKey: true, key: "o" }),
+        );
+        const cancel = screen.getByRole("button", { name: "取消" });
+        root.style.scrollPaddingTop = "83px";
+        locateByte("1");
+        expect(space()).toBe("246px");
+        const marker = pane.querySelector("[data-byte-target]");
+        expect(marker).toHaveTextContent("5a");
+        if (scenario === "retry") {
+          await act(async () => fireEvent.click(cancel));
+          expect(screen.getByText(/取消失败，可重试/)).toBeVisible();
+          root.style.scrollPaddingTop = "139px";
+          locateByte("00");
+          fireEvent.click(screen.getByRole("button", { name: "跳到标记" }));
+          expect(space()).toBe("302px");
+        }
+        if (scenario === "cleared")
+          fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+        if (scenario !== "open failure") {
+          invoke.mockResolvedValueOnce(undefined);
+          await act(async () => fireEvent.click(cancel));
+        }
+        reveal.mockClear();
+        pane.scrollIntoView = reveal;
+        pane.scrollTop = 117;
+        if (scenario === "retry") byteField().focus();
+        const owner = document.activeElement;
+        // Reflow the readout at the same time the sticky banner leaves.
+        if (scenario !== "cleared") {
+          const status = within(byteField().closest("form")!).getByRole(
+            "status",
+          );
+          status.getBoundingClientRect = () => new DOMRect(0, -22, 460, 35);
+        }
+        root.style.scrollPaddingTop = "0px";
+        await act(async () => result.resolve());
+        if (scenario === "open failure")
+          expect(
+            screen.getByRole("button", { name: "关闭提示" }),
+          ).toHaveFocus();
+        else expect(document.activeElement).toBe(owner);
+        expect(reveal).not.toHaveBeenCalled();
+        expect(pane.scrollTop).toBe(117);
+        expect(pane.querySelector("[data-byte-target]")).toBe(
+          scenario === "cleared" ? null : marker,
+        );
+        if (scenario === "retry") expect(byteField()).toHaveValue("00");
+        expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+          "begin_open",
+          "open_log",
+          ...(scenario === "retry" ? ["cancel_open"] : []),
+          ...(scenario === "open failure" ? [] : ["cancel_open"]),
+        ]);
+        expect(space()).toBe(scenario === "cleared" ? "" : "185px");
+      } finally {
+        root.style.scrollPaddingTop = padding;
+      }
+    },
+  );
+
   it("keeps one replacement banner and its cancellation error with the retained reader", async () => {
     const invoke = await openScopedSample(() => evidence);
     const source = screen.getByLabelText("日志原文");

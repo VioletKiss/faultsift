@@ -1341,6 +1341,11 @@ html:has(.patterns) {
 .source-text:has([data-byte-target]) {
   max-height: min(var(--page-height), 100vh - var(--byte-status-space, 0px));
 }
+/* Native focus can center the newly expanded pane and hide its readout.
+   During replacement the reservation also includes sticky scroll padding. */
+html:not(:has(.replacement-progress)) .source-text:has([data-byte-target]) {
+  scroll-margin-top: var(--byte-status-space, 0px);
+}
 .source-text mark {
   background: #294561;
   color: #fff;

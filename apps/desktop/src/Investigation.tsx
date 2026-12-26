@@ -2486,6 +2486,7 @@ function SampleHome({
 type SourcePosition = { request: number | string; alignEnd?: boolean };
 function SourcePanel({
   doc,
+  busy,
   group,
   bucket,
   heading,
@@ -2494,6 +2495,7 @@ function SourcePanel({
   locate,
 }: {
   doc: Summary;
+  busy: boolean;
   group: Group;
   bucket: number | null;
   heading: RefObject<HTMLHeadingElement | null>;
@@ -2536,6 +2538,14 @@ function SourcePanel({
     data && address !== null
       ? Number(BigInt(address) - BigInt(data.start))
       : null;
+  useLayoutEffect(() => {
+    // A jump during replacement can outlive the banner whose height it
+    // reserved. Refit the current readout without replaying the jump.
+    const pane = source.current;
+    if (busy || !pane?.style.getPropertyValue("--byte-status-space")) return;
+    const status = byteStatus(pane);
+    if (status) reserveByteStatus(pane, status, viewportTop());
+  }, [busy]);
   useLayoutEffect(() => {
     if (address === null)
       source.current?.style.removeProperty("--byte-status-space");
@@ -3198,6 +3208,7 @@ export function Investigation({
       {group ? (
         <SourcePanel
           doc={doc}
+          busy={busy}
           heading={readerHeading}
           returnToPattern={() =>
             focusAndReveal(selectedPattern.current ?? patternHeading.current)
