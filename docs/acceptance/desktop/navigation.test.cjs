@@ -30,6 +30,9 @@ const {
   directionFixture,
   verifyDirectionActions,
   verifyDirectionJump,
+  verifySpecialActions,
+  verifySpecialJump,
+  verifySpecialReads,
   verifyLoggerReadout,
   previewFixture,
   verifyPreviewRows,
@@ -467,16 +470,18 @@ test("preview jumps require the first sample and a visible, focused byte on the 
 test("direction controls follow damaged bytes and straddle the nominal page boundary", () => {
   assert.equal(directionFixture.length, 8315);
   assert.equal(directionFixture.indexOf("\u2069"), 25);
+  assert.equal(directionFixture.indexOf(0), 8174);
   assert.equal(directionFixture.indexOf("\u202e"), 8176);
   assert.equal(directionFixture.indexOf("\u061c"), 8191);
+  assert.equal(directionFixture.indexOf("\u200b"), 8193);
   const fields = directionFixture.subarray(8171, 8198);
   assert.equal(
     fields.toString("hex"),
-    "5061792effe280ae58202d20e694afe4bb98e282d89ce5b0be0d0a",
+    "50617900ffe280ae58202d20e694afe4bb98e282d89ce2808b0d0a",
   );
   assert.equal(
     directionFixture.toString("utf8", 8198, 8251),
-    "1970-01-01 00:03:00,000 [main] ERROR plain - U+061C\r\n",
+    "1970-01-01 00:03:00,000 [tag] ERROR U+0000 - U+061C\r\n",
   );
   assert.equal(directionFixture.indexOf("1970-01-01 00:17:"), 8251);
   assert(directionFixture.subarray(8288).equals(fields));
@@ -495,19 +500,36 @@ test("only real direction controls have one usable action per field in the first
     title: "在十六进制中查看字节 8191",
     ready: true,
   };
+  checkPreviewActions(verifyDirectionActions, logger, message);
+});
+
+test("only actual special characters have one usable action per preview field", () => {
+  const logger = {
+    name: "定位特殊字符 · 首个样本 Logger 预览 · U+0000",
+    text: "定位特殊字符 U+0000",
+    title: "在十六进制中查看字节 8174",
+    ready: true,
+  };
+  const message = {
+    name: "定位特殊字符 · 首个样本消息预览 · U+200B",
+    text: "定位特殊字符 U+200B",
+    title: "在十六进制中查看字节 8193",
+    ready: true,
+  };
+  checkPreviewActions(verifySpecialActions, logger, message);
+});
+
+function checkPreviewActions(verify, logger, message) {
   const actions = { logger: [logger], message: [message] };
   const literal = { logger: [], message: [] };
-  verifyDirectionActions(literal, false);
-  verifyDirectionActions(actions, true);
+  verify(literal, false);
+  verify(actions, true);
   for (const [field, current, other] of [
     ["logger", logger, message],
     ["message", message, logger],
   ]) {
     const stale = { ...literal, [field]: [current] };
-    assert.throws(
-      () => verifyDirectionActions(stale, false),
-      assert.AssertionError,
-    );
+    assert.throws(() => verify(stale, false), assert.AssertionError);
     for (const buttons of [
       [],
       [current, current],
@@ -517,13 +539,10 @@ test("only real direction controls have one usable action per field in the first
       [{ ...current, ready: false }],
     ]) {
       const wrong = { ...actions, [field]: buttons };
-      assert.throws(
-        () => verifyDirectionActions(wrong, true),
-        assert.AssertionError,
-      );
+      assert.throws(() => verify(wrong, true), assert.AssertionError);
     }
   }
-});
+}
 
 function directionJumpStates() {
   const hex = (start, end) =>
@@ -593,6 +612,92 @@ test("direction jumps distinguish the field target from the first control on the
       { unit: state.unit.replace("1/", "2/") },
     ])
       assert.throws(() => check(change), assert.AssertionError);
+  }
+});
+
+test("special jumps show NUL and U+200B independently of nearby direction controls", () => {
+  for (const direction of directionJumpStates()) {
+    const logger = direction.field === "logger";
+    const address = logger ? "8174" : "8193";
+    const target = logger
+      ? { offset: 8174 * 3, byte: "00" }
+      : { offset: 6, byte: "e2" };
+    const feedback = {
+      invalid: "false",
+      error: null,
+      linked: false,
+      described: false,
+      visible: true,
+      value: logger
+        ? "0x00 · 十进制 0 · NUL"
+        : "0xe2 · 十进制 226 · 非 ASCII 字节",
+      range: null,
+      membership: null,
+    };
+    const state = {
+      ...direction,
+      address,
+      draft: address,
+      targets: [target],
+      unit: logger ? undefined : "U+200B · 第 1/3 字节",
+      feedback,
+    };
+    const check = (change) =>
+      verifySpecialJump({ ...state, ...change }, state.field);
+    check({});
+    for (const change of [
+      { sample: "last" },
+      { minute: "1970-01-01 00:03" },
+      { selected: false },
+      { page: state.page.replace("8191", "8192") },
+      { marked: state.marked.slice(3) },
+      { hex: state.hex.slice(3) },
+      { field: logger ? "message" : "logger" },
+      { address: direction.address },
+      { draft: direction.draft },
+      { targets: [] },
+      { targets: [target, ...direction.targets] },
+      { targets: direction.targets },
+      { focused: false },
+      { visible: false },
+      { notice: null },
+      { unit: direction.unit },
+      { feedback: { ...feedback, visible: false } },
+      { feedback: { ...feedback, value: "0xff · 十进制 255 · 非 ASCII 字节" } },
+      { feedback: { ...feedback, range: "原文选区 [8176, 8180) · 4 字节" } },
+    ])
+      assert.throws(() => check(change), assert.AssertionError);
+  }
+});
+
+test("special jumps read Last then each exact First byte only once", () => {
+  const group = { id: "7", index: 0 };
+  const last = { cmd: "source_page", ...group, sample: "last", page: 0 };
+  const first = { cmd: "source_at_byte", ...group, sample: "first" };
+  const logger = { ...first, offset: "8174" };
+  const message = { ...first, offset: "8193" };
+  for (const [field, previous, jump, wrong] of [
+    ["logger", [last], logger, "8176"],
+    ["message", [last, logger], message, "8191"],
+  ]) {
+    const calls = [...previous, jump];
+    verifySpecialReads(calls, field);
+    for (const bad of [
+      [],
+      previous,
+      calls.slice(1),
+      [...calls, jump],
+      [...calls, last],
+      [...previous, { ...jump, id: "8" }],
+      [...previous, { ...jump, index: 1 }],
+      [...previous, { ...jump, sample: "last" }],
+      [...previous, { ...jump, offset: wrong }],
+      calls.map((call) => ({ ...call, id: "0" })),
+    ])
+      assert.throws(
+        () => verifySpecialReads(bad, field),
+        assert.AssertionError,
+      );
   }
 });
 

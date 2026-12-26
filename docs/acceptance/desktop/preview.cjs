@@ -1,4 +1,6 @@
 const assert = require("node:assert/strict");
+const { holdActivity } = require("./activity.cjs");
+const { installInvoke } = require("./replacement.cjs");
 const { inspectText } = require("./selection.cjs");
 
 // The logger ends before the first sample's page boundary. The message
@@ -31,17 +33,17 @@ assert(previewFixture.length < 128 * 1024);
 // The first control on page zero belongs to the thread, not the logger.
 // In the message, U+061C straddles the nominal 8192-byte cut.
 const directed = Buffer.concat([
-  Buffer.from("Pay."),
+  Buffer.from("Pay\0"),
   Buffer.from([0xff]),
   Buffer.from("\u202eX - 支付"),
   Buffer.from([0xe2, 0x82]),
-  Buffer.from("\u061c尾\r\n"),
+  Buffer.from("\u061c\u200b\r\n"),
 ]);
 const padding = 8171 - Buffer.byteLength(header("03", "\u2069"));
 const directionFixture = Buffer.concat([
   Buffer.from(header("03", "\u2069" + "t".repeat(padding))),
   directed,
-  Buffer.from(header("03", "main") + "plain - U+061C\r\n"),
+  Buffer.from(header("03", "tag") + "U+0000 - U+061C\r\n"),
   Buffer.from(header("17", "main")),
   directed,
 ]);
@@ -49,6 +51,10 @@ assert.equal(directionFixture.length, 8315);
 const controls = {
   logger: { address: 8176, code: "U+202E" },
   message: { address: 8191, code: "U+061C" },
+};
+const specials = {
+  logger: { address: 8174, code: "U+0000" },
+  message: { address: 8193, code: "U+200B" },
 };
 
 const labels = { logger: "首个样本 Logger 预览", message: "首个样本消息预览" };
@@ -79,20 +85,28 @@ function verifyPreviewDetails(details, affected) {
   }
 }
 
-function verifyDirectionActions(actions, affected) {
-  for (const [field, { code, address }] of Object.entries(controls)) {
+function verifyActions(actions, affected, characters, label) {
+  for (const [field, { code, address }] of Object.entries(characters)) {
     const expected = {
-      name: "定位方向控制符 · " + labels[field] + " · " + code,
-      text: "定位方向控制符 " + code,
+      name: label + " · " + labels[field] + " · " + code,
+      text: label + " " + code,
       title: "在十六进制中查看字节 " + address,
       ready: true,
     };
     assert.deepEqual(
       actions[field],
       affected ? [expected] : [],
-      field + " direction action",
+      field + " " + label,
     );
   }
+}
+
+function verifyDirectionActions(actions, affected) {
+  verifyActions(actions, affected, controls, "定位方向控制符");
+}
+
+function verifySpecialActions(actions, affected) {
+  verifyActions(actions, affected, specials, "定位特殊字符");
 }
 
 function verifyJump(state, field, input, address, split, sampleEnd) {
@@ -125,19 +139,8 @@ function verifyPreviewJump(state, field) {
   assert.equal(state.draft, String(offsets[field]));
 }
 
-function verifyDirectionJump(
-  state,
-  field,
-  draft = String(controls[field].address),
-) {
-  verifyJump(
-    state,
-    field,
-    directionFixture,
-    controls[field].address,
-    8191,
-    8198,
-  );
+function verifyControlJump(state, field, address, draft) {
+  verifyJump(state, field, directionFixture, address, 8191, 8198);
   assert.equal(state.draft, draft, "byte offset draft");
   assert.equal(
     state.notice,
@@ -145,10 +148,54 @@ function verifyDirectionJump(
       ? "本段首个方向控制符 U+2069 · 字节 25 · 样本内"
       : "本段首个方向控制符 U+061C · 字节 8191 · 样本内",
   );
+}
+
+function verifyDirectionJump(
+  state,
+  field,
+  draft = String(controls[field].address),
+) {
+  verifyControlJump(state, field, controls[field].address, draft);
   assert.equal(
     state.unit,
     field === "logger" ? "U+202E · 第 1/3 字节" : "U+061C · 第 1/2 字节",
   );
+}
+
+function verifySpecialJump(state, field) {
+  const { address } = specials[field];
+  verifyControlJump(state, field, address, String(address));
+  const nul = field === "logger";
+  assert.equal(state.unit, nul ? undefined : "U+200B · 第 1/3 字节");
+  assert.deepEqual(state.feedback, {
+    invalid: "false",
+    error: null,
+    linked: false,
+    described: false,
+    visible: true,
+    value: nul ? "0x00 · 十进制 0 · NUL" : "0xe2 · 十进制 226 · 非 ASCII 字节",
+    range: null,
+    membership: null,
+  });
+}
+
+function verifySpecialReads(calls, field) {
+  const id = calls[0]?.id;
+  assert.equal(typeof id, "string");
+  assert.match(id, /^[1-9]\d*$/);
+  const lookup = (offset) => ({
+    cmd: "source_at_byte",
+    id,
+    index: 0,
+    sample: "first",
+    offset,
+  });
+  const expected = [
+    { cmd: "source_page", id, index: 0, sample: "last", page: 0 },
+    lookup("8174"),
+  ];
+  if (field === "message") expected.push(lookup("8193"));
+  assert.deepEqual(calls, expected);
 }
 
 function verifyLoggerReadout(state, step) {
@@ -197,12 +244,11 @@ function readPreviews(details) {
     const section = document.querySelector("." + name + "-detail");
     const warning = section.querySelector("." + name + "-invalid");
     const all = [...section.querySelectorAll("button")];
-    if (details === "direction") {
+    if (details === "direction" || details === "special") {
+      const kind = details === "direction" ? "方向控制符" : "特殊字符";
       return all
         .filter(
-          (b) =>
-            b.textContent.includes("方向控制符") ||
-            b.ariaLabel?.includes("方向控制符"),
+          (b) => b.textContent.includes(kind) || b.ariaLabel?.includes(kind),
         )
         .map((b) => ({
           name: b.getAttribute("aria-label"),
@@ -435,7 +481,7 @@ async function exercisePreviews({
       name,
       `!!document.querySelector('.source-text:focus [data-byte-target]') && document.querySelector('.byte-jump input')?.value==='${address}'`,
     );
-    verify(await evaluate("(" + readJump + ")()"), field);
+    await verify(await evaluate("(" + readJump + ")()"), field);
     checks.push({ name, address });
   }
   for (const field of Object.keys(labels)) {
@@ -449,22 +495,31 @@ async function exercisePreviews({
   }
 
   await pickDirections();
-  const actions = () => evaluate("(" + readPreviews + ")('direction')");
-  await enter(".pattern:nth-child(2)", "plain");
+  async function actions(affected) {
+    verifyDirectionActions(
+      await evaluate("(" + readPreviews + ")('direction')"),
+      affected,
+    );
+    verifySpecialActions(
+      await evaluate("(" + readPreviews + ")('special')"),
+      affected,
+    );
+  }
+  await enter(".pattern:nth-child(2)", "U+0000");
   await sample(8198, 8251);
-  verifyDirectionActions(await actions(), false);
+  await actions(false);
   checks.push({ name: "direction preview literal" });
   await enter(".bucket", "00:17");
   await wait(
     "scoped direction preview",
     "document.querySelector('.pattern b')?.textContent==='1 / 2'",
   );
-  await enter(".pattern", "Pay.");
+  await enter(".pattern", "Pay");
   await sample(0, 8198);
-  verifyDirectionActions(await actions(), true);
+  await actions(true);
   await enter(".segmented[aria-label=全文件样本] button", "末个样本");
   await sample(8251, directionFixture.length, true);
-  verifyDirectionActions(await actions(), true);
+  await actions(true);
   checks.push({ name: "direction preview last" });
   for (const [field, { address, code }] of Object.entries(controls)) {
     await jump(
@@ -484,6 +539,34 @@ async function exercisePreviews({
         checks,
       });
   }
+
+  // The pattern is already active. Only the switch to Last and two
+  // cross-page byte lookups should reach the existing source bridge.
+  assert(
+    await evaluate(
+      `!!(window.specialReads = (${holdActivity})(window, ${installInvoke}))`,
+    ),
+  );
+  try {
+    await enter(".segmented[aria-label=全文件样本] button", "末个样本");
+    await sample(8251, directionFixture.length, true);
+    for (const [field, { address, code }] of Object.entries(specials)) {
+      for (const suffix of ["", " repeat"]) {
+        await jump(
+          field,
+          address,
+          "定位特殊字符 " + code,
+          "special preview " + field + suffix,
+          async (state) => {
+            verifySpecialJump(state, field);
+            verifySpecialReads(await evaluate("specialReads.calls"), field);
+          },
+        );
+      }
+    }
+  } finally {
+    assert(await evaluate("specialReads.restore()"), "restore preview bridge");
+  }
 }
 
 module.exports = {
@@ -491,6 +574,9 @@ module.exports = {
   directionFixture,
   verifyDirectionActions,
   verifyDirectionJump,
+  verifySpecialActions,
+  verifySpecialJump,
+  verifySpecialReads,
   verifyLoggerReadout,
   previewFixture,
   verifyPreviewRows,
