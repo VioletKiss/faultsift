@@ -6162,6 +6162,103 @@ describe("desktop investigation", () => {
   }
   const tabStops = (rows: HTMLElement[]) => rows.map((row) => row.tabIndex);
 
+  it.each([
+    // Scenario, initial row top in a 520px window, needs a reveal.
+    ["select", 487, true],
+    ["clear", 10, true],
+    ["switch to empty", 10, true],
+    ["sticky", 145, true],
+    ["fits", 110, false],
+    ["pointer", 487, false],
+    ["scrolled away", 495, false],
+    ["other focus", 487, false],
+  ] as const)(
+    "keeps focus on a visible minute through direct activation (%s)",
+    async (scenario, top, clipped) => {
+      vi.stubGlobal("innerHeight", 520);
+      const scoped = ["clear", "switch to empty", "sticky"].includes(scenario);
+      const empty = scenario === "switch to empty";
+      const late = deferred<void>();
+      const invoke = bridge((cmd, args) => {
+        if (cmd === "open_log") return doc;
+        if (cmd === "timeline_page")
+          return {
+            total: 2,
+            rows: [
+              timeline.rows[0],
+              { ...timeline.rows[0], start: 120, patterns: "0", groups: 0 },
+            ],
+          };
+        if (cmd === "pattern_page") {
+          if (args.bucket === 120) return { total: 0, rows: [] };
+          if (!scoped && args.bucket === 60)
+            return late.promise.then(() => patterns);
+          return patterns;
+        }
+      });
+      render(<App />);
+      openFile();
+      await screen.findByText("orders.Service");
+      const [first, second] = resultRows("时间线分钟");
+      if (scoped) {
+        fireEvent.click(first);
+        await screen.findByText("orders.Service");
+      }
+      const row = empty ? second : first;
+      const list = row.parentElement!;
+      const root = document.documentElement;
+      const padding = root.style.scrollPaddingTop;
+      // The hint moves the entire list when the selection changes.
+      let shift = 0;
+      const hintHeight = () =>
+        document.querySelector(".minute-navigation") ? 105 : 0;
+      const base = top - hintHeight();
+      const y = () => base + hintHeight() + shift;
+      row.getBoundingClientRect = () => new DOMRect(0, y(), 390, 33);
+      list.getBoundingClientRect = () => new DOMRect(0, y() - 110, 390, 190);
+      const reveal = vi.fn();
+      row.scrollIntoView = reveal;
+      try {
+        if (scenario === "sticky") root.style.scrollPaddingTop = "80px";
+        const owner = scenario === "other focus" ? second : row;
+        act(() => owner.focus());
+        const before = invoke.mock.calls.length;
+        fireEvent.click(row, { detail: scenario === "pointer" ? 1 : 0 });
+        if (clipped)
+          expect(reveal).toHaveBeenCalledExactlyOnceWith({
+            block: "nearest",
+            inline: "nearest",
+          });
+        else expect(reveal).not.toHaveBeenCalled();
+        expect(owner).toHaveFocus();
+        expect(row).toHaveAttribute("aria-pressed", String(!scoped || empty));
+        expect(fireEvent.keyDown(owner, { key: "Enter", repeat: true })).toBe(
+          false,
+        );
+        shift = window.innerHeight;
+        fireEvent.scroll(window);
+        await act(async () => late.resolve());
+        expect(reveal).toHaveBeenCalledTimes(clipped ? 1 : 0);
+        expect(owner).toHaveFocus();
+        expect(tabStops([first, second])).toEqual(
+          owner === first ? [0, -1] : [-1, 0],
+        );
+        expect(invoke.mock.calls.slice(before)).toEqual([
+          [
+            "pattern_page",
+            {
+              id: doc.id,
+              bucket: empty ? 120 : scoped ? null : 60,
+              page: 0,
+            },
+          ],
+        ]);
+      } finally {
+        root.style.scrollPaddingTop = padding;
+      }
+    },
+  );
+
   it.each(["时间线分钟", "故障模式列表"])(
     "keeps the browsed row visible when resizing %s without selecting it",
     async (name) => {

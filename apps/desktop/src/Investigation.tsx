@@ -30,7 +30,7 @@ import {
 import { MinuteLocator } from "./MinuteLocator";
 import { ByteJump, type ByteTarget, ByteValue } from "./ByteJump";
 import { ResultRows } from "./ResultRows";
-import { followVisibleOnResize, viewportTop } from "./viewport";
+import { followVisibleOnResize, rowInView, viewportTop } from "./viewport";
 import { preventRepeatedEnter, useNavigationInput } from "./useNavigationInput";
 import { stamp } from "./minute";
 import { directionParts, filenameWarning, unicodeLabel } from "./direction";
@@ -683,8 +683,15 @@ function TimelinePanel({
   );
   const data = res.data;
   const turn = usePageTurn(heading, page, selected, res);
+  // Toggling the scope can add or remove a hint above the list. The
+  // activated button stays focused even when it is no longer selected.
+  const activated = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
     revealRow(selectedRow.current, position.origin);
+    const button = activated.current;
+    activated.current = null;
+    if (button && button === document.activeElement && !rowInView(button))
+      button.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [position, data, selectedRow]);
   const peakButton = (
     series: "error" | "warn" | "pattern",
@@ -860,7 +867,16 @@ function TimelinePanel({
                     );
                   }}
                   key={b.start}
-                  onClick={() => select(b.start === selected ? null : b.start)}
+                  onClick={(event) => {
+                    const button = event.currentTarget;
+                    if (
+                      event.detail === 0 &&
+                      button === document.activeElement &&
+                      rowInView(button)
+                    )
+                      activated.current = button;
+                    select(b.start === selected ? null : b.start);
+                  }}
                 >
                   {gap && (
                     <small className="minute-gap">

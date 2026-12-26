@@ -7,6 +7,19 @@ export function viewportTop() {
   );
 }
 
+export function rowInView(row: HTMLButtonElement) {
+  const list = row.parentElement;
+  if (!list) return false;
+  const box = row.getBoundingClientRect();
+  const pane = list.getBoundingClientRect();
+  // The outline is inset. Allow for rounding at native scroll boundaries.
+  return (
+    box.height > 0 &&
+    box.top >= Math.max(pane.top, viewportTop()) - 0.5 &&
+    box.bottom <= Math.min(pane.bottom, window.innerHeight) + 0.5
+  );
+}
+
 export function followVisibleOnResize(
   owner: HTMLElement,
   pane: HTMLElement,

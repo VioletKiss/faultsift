@@ -5,18 +5,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { followVisibleOnResize, viewportTop } from "./viewport";
-
-function rowInView(row: HTMLButtonElement, list: HTMLElement) {
-  const box = row.getBoundingClientRect();
-  const pane = list.getBoundingClientRect();
-  // The outline is inset. Allow for rounding at native scroll boundaries.
-  return (
-    box.height > 0 &&
-    box.top >= Math.max(pane.top, viewportTop()) - 0.5 &&
-    box.bottom <= Math.min(pane.bottom, window.innerHeight) + 0.5
-  );
-}
+import { followVisibleOnResize, rowInView } from "./viewport";
 
 function reveal(row: HTMLButtonElement) {
   row.scrollIntoView?.({ block: "nearest", inline: "nearest" });
@@ -89,7 +78,7 @@ export function ResultRows<T>({
     return followVisibleOnResize(
       row,
       pane,
-      () => rowInView(row, pane),
+      () => rowInView(row),
       () => reveal(row),
     );
   }, [focused]);
