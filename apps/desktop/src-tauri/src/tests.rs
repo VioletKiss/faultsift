@@ -1948,6 +1948,33 @@ fn preview_controls_keep_first_sample_offsets_after_invalid_bytes_and_page_split
 }
 
 #[test]
+fn preview_separators_locate_the_first_sample_in_both_scopes() {
+    let line = |minute, message: &str| {
+        format!("1970-01-01 00:0{minute}:00,000 [main] ERROR A\u{3000}B - {message}\n")
+    };
+    let message = "a\u{a0}b\u{202f}c\u{a0}";
+    let log = line(0, message) + &line(1, "a b c ") + &line(1, "a〔U+00A0〕b") + &line(1, message);
+    let f = Fixture::new(log.as_bytes());
+    let d = Document::open(&f.0, Profile::Logback, &OpenJob::default()).unwrap();
+    for scope in [None, Some(60)] {
+        let page = tauri::ipc::InvokeError::from(d.groups(scope, 0).unwrap()).0;
+        let rows = page["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["global"], "2");
+        assert_eq!(rows[0]["message"], message);
+        for (field, ch) in [("loggerSpecial", '\u{3000}'), ("messageSpecial", '\u{a0}')] {
+            assert_eq!(rows[0][field]["offset"], log.find(ch).unwrap().to_string());
+            assert_eq!(rows[0][field]["codePoint"], u32::from(ch));
+        }
+        assert!(
+            rows[1..]
+                .iter()
+                .all(|row| row.get("messageSpecial").is_none())
+        );
+    }
+}
+
+#[test]
 fn preview_controls_respect_both_utf8_aligned_caps() {
     check_preview_caps(
         ("loggerDirection", '\u{202e}'),
@@ -1957,11 +1984,18 @@ fn preview_controls_respect_both_utf8_aligned_caps() {
         ("loggerSpecial", '\u{2060}'),
         ("messageSpecial", '\u{200b}'),
     );
+    check_preview_caps(
+        ("loggerSpecial", '\u{1680}'),
+        ("messageSpecial", '\u{2028}'),
+    );
+    check_preview_caps(("loggerSpecial", '\u{a0}'), ("messageSpecial", '\u{a0}'));
 }
 
 fn check_preview_caps(logger_control: (&str, char), message_control: (&str, char)) {
     let mut log = String::new();
-    for remaining in [3, 2, 1, 0] {
+    let width = logger_control.1.len_utf8();
+    assert_eq!(width, message_control.1.len_utf8());
+    for remaining in (0..=width).rev() {
         let logger = "x".repeat(96 - remaining);
         let message = "y".repeat(192 - remaining);
         log.push_str(&format!(
@@ -1973,9 +2007,13 @@ fn check_preview_caps(logger_control: (&str, char), message_control: (&str, char
     let d = Document::open(&f.0, Profile::Logback, &OpenJob::default()).unwrap();
     let page = tauri::ipc::InvokeError::from(d.groups(None, 0).unwrap()).0;
     let rows = page["rows"].as_array().unwrap();
-    assert_eq!(rows.len(), 4);
-    for (field, ch) in [logger_control, message_control] {
-        assert_eq!(rows[0][field]["offset"], log.find(ch).unwrap().to_string());
+    assert_eq!(rows.len(), width + 1);
+    let first = log.lines().next().unwrap();
+    for (field, offset) in [
+        (logger_control.0, first.find(logger_control.1)),
+        (message_control.0, first.rfind(message_control.1)),
+    ] {
+        assert_eq!(rows[0][field]["offset"], offset.unwrap().to_string());
         assert!(rows[1..].iter().all(|group| group.get(field).is_none()));
     }
 }

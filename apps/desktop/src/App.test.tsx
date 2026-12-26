@@ -3031,6 +3031,95 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(calls);
   });
 
+  it("reveals Unicode separators in both scopes and jumps to their original leading bytes", async () => {
+    const logger = "L\u00a0\u00a0x";
+    const message =
+      "\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a" +
+      "\u2028\u2029\u202f\u205f\u3000\u200b\tword space 〔U+1680〕";
+    const bytes = [
+      ...new TextEncoder().encode(
+        "1970-01-01 00:01:00,000 [main] WARN  " + logger + " - " + message,
+      ),
+    ];
+    const at = (index: number) => String(9007199254740993n + BigInt(index));
+    const end = at(bytes.length);
+    const row: Group = {
+      ...group,
+      global: "1",
+      firstMinute: 60,
+      logger,
+      loggerRange: { start: at(37), end: at(43), truncated: false },
+      loggerSpecial: { offset: at(38), codePoint: 0x00a0 },
+      message,
+      messageRange: { start: at(46), end, truncated: false },
+      messageSpecial: { offset: at(46), codePoint: 0x1680 },
+    };
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log")
+        return {
+          ...doc,
+          profile: "logback",
+          bytes: end,
+          grouping: { ...zeroGrouping, eligible: "1", noFailureEvidence: "40" },
+        };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page")
+        return { ...patterns, rows: [row], mostFrequent: null };
+      if (cmd === "pattern_neighbors") return neighbors;
+      if (cmd === "source_page")
+        return {
+          ...evidence,
+          start: at(0),
+          sampleStart: at(0),
+          sampleEnd: end,
+          sampleMinute: minute(60),
+          sampleMinuteCount: "1",
+          sampleTime: "1970-01-01 00:01:00.000",
+          firstLine: "41",
+          lastLine: "41",
+          bytes,
+          selectedEnd: bytes.length,
+          loggerSpan: { start: 37, end: 43 },
+          messageSpan: { start: 46, end: bytes.length },
+          previous: true,
+          next: false,
+        };
+    });
+    render(<App />);
+    openFile();
+    const preview =
+      "特殊字符 L〔U+00A0〕〔U+00A0〕x 消息预览 特殊字符 " +
+      "〔U+1680〕〔U+2000〕〔U+2001〕〔U+2002〕〔U+2003〕〔U+2004〕〔U+2005〕" +
+      "〔U+2006〕〔U+2007〕〔U+2008〕〔U+2009〕〔U+200A〕〔U+2028〕〔U+2029〕" +
+      "〔U+202F〕〔U+205F〕〔U+3000〕〔U+200B〕〔Tab〕word space 〔〔U+1680〕";
+    const counts = "Logger 预览含 2 个特殊字符，消息预览含 18 个特殊字符";
+    expect(
+      await screen.findByRole("button", { name: /word space/ }),
+    ).toHaveAccessibleName(preview + " 1 " + counts);
+    fireEvent.click(resultRows("时间线分钟")[0]);
+    const scoped = await screen.findByRole("button", {
+      name: /word space.*1 \/ 1/,
+    });
+    expect(scoped).toHaveAccessibleName(preview + " 1 / 1 " + counts);
+    fireEvent.click(scoped);
+    const source = await screen.findByLabelText("日志原文");
+    expect(source.textContent).toContain(message);
+    const before = invoke.mock.calls.length;
+    for (const [name, offset, byte] of [
+      ["首个样本 Logger 预览 · U+00A0", at(38), "c2"],
+      ["首个样本消息预览 · U+1680", at(46), "e1"],
+    ]) {
+      fireEvent.click(
+        screen.getByRole("button", { name: "定位特殊字符 · " + name }),
+      );
+      expect(byteField()).toHaveValue(offset);
+      expect(source.querySelector("[data-byte-target]")).toHaveTextContent(
+        byte,
+      );
+    }
+    expect(invoke).toHaveBeenCalledTimes(before);
+  });
+
   it("inspects the first special byte in each global preview alongside direction and encoding actions", async () => {
     const row: Group = {
       ...group,
@@ -11040,6 +11129,11 @@ describe("desktop investigation", () => {
 
   it.each([
     ["订单 失败.log", "订单 失败.log"],
+    ["订单\u00a0失败.log", "特殊字符 订单〔U+00A0〕失败.log"],
+    [
+      "特殊字符 订单〔U+00A0〕失败.log",
+      "字面文本 特殊字符 订单〔U+00A0〕失败.log",
+    ],
     ["订单  失败.log", "空白标记 订单〔空格×2〕失败.log"],
     [
       "空白标记 订单〔空格×2〕失败.log",
@@ -11868,7 +11962,7 @@ describe("desktop investigation", () => {
   it.each(["empty", "expired", "changed"])(
     "identifies a file with direction marks on the %s recovery screen",
     async (state) => {
-      const name = "日志  \u2060\u200e\u2066Arabic\u2069-U+202E.log";
+      const name = "日志  \u3000\u2060\u200e\u2066Arabic\u2069-U+202E.log";
       const invoke = bridge((cmd) => {
         if (cmd === "open_log")
           return { ...doc, name, bytes: state === "empty" ? "0" : doc.bytes };
@@ -11894,7 +11988,7 @@ describe("desktop investigation", () => {
       const file = card.querySelector(".file-kicker")!;
       expect(file.textContent).not.toMatch(/\p{Bidi_Control}/u);
       expect(file.textContent).toBe(
-        "文件名含方向控制符 特殊字符 日志〔空格×2〕〔U+2060〕[U+200E][U+2066]Arabic[U+2069]-U+202E.log",
+        "文件名含方向控制符 特殊字符 日志〔空格×2〕〔U+3000〕〔U+2060〕[U+200E][U+2066]Arabic[U+2069]-U+202E.log",
       );
       expect(
         file.querySelectorAll('bdi.direction-code[dir="ltr"]'),

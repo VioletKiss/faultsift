@@ -9,8 +9,9 @@ export function unicodeLabel(codePoint: number) {
   return "U+" + codePoint.toString(16).toUpperCase().padStart(4, "0");
 }
 
-// Keep Tab run counts and leave joiners used for shaping and emoji intact.
-export const hiddenCharacters = /(?!\t)[\p{Cc}\u00ad\u200b\u2060\ufeff]/gu;
+// Match is_preview_special in document.rs. Space and Tab have separate run labels.
+export const hiddenCharacters =
+  /(?![ \t])[\p{Cc}\p{White_Space}\u00ad\u200b\u2060\ufeff]/gu;
 
 // Preserve ordinary word separators. Inside mixed runs, label every part
 // so a space between two tabs cannot disappear in the rendered preview.
