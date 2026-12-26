@@ -100,6 +100,7 @@ type PreviewRange = { start: string; end: string; truncated: boolean };
 type PreviewDirection = { offset: string; codePoint: number };
 export type Group = {
   index: number;
+  firstMinute: number | null;
   logger: string;
   loggerRange: PreviewRange | null;
   loggerInvalidByte?: string;

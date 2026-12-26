@@ -825,6 +825,7 @@ html:has(.patterns) {
   font-variant-numeric: tabular-nums;
   color: #405b7c;
 }
+.pattern .preview-minute,
 .pattern .logger-invalid,
 .logger-detail .logger-invalid,
 .pattern .message-invalid,

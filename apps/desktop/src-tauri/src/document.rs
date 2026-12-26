@@ -174,6 +174,7 @@ impl From<FrequentPattern> for MostFrequent {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Group {
     pub index: usize,
+    first_minute: Option<i64>,
     logger: String,
     logger_range: Option<PreviewRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -548,6 +549,12 @@ impl Document {
             let (status, primary, cause) = group.representative.exception_fields();
             rows.push(Group {
                 index,
+                first_minute: group
+                    .first
+                    .timestamp
+                    .parsed
+                    .map(|time| self.timeline.bucket_start(time))
+                    .transpose()?,
                 logger: logger_preview.text,
                 logger_range: preview_range(logger, LOGGER_PREVIEW_BYTES),
                 logger_invalid_byte: logger_preview.invalid_byte.map(|offset| offset.to_string()),

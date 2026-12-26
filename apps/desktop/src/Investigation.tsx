@@ -1302,7 +1302,7 @@ function PatternPanel({
       {data ? (
         <>
           <div className="pattern-grid column-labels">
-            <span>Logger / 代表消息</span>
+            <span>Logger / 全文件首个样本消息</span>
             <span>{bucket === null ? "出现次数" : "桶内 / 全文件"}</span>
           </div>
           {data.rows.length === 0 && (
@@ -1357,6 +1357,13 @@ function PatternPanel({
                       value={g.message || "（空消息）"}
                     />
                   </small>
+                  {bucket !== null && g.firstMinute !== bucket && (
+                    <small className="preview-minute">
+                      {g.firstMinute === null
+                        ? "预览无有效时间"
+                        : `预览来自其他分钟 · ${stamp(g.firstMinute).slice(0, -3)} ${doc.utc ? "UTC" : "日志本地时间"}`}
+                    </small>
+                  )}
                   {g.loggerRange?.truncated && (
                     <small className="logger-origin">
                       Logger 已截断 · 起始字节 {g.loggerRange.start}

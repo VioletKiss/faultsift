@@ -40,6 +40,7 @@ const doc: Summary = {
 };
 const group = {
   index: 0,
+  firstMinute: 0,
   exception: null,
   logger: "orders.Service",
   loggerRange: null,
@@ -2123,6 +2124,79 @@ describe("desktop investigation", () => {
           ? "定位无效字节 · 首个样本 Logger 预览"
           : "定位无效字节 · 首个样本消息预览",
     });
+
+  it("marks only out-of-minute or untimed global previews and ignores a late pattern page", async () => {
+    const late = deferred<unknown>();
+    const rows = [0, 60, null].map((firstMinute, index) => ({
+      ...group,
+      index,
+      firstMinute,
+      logger: `logger${index}`,
+    }));
+    const invoke = bridge((cmd, { bucket }) => {
+      if (cmd === "open_log") return { ...doc, utc: true, groups: rows.length };
+      if (cmd === "timeline_page")
+        return {
+          total: 2,
+          rows: [0, 60].map((start) => ({
+            ...timeline.rows[0],
+            start,
+            groups: start === 0 ? 1 : rows.length,
+          })),
+        };
+      if (cmd === "pattern_page")
+        return bucket === 0 ? late.promise : { total: rows.length, rows };
+    });
+    render(<App />);
+    openFile();
+    await screen.findByText("logger0");
+    expect(screen.getByText("Logger / 全文件首个样本消息")).toBeVisible();
+    expect(screen.queryByText(/预览来自其他分钟|预览无有效时间/)).toBeNull();
+    const [zero, next] = resultRows("时间线分钟");
+    fireEvent.click(zero);
+    fireEvent.click(next);
+    await screen.findByText("logger0");
+    await act(async () => late.resolve({ total: 1, rows: [rows[1]] }));
+    const [other, same, untimed] = resultRows("故障模式列表");
+    expect(other).toHaveAccessibleName(
+      "logger0 orderId=17 failed 预览来自其他分钟 · 1970-01-01 00:00 UTC 1 / 3",
+    );
+    expect(same).toHaveAccessibleName("logger1 orderId=17 failed 1 / 3");
+    expect(untimed).toHaveAccessibleName(
+      "logger2 orderId=17 failed 预览无有效时间 1 / 3",
+    );
+    fireEvent.click(zero);
+    expect(
+      await screen.findByText("预览来自其他分钟 · 1970-01-01 00:01 UTC"),
+    ).toBeVisible();
+    expect(screen.queryByText("预览无有效时间")).toBeNull();
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === "pattern_page")
+        .map(([, args]) => args.bucket),
+    ).toEqual([null, 0, 60, 0]);
+  });
+
+  it("keeps the first preview minute when the last sample matches the filter", async () => {
+    await openScopedSample(
+      ({ sample }) => ({
+        ...evidence,
+        sampleMinute: minute(sample === "last" ? 60 : -60),
+        sampleMinuteCount: "1",
+      }),
+      undefined,
+      { ...group, firstMinute: -60 },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "末个样本" }));
+    await screen.findByText("属于当前分钟");
+    const [row] = resultRows("故障模式列表");
+    expect(
+      within(row).getByText("预览来自其他分钟 · 1969-12-31 23:59 日志本地时间"),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "回到全文件" }));
+    await screen.findByText("orders.Service");
+    expect(screen.queryByText(/预览来自其他分钟/)).toBeNull();
+  });
 
   it("distinguishes equal message previews without labeling a literal ellipsis", async () => {
     // A four-byte scalar at byte 189 can push the cut back to 189.

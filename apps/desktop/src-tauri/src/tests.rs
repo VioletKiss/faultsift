@@ -240,6 +240,33 @@ fn pages_filter_exact_bucket_and_link_to_global_first_last_samples() {
 }
 
 #[test]
+fn pattern_preview_minute_follows_the_first_message_in_file_order_in_every_scope() {
+    let log = [
+        row(7, "L", "failed orderId=101"),
+        row(0, "L", "failed orderId=202"),
+        row(9, "L", "failed orderId=303"),
+        row(0, "A", "untimed first").replace("1970-01-01", "1970-02-30"),
+        row(0, "A", "untimed first"),
+        row(0, "B", "epoch"),
+    ]
+    .concat();
+    let f = Fixture::new(log.as_bytes());
+    let d = f.document();
+    for scope in [None, Some(0), Some(7 * 60)] {
+        let page = tauri::ipc::InvokeError::from(d.groups(scope, 0).unwrap()).0;
+        let rows = &page["rows"];
+        assert_eq!(rows[0]["message"], "failed orderId=101");
+        assert_eq!(rows[0]["firstMinute"], 7 * 60);
+        assert_eq!(rows[0]["count"], if scope.is_some() { "1" } else { "3" });
+        assert_eq!(rows[0]["global"], "3");
+        if scope == Some(0) {
+            assert!(rows[1].get("firstMinute").unwrap().is_null());
+            assert_eq!(rows[2]["firstMinute"], 0);
+        }
+    }
+}
+
+#[test]
 fn timeline_predecessors_follow_occupied_minutes_across_pages_in_time_order() {
     let mut log = row(50, "L", "late").repeat(2);
     log.push_str(&row(20, "L", "started").replace("ERROR", " INFO"));
@@ -752,6 +779,8 @@ fn evidence_uses_the_selected_offset_timestamp_and_keeps_invalid_time_unavailabl
     let d = Document::open(&f.0, Profile::SpringModern, &OpenJob::default()).unwrap();
     let location = tauri::ipc::InvokeError::from(d.locate_minute(-60).unwrap()).0;
     assert_eq!(location["exact"]["start"], -60);
+    let scoped = tauri::ipc::InvokeError::from(d.groups(Some(0), 0).unwrap()).0;
+    assert_eq!(scoped["rows"][0]["firstMinute"], -60);
     let activity = tauri::ipc::InvokeError::from(d.pattern_activity(0).unwrap()).0;
     assert_eq!(activity["untimed"], "1");
     assert_eq!(activity["range"]["firstCount"], "2");
