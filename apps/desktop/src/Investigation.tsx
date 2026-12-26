@@ -2891,6 +2891,7 @@ function SourcePanel({
               size={doc.bytes}
               sampleStart={data.sampleStart}
               sampleEnd={data.sampleEnd}
+              textMode={!hex}
               target={located}
               locate={locateByte}
             />

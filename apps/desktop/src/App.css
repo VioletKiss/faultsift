@@ -1170,6 +1170,16 @@ html:has(.patterns) {
 .byte-jump button {
   padding: 4px 8px;
 }
+.selection-hint {
+  color: #465b73;
+  line-height: 1.7;
+  user-select: none;
+}
+.selection-hint kbd {
+  color: #254778;
+  font-family: var(--mono);
+  white-space: nowrap;
+}
 .sample-edges button {
   color: #174587;
   border-color: #c6d5ea;

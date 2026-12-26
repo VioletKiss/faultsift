@@ -1017,6 +1017,7 @@ describe("desktop investigation", () => {
     );
     const source = await screen.findByLabelText("日志原文");
     expect(source.textContent).toBe("界AB C�C");
+    expect(screen.getByText("Ctrl+Enter")).toBeVisible();
     expect(screen.queryByRole("button", { name: /类名末尾/ })).toBeNull();
     expect(source.querySelector("[data-class=primary]")?.textContent).toBe(
       "AB",
@@ -1027,6 +1028,7 @@ describe("desktop investigation", () => {
     );
     expect(source).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+    expect(screen.queryByText("Ctrl+Enter")).toBeNull();
     fireEvent.click(
       screen.getByRole("button", { name: /首个样本 · 主链最深原因 C/ }),
     );
@@ -1056,6 +1058,7 @@ describe("desktop investigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
     expect(source.querySelector("[data-byte-target]")).toBeNull();
     expect(source.textContent).toBe("界AB C�C");
+    expect(screen.getByText("Ctrl+Enter")).toBeVisible();
     expect(invoke).toHaveBeenCalledTimes(before);
     expect(
       invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
@@ -4315,11 +4318,19 @@ describe("desktop investigation", () => {
     const before = invoke.mock.calls.length;
     const pane = screen.getByLabelText("日志原文");
     const mode = screen.getByRole("button", { name: "十六进制" });
-    expect(mode).toHaveAttribute(
-      "title",
-      expect.stringContaining("选区首字节"),
-    );
+    const description =
+      "选中原文后，点击十六进制或按 Ctrl+Enter 定位选区首字节并查看字节范围";
+    expect(mode).toHaveAttribute("title", description);
+    expect(pane).toHaveAttribute("aria-description", description);
     expect(mode).toHaveAttribute("aria-keyshortcuts", "Control+Enter");
+    const hint = within(byteField().closest("form")!).getByText("Ctrl+Enter", {
+      selector: "kbd",
+    }).parentElement!;
+    expect(hint).toBeVisible();
+    expect(hint).toHaveTextContent(
+      /^选中原文后按 Ctrl\+Enter 查看选区字节范围$/,
+    );
+    expect(hint).toHaveAttribute("aria-hidden", "true");
     const selection = window.getSelection()!;
     const shortcut = { key: "Enter", ctrlKey: true };
     pane.focus();
@@ -4339,6 +4350,7 @@ describe("desktop investigation", () => {
     ])
       expect(fireEvent.keyDown(pane, { ...shortcut, [key]: true })).toBe(true);
     expect(selection.toString()).toBe("🌐\r\nAB");
+    expect(hint).toBeVisible();
     expect(mode).toHaveAttribute("aria-pressed", "false");
     const clear = vi.spyOn(selection, "removeAllRanges");
     try {
@@ -4358,6 +4370,7 @@ describe("desktop investigation", () => {
     expect(pane.querySelector("[data-class]")?.textContent).toBe("41 42");
     expect(screen.getByText("字节 7 · 样本内")).toBeVisible();
     expect(screen.getByText("原文选区 [7, 15) · 8 字节")).toBeVisible();
+    expect(screen.queryByText("Ctrl+Enter")).toBeNull();
     expect(screen.getByText("选区全在样本内")).toBeVisible();
     fireEvent.keyDown(pane, { key: "ArrowRight" });
     expect(byteField()).toHaveValue("8");
@@ -4373,6 +4386,7 @@ describe("desktop investigation", () => {
     expect(pane).toHaveFocus();
     fireEvent.click(mode);
     expect(pane.textContent).toBe("\ufeffA界🌐\r\nAB");
+    expect(screen.getByText("Ctrl+Enter")).toBeVisible();
     expect(byteField()).toHaveValue("");
     expect(screen.queryByText(/原文选区/)).toBeNull();
     selection.selectAllChildren(pane);
@@ -11796,8 +11810,10 @@ describe("desktop investigation", () => {
       fireEvent.click(last);
       const retry = await screen.findByRole("button", { name: "重试读取原文" });
       expect(last).toHaveFocus();
+      expect(screen.queryByText("Ctrl+Enter")).toBeNull();
       retry.focus();
       fireEvent.click(retry);
+      expect(screen.queryByText("Ctrl+Enter")).toBeNull();
       expect(screen.getByRole("heading", { name: "原文上下文" })).toHaveFocus();
       first.focus();
       if (outcome === "other sample") fireEvent.click(first);
@@ -11811,6 +11827,7 @@ describe("desktop investigation", () => {
         expect(screen.getByLabelText("日志原文").textContent).toBe(
           outcome === "success" ? "B" : "A",
         );
+        expect(screen.getByText("Ctrl+Enter")).toBeVisible();
       }
       expect(reads).toBe(2);
       expect(

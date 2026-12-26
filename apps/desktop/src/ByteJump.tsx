@@ -76,12 +76,14 @@ export function ByteJump({
   size,
   sampleStart,
   sampleEnd,
+  textMode,
   target,
   locate,
 }: {
   size: string;
   sampleStart: string;
   sampleEnd: string;
+  textMode: boolean;
   target: ByteTarget | null;
   locate: (offset: string) => void;
 }) {
@@ -172,6 +174,11 @@ export function ByteJump({
         {edge("样本前一字节", BigInt(sampleStart) - 1n, "样本始于文件开头")}
         {edge("样本后一字节", BigInt(sampleEnd), "样本止于文件末尾")}
       </span>
+      {textMode && (
+        <span className="selection-hint" aria-hidden="true">
+          选中原文后按 <kbd>Ctrl+Enter</kbd> 查看选区字节范围
+        </span>
+      )}
       {target && (
         <span className="byte-steps">
           <button
