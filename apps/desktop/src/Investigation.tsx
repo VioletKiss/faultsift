@@ -1121,11 +1121,20 @@ function DirectionText({
     </>
   );
 }
-function MessageEncoding({ group }: { group: Group }) {
-  if (group.messageInvalidByte === undefined) return null;
+function PreviewEncoding({
+  group,
+  field,
+}: {
+  group: Group;
+  field: HeaderField;
+}) {
+  const logger = field === "logger";
+  const offset = logger ? group.loggerInvalidByte : group.messageInvalidByte;
+  if (offset === undefined) return null;
   return (
-    <small className="message-invalid">
-      首个样本消息预览含无效 UTF-8 · 首个无效字节 {group.messageInvalidByte}
+    <small className={`${field}-invalid`}>
+      首个样本{logger ? " Logger " : "消息"}预览含无效 UTF-8 · 首个无效字节{" "}
+      {offset}
     </small>
   );
 }
@@ -1319,7 +1328,8 @@ function PatternPanel({
                       首个样本消息预览已截断 · 起始字节 {g.messageRange.start}
                     </small>
                   )}
-                  <MessageEncoding group={g} />
+                  <PreviewEncoding group={g} field="logger" />
+                  <PreviewEncoding group={g} field="message" />
                   <ExceptionHint row={g} hints={hints} />
                 </span>
                 <b>
@@ -1917,12 +1927,8 @@ function HeaderDetail({
           >
             {action}末尾
           </button>
-          {!logger && (
-            <>
-              <MessageEncoding group={group} />
-              <DirectionText field="detail" value={group.message} />
-            </>
-          )}
+          <PreviewEncoding group={group} field={field} />
+          {!logger && <DirectionText field="detail" value={group.message} />}
         </>
       ) : (
         <span>首个样本 · 空消息</span>

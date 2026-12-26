@@ -1449,6 +1449,7 @@ fn logger_ranges_distinguish_shared_previews_and_follow_the_global_first_event()
     for (index, logger) in [&first, &second, &literal].into_iter().enumerate() {
         let start = log.find(logger).unwrap();
         let range = &rows[index]["loggerRange"];
+        assert!(rows[index].get("loggerInvalidByte").is_none());
         assert_eq!(range["start"], start.to_string());
         assert_eq!(range["end"], (start + logger.len()).to_string());
         assert_eq!(range["truncated"], index != 2);
@@ -1463,6 +1464,49 @@ fn logger_ranges_distinguish_shared_previews_and_follow_the_global_first_event()
     assert_eq!(row["loggerRange"], rows[0]["loggerRange"]);
     let last = tauri::ipc::InvokeError::from(d.evidence(0, Sample::Last, 0).unwrap()).0;
     assert!(last.get("loggerSpan").unwrap().is_null());
+}
+
+#[test]
+fn logger_preview_distinguishes_invalid_bytes_in_the_representative_prefix() {
+    let mut file = Vec::new();
+    let mut add = |minute, logger: &[u8]| {
+        let header = format!("1970-01-01 00:{minute:02}:00,000 [main] ERROR ");
+        file.extend_from_slice(header.as_bytes());
+        let start = file.len();
+        file.extend_from_slice(logger);
+        file.extend_from_slice(b" - fail\xff\r\n");
+        start
+    };
+    let prefix = "界\u{202e}";
+    let malformed = [prefix.as_bytes(), b"\xe2\x82!\xff"].concat();
+    let literal = String::from_utf8_lossy(&malformed);
+    add(0, literal.as_bytes());
+    let invalid = add(0, &malformed) + prefix.len();
+    let edge = add(0, &[&[b'x'; 95][..], b"\xff!"].concat()) + 95;
+    add(0, &[&[b'y'; 96][..], b"\xff"].concat());
+    add(1, &malformed);
+
+    let f = Fixture::new(&file);
+    let d = Document::open(&f.0, Profile::Logback, &OpenJob::default()).unwrap();
+    let page = tauri::ipc::InvokeError::from(d.groups(None, 0).unwrap()).0;
+    let rows = &page["rows"];
+    assert_eq!(page["total"], 4);
+    assert_eq!(rows[0]["logger"], literal.as_ref());
+    assert_eq!(rows[1]["logger"], rows[0]["logger"]);
+    assert!(rows[0].get("loggerInvalidByte").is_none());
+    assert_eq!(rows[1]["loggerInvalidByte"], invalid.to_string());
+    let message_invalid = invalid + b"\xe2\x82!\xff - fail".len();
+    assert_eq!(rows[1]["messageInvalidByte"], message_invalid.to_string());
+    assert_eq!(rows[2]["loggerInvalidByte"], edge.to_string());
+    assert_eq!(rows[2]["loggerRange"]["truncated"], true);
+    assert!(rows[3].get("loggerInvalidByte").is_none());
+    assert_eq!(rows[3]["loggerRange"]["truncated"], true);
+    let scoped = tauri::ipc::InvokeError::from(d.groups(Some(60), 0).unwrap()).0;
+    let row = &scoped["rows"][0];
+    assert_eq!(row["count"], "1");
+    assert_eq!(row["global"], "2");
+    assert_eq!(row["loggerInvalidByte"], invalid.to_string());
+    assert_eq!(row["messageInvalidByte"], message_invalid.to_string());
 }
 
 #[test]
@@ -1490,6 +1534,7 @@ fn logger_span_clips_to_utf8_aligned_pages_without_losing_byte_coordinates() {
             .starts_with('\u{fffd}')
     );
     assert!(page["rows"][0].get("messageInvalidByte").is_none());
+    assert_eq!(page["rows"][0]["loggerInvalidByte"], start.to_string());
     let range = &page["rows"][0]["loggerRange"];
     assert_eq!(range["start"], start.to_string());
     assert_eq!(range["end"], end.to_string());

@@ -789,6 +789,8 @@ html:has(.patterns) {
   font-variant-numeric: tabular-nums;
   color: #405b7c;
 }
+.pattern .logger-invalid,
+.logger-detail .logger-invalid,
 .pattern .message-invalid,
 .message-detail .message-invalid {
   white-space: normal;

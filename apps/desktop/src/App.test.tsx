@@ -1920,43 +1920,51 @@ describe("desktop investigation", () => {
     expect(invoke).not.toHaveBeenCalledWith("source_page", expect.anything());
   });
 
-  it("distinguishes a literal replacement character from invalid preview bytes", async () => {
-    const rows = [
-      {
-        ...group,
-        message: "界�",
-        messageRange: { start: "40", end: "46", truncated: false },
-      },
-      {
-        ...group,
-        index: 1,
-        message: "界�",
-        messageRange: {
-          start: "9007199254740990",
-          end: "9007199254740994",
-          truncated: false,
+  it.each(["logger", "message"] as const)(
+    "distinguishes a literal replacement character from invalid preview bytes in the %s",
+    async (field) => {
+      const rows = [
+        {
+          ...group,
+          [field]: "界�",
+          [field + "Range"]: { start: "40", end: "46", truncated: false },
         },
-        messageInvalidByte: "9007199254740993",
-      },
-    ];
-    const invoke = bridge((cmd) => {
-      if (cmd === "open_log")
-        return { ...doc, bytes: "9007199254743000", groups: 2 };
-      if (cmd === "timeline_page") return timeline;
-      if (cmd === "pattern_page") return { total: 2, rows };
-    });
-    render(<App />);
-    openFile();
-    const [literal, invalid] = await screen.findAllByRole("button", {
-      name: /orders.Service.*界�/,
-    });
-    expect(literal).not.toHaveTextContent("无效 UTF-8");
-    const label =
-      "首个样本消息预览含无效 UTF-8 · 首个无效字节 9007199254740993";
-    expect(invalid).toHaveTextContent(label);
-    expect(invalid).toHaveAccessibleName(new RegExp(label));
-    expect(invoke).not.toHaveBeenCalledWith("source_page", expect.anything());
-  });
+        {
+          ...group,
+          index: 1,
+          [field]: "界�",
+          [field + "Range"]: {
+            start: "9007199254740990",
+            end: "9007199254740994",
+            truncated: false,
+          },
+          [field + "InvalidByte"]: "9007199254740993",
+        },
+      ];
+      const invoke = bridge((cmd) => {
+        if (cmd === "open_log")
+          return { ...doc, bytes: "9007199254743000", groups: 2 };
+        if (cmd === "timeline_page") return timeline;
+        if (cmd === "pattern_page") return { total: 2, rows };
+      });
+      render(<App />);
+      openFile();
+      const [literal, invalid] = await screen.findAllByRole("button", {
+        name: field === "logger" ? /界�.*orderId=17/ : /orders.Service.*界�/,
+      });
+      expect(literal).not.toHaveTextContent("无效 UTF-8");
+      const label =
+        field === "logger"
+          ? "首个样本 Logger 预览含无效 UTF-8 · 首个无效字节 9007199254740993"
+          : "首个样本消息预览含无效 UTF-8 · 首个无效字节 9007199254740993";
+      expect(invalid).toHaveTextContent(label);
+      expect(invalid).toHaveAccessibleName(new RegExp(label));
+      expect(invalid).not.toHaveTextContent(
+        field === "logger" ? "消息预览含无效" : "Logger 预览含无效",
+      );
+      expect(invoke).not.toHaveBeenCalledWith("source_page", expect.anything());
+    },
+  );
 
   it("keeps the invalid preview byte separate from the current sample and page", async () => {
     const prefix = "\u202e�" + "x".repeat(185);
@@ -2089,6 +2097,55 @@ describe("desktop investigation", () => {
     }
   });
 
+  it("keeps invalid logger and message bytes in their own first-sample details", async () => {
+    const bytes = [
+      ...new TextEncoder().encode(group.logger),
+      255,
+      32,
+      45,
+      32,
+      254,
+    ];
+    await openScopedSample(
+      ({ sample }) => {
+        const start = sample === "last" ? 10000 : 100;
+        return {
+          ...evidence,
+          start: String(start),
+          sampleStart: String(start),
+          sampleEnd: String(start + bytes.length),
+          bytes,
+          selectedEnd: bytes.length,
+          invalidUtf8: 14,
+          invalidUtf8Starts: [(1 << 14) | (1 << 18)],
+        };
+      },
+      undefined,
+      {
+        ...group,
+        logger: group.logger + "�",
+        loggerRange: { start: "100", end: "115", truncated: false },
+        loggerInvalidByte: "114",
+        message: "�",
+        messageRange: { start: "118", end: "119", truncated: false },
+        messageInvalidByte: "118",
+      },
+    );
+    const [row] = resultRows("故障模式列表");
+    const logger = "首个样本 Logger 预览含无效 UTF-8 · 首个无效字节 114";
+    const message = "首个样本消息预览含无效 UTF-8 · 首个无效字节 118";
+    expect(row).toHaveAccessibleName(new RegExp(logger));
+    expect(row).toHaveAccessibleName(new RegExp(message));
+    fireEvent.click(screen.getByRole("button", { name: "末个样本" }));
+    await screen.findByText(/本段首处无效 UTF-8 · 字节 10014/);
+    const name = screen.getByRole("group", { name: "首个样本 Logger" });
+    const detail = screen.getByRole("group", { name: "首个样本消息" });
+    expect(name).toHaveTextContent(logger);
+    expect(name).not.toHaveTextContent(message);
+    expect(detail).toHaveTextContent(message);
+    expect(detail).not.toHaveTextContent(logger);
+  });
+
   it("keeps a literal logger ellipsis, malformed bytes, selection and adjacent fields exact", async () => {
     const logger = [
       ...new TextEncoder().encode(group.logger),
@@ -2115,6 +2172,7 @@ describe("desktop investigation", () => {
         ...group,
         logger: group.logger + "�…",
         loggerRange: { start: "1", end: "20", truncated: false },
+        loggerInvalidByte: "15",
         message: "M",
         messageRange: { start: "23", end: "24", truncated: false },
       },
@@ -2122,6 +2180,9 @@ describe("desktop investigation", () => {
     const before = invoke.mock.calls.length;
     const preview = screen.getByRole("group", { name: "首个样本 Logger" });
     expect(preview).toHaveTextContent("字节 [1, 20)");
+    expect(preview).toHaveTextContent(
+      "Logger 预览含无效 UTF-8 · 首个无效字节 15",
+    );
     expect(screen.queryByText(/已截断/)).toBeNull();
     const source = screen.getByLabelText("日志原文");
     jumpLogger("开头");

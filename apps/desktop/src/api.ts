@@ -76,6 +76,7 @@ export type Group = {
   index: number;
   logger: string;
   loggerRange: PreviewRange | null;
+  loggerInvalidByte?: string;
   message: string;
   messageRange: PreviewRange | null;
   messageInvalidByte?: string;

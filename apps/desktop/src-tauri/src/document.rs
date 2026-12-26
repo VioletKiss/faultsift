@@ -176,6 +176,8 @@ pub(crate) struct Group {
     pub index: usize,
     logger: String,
     logger_range: Option<PreviewRange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    logger_invalid_byte: Option<String>,
     pub message: String,
     message_range: Option<PreviewRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -528,6 +530,7 @@ impl Document {
                 index,
                 logger: logger_preview.text,
                 logger_range: preview_range(logger, LOGGER_PREVIEW_BYTES),
+                logger_invalid_byte: logger_preview.invalid_byte.map(|offset| offset.to_string()),
                 message: message_preview.text,
                 message_range: preview_range(message, PREVIEW_BYTES),
                 message_invalid_byte: message_preview
