@@ -5779,10 +5779,12 @@ describe("desktop investigation", () => {
     expect(prev).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "回到全文件" }));
     expect(screen.getByRole("heading", { name: "故障模式" })).toHaveFocus();
-    await screen.findByRole("button", {
+    const selected = await screen.findByRole("button", {
       name: /orders.Service/,
       pressed: true,
     });
+    expect(selected).toHaveFocus();
+    expectFreshEnter(selected);
     expect(screen.getByRole("textbox", { name: "模式页码" })).toHaveValue("3");
     expect(screen.getByRole("textbox", { name: "时间线页码" })).toHaveValue(
       "2",
@@ -5797,6 +5799,114 @@ describe("desktop investigation", () => {
     );
     expect(calls("source_page")).toHaveLength(1);
     expect(calls("pattern_activity")).toHaveLength(1);
+  });
+
+  it.each([
+    ["return", "success"],
+    ["retry", "success"],
+    ["return", "late success"],
+    ["return", "late failure"],
+    ["retry", "late success"],
+    ["retry", "late failure"],
+    ["minute retry", "late success"],
+    ["minute retry", "late failure"],
+  ])("respects pattern focus after %s (%s)", async (action, outcome) => {
+    const scoped = action === "minute retry";
+    const revisit = outcome !== "success";
+    const pending = deferred<void>();
+    const row = { ...group, index: 1, firstMinute: -60 };
+    const other = {
+      ...group,
+      logger: "other.Service",
+      count: "5",
+      global: "5",
+    };
+    const global = { total: 2, rows: [other, { ...row, count: "3" }] };
+    let attempts = 0;
+    const invoke = bridge(async (cmd, args) => {
+      if (cmd === "open_log")
+        return {
+          ...doc,
+          groups: 2,
+          globalMostFrequent: { index: 0, page: 0, count: "5", tied: false },
+        };
+      if (cmd === "timeline_page")
+        return {
+          total: 2,
+          rows: [{ ...timeline.rows[0], start: -60 }, timeline.rows[0]],
+        };
+      if (cmd === "pattern_page") {
+        if (args.bucket === 60) return { total: 1, rows: [row] };
+        if (++attempts === 1) return global;
+        if (action !== "return" && attempts === 2) throw temporary;
+        await pending.promise;
+        if (outcome === "late failure") throw temporary;
+        return scoped ? { total: 1, rows: [row] } : global;
+      }
+      if (cmd === "pattern_neighbors")
+        return args.bucket === 60
+          ? { ...neighbors, previous: neighbor(minute(-60)) }
+          : { ...neighbors, next: neighbor(minute(60)) };
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page") return evidence;
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(await screen.findByRole("button", { name: /00:01，WARN/ }));
+    fireEvent.click(await screen.findByText("orders.Service"));
+    const source = await screen.findByLabelText("日志原文");
+    const heading = screen.getByRole("heading", { name: "故障模式" });
+    const retry = { name: "重试读取故障模式" };
+    const before = invoke.mock.calls.length;
+    const back = screen.getByRole("button", {
+      name: scoped ? "上一活跃分钟" : "回到全文件",
+    });
+    back.focus();
+    fireEvent.click(back);
+    if (!scoped) expect(heading).toHaveFocus();
+    if (action !== "return") {
+      const button = await screen.findByRole("button", retry);
+      if (!scoped) {
+        expect(button).toHaveFocus();
+        expectFreshEnter(button);
+      }
+      fireEvent.click(button);
+      expect(heading).toHaveFocus();
+    }
+    if (revisit) {
+      source.focus();
+      expect(source).toHaveFocus();
+      fireEvent.keyDown(source, { key: "Escape" });
+      expect(heading).toHaveFocus();
+    }
+    await act(async () => pending.resolve());
+    if (outcome === "late failure") {
+      expect(screen.getByRole("button", retry)).toBeVisible();
+    } else {
+      const selected = screen.getByRole("button", {
+        name: /orders.Service/,
+        pressed: true,
+      });
+      if (!revisit) {
+        expect(selected).toHaveFocus();
+        expectFreshEnter(selected);
+        expect(tabStops(resultRows("故障模式列表"))).toEqual([-1, 0]);
+      }
+    }
+    if (revisit) expect(heading).toHaveFocus();
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    const calls = invoke.mock.calls.slice(before);
+    const page = { id: doc.id, bucket: scoped ? -60 : null, page: 0 };
+    const pages = action === "return" ? [page] : [page, page];
+    expect(calls).toHaveLength(pages.length + (scoped ? 1 : 0));
+    expect(
+      calls.filter(([cmd]) => cmd === "pattern_page").map(([, args]) => args),
+    ).toEqual(pages);
+    if (scoped)
+      expect(calls).toContainEqual([
+        "pattern_neighbors",
+        { id: doc.id, index: 1, bucket: -60 },
+      ]);
   });
 
   it.each([

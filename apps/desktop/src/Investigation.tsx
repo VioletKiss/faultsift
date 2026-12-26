@@ -238,6 +238,7 @@ function usePageTurn(
   page: number,
   bucket: number | null,
   result: { data?: unknown; error?: DesktopFailure; retry: () => void },
+  restoreEntry = false,
 ) {
   const previous = useRef<HTMLButtonElement>(null);
   const next = useRef<HTMLButtonElement>(null);
@@ -251,6 +252,10 @@ function usePageTurn(
   >(null);
   const { data, error } = result;
   useLayoutEffect(() => {
+    const focused = document.activeElement === heading.current;
+    if (restoreEntry && focused && !data && !error) {
+      pending.current ??= { page, bucket, destination: "entry" };
+    }
     const target = pending.current;
     if (!target) return;
     const current = target.page === page && target.bucket === bucket;
@@ -261,7 +266,6 @@ function usePageTurn(
       pending.current = null;
       return;
     }
-    const focused = document.activeElement === heading.current;
     if (error?.kind === "retryable") {
       // A direct jump owns only the first failure. An explicit retry
       // chooses the list entry or the pending highest-frequency row.
@@ -286,12 +290,16 @@ function usePageTurn(
     const button = target.destination === 1 ? next.current : previous.current;
     // Holding Enter at the edge must not turn the page in reverse.
     focusAndReveal(button?.disabled ? range.current : button);
-  }, [heading, page, bucket, data, error]);
+  }, [heading, page, bucket, data, error, restoreEntry]);
   return {
     previous,
     next,
     range,
     retryButton,
+    leaveHeading() {
+      // Escape from the reader can return to this heading during a read.
+      if (pending.current?.destination === "entry") pending.current = null;
+    },
     jump(page: number, bucket: number | null) {
       pending.current = { page, bucket, destination: "jump" };
     },
@@ -1214,7 +1222,9 @@ function PatternPanel({
   );
   const data = res.data;
   const hints = useMemo(() => exceptionHints(data?.rows ?? []), [data]);
-  const turn = usePageTurn(heading, page, bucket, res);
+  // 回到全文件 preserves the group. Ordinary page and scope changes clear it.
+  const restoreEntry = bucket === null && group !== null;
+  const turn = usePageTurn(heading, page, bucket, res, restoreEntry);
   const frequent =
     data && (bucket === null ? doc.globalMostFrequent : data.mostFrequent);
   const scope = bucket === null ? "全文件" : "本分钟";
@@ -1270,7 +1280,7 @@ function PatternPanel({
     <section className="panel patterns">
       <header>
         <div>
-          <h2 tabIndex={-1} ref={heading}>
+          <h2 tabIndex={-1} ref={heading} onBlur={turn.leaveHeading}>
             故障模式
           </h2>
           <p>{bucket === null ? "整个文件" : stamp(bucket) + " 起的一分钟"}</p>
