@@ -3130,6 +3130,90 @@ describe("desktop investigation", () => {
     ]);
   });
 
+  it("separates a real Logger truncation notice from a quoted one in both scopes", async () => {
+    // A four-byte scalar after 93 ASCII bytes leaves the same preview as a literal ellipsis.
+    const logger = "A".repeat(93) + "…";
+    const notice = "Logger 已截断 · 起始字节 37";
+    const rows = [
+      {
+        logger,
+        loggerRange: { start: "37", end: "134", truncated: true },
+        message: "dispatch",
+      },
+      {
+        logger,
+        loggerRange: { start: "183", end: "279", truncated: false },
+        message: `dispatch ${notice}`,
+      },
+      { message: "已截断" },
+    ].map((fields, index) => ({
+      ...group,
+      index,
+      firstMinute: 60,
+      global: "1",
+      ...fields,
+    }));
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return { ...doc, groups: rows.length };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return { total: rows.length, rows };
+    });
+    render(<App />);
+    openFile();
+    function checkNames(counts: string) {
+      const [real, quoted, plain] = resultRows("故障模式列表");
+      const name = `${logger} 消息预览 dispatch ${notice} ${counts}`;
+      expect(real).toHaveAccessibleName(name);
+      expect(quoted).toHaveAccessibleName(
+        `${name} 消息预览含 1 处“Logger 已截断”字样`,
+      );
+      expect(plain).toHaveAccessibleName(
+        `orders.Service 消息预览 已截断 ${counts}`,
+      );
+      expect(within(real).getByText(notice)).toBeVisible();
+      expect(within(quoted).getByText(rows[1].message)).toBeVisible();
+    }
+    await screen.findByLabelText("故障模式列表");
+    checkNames("1");
+    fireEvent.click(resultRows("时间线分钟")[0]);
+    await screen.findAllByRole("button", { name: /dispatch .* 1 \/ 1/ });
+    checkNames("1 / 1");
+    expect(invoke).not.toHaveBeenCalledWith("source_page", expect.anything());
+  });
+
+  it.each([
+    ["Logger 已截断", ""],
+    ["首个样本消息预览已截断", "Logger 预览含 2 处“消息预览”字样，"],
+    ["首个样本类名预览已截断", ""],
+  ])(
+    "counts literal truncation notices by field including repeated %s",
+    async (cue, boundary) => {
+      const logger = cue.repeat(2);
+      const message =
+        "异常预览首个样本类名预览已截断Logger 已截断首个样本消息预览已截断Logger 已截断…";
+      const row = {
+        ...group,
+        logger,
+        message,
+        messageRange: { start: "120", end: "330", truncated: true },
+      };
+      bridge((cmd) => {
+        if (cmd === "open_log") return doc;
+        if (cmd === "timeline_page") return timeline;
+        if (cmd === "pattern_page") return { ...patterns, rows: [row] };
+      });
+      render(<App />);
+      openFile();
+      expect(
+        await screen.findByRole("button", { name: /异常预览/ }),
+      ).toHaveAccessibleName(
+        `${logger} 消息预览 ${message} 首个样本消息预览已截断 · 起始字节 120 1 ` +
+          `${boundary}Logger 预览含 2 处“${cue}”字样，消息预览含 1 处“异常预览”字样，` +
+          "消息预览含 2 处“Logger 已截断”字样，消息预览含 1 处“首个样本消息预览已截断”字样，消息预览含 1 处“首个样本类名预览已截断”字样",
+      );
+    },
+  );
+
   it("distinguishes matching logger previews by original byte and preserves direction warnings", async () => {
     const logger = "orders.\u202e\t" + "x".repeat(85) + "…";
     const rows = [31, 431].map((start, index) => ({

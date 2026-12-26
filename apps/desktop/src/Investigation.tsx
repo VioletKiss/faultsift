@@ -1068,6 +1068,7 @@ function exceptionHints(rows: Group[]) {
 }
 
 const exceptionCue = "异常预览";
+const classTruncationCue = "首个样本类名预览已截断";
 
 function ExceptionHint({
   row,
@@ -1098,7 +1099,7 @@ function ExceptionHint({
       )}
       {(primaryStart || causeStart) && (
         <small className="class-origin">
-          首个样本类名预览已截断
+          {classTruncationCue}
           {primaryStart && ` · 主异常起始字节 ${primaryStart}`}
           {causeStart && ` · 主链最深原因起始字节 ${causeStart}`}
         </small>
@@ -1155,6 +1156,17 @@ const messageCue = "消息预览";
 const otherMinuteCue = "预览来自其他分钟";
 const untimedCue = "预览无有效时间";
 const invalidByteCue = "首个无效字节";
+const loggerTruncationCue = "Logger 已截断";
+const messageTruncationCue = "首个样本消息预览已截断";
+const previewCues = [
+  otherMinuteCue,
+  untimedCue,
+  invalidByteCue,
+  exceptionCue,
+  loggerTruncationCue,
+  messageTruncationCue,
+  classTruncationCue,
+];
 
 // A literal U+ label can match any displayed control, including a different
 // one from the first. Look only at the original preview before annotation.
@@ -1181,12 +1193,7 @@ function PreviewOrigin({ group }: { group: Group }) {
     ["消息预览", group.message, group.messageDirection],
   ] as const;
   for (const [label, text] of previews) {
-    for (const cue of [
-      otherMinuteCue,
-      untimedCue,
-      invalidByteCue,
-      exceptionCue,
-    ]) {
+    for (const cue of previewCues) {
       const count = text.split(cue).length - 1;
       if (count) fields.push(`${label}含 ${count} 处“${cue}”字样`);
     }
@@ -1502,12 +1509,12 @@ function PatternPanel({
                   )}
                   {g.loggerRange?.truncated && (
                     <small className="logger-origin">
-                      Logger 已截断 · 起始字节 {g.loggerRange.start}
+                      {loggerTruncationCue} · 起始字节 {g.loggerRange.start}
                     </small>
                   )}
                   {g.messageRange?.truncated && (
                     <small className="message-origin">
-                      首个样本消息预览已截断 · 起始字节 {g.messageRange.start}
+                      {messageTruncationCue} · 起始字节 {g.messageRange.start}
                     </small>
                   )}
                   <PreviewEncoding group={g} field="logger" />
