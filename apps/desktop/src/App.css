@@ -427,7 +427,7 @@ html:has(.patterns) {
 .file-heading h1 {
   overflow-wrap: anywhere;
 }
-.file-heading h1 :is(.direction-flag, .direction-code) {
+.file-heading h1 :is(.direction-flag, .direction-code, .space-flag) {
   font-size: 0.94rem;
   line-height: 1.6;
   letter-spacing: normal;

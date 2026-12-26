@@ -39,7 +39,12 @@ import { ResultRows } from "./ResultRows";
 import { followVisibleOnResize, rowInView, viewportTop } from "./viewport";
 import { preventRepeatedEnter, useNavigationInput } from "./useNavigationInput";
 import { stamp } from "./minute";
-import { directionParts, filenameWarning, unicodeLabel } from "./direction";
+import {
+  displayParts,
+  directionFlags,
+  hiddenCharacters,
+  unicodeLabel,
+} from "./direction";
 import { byteUnit, selectedSourceRange } from "./sourceSelection";
 
 type Invalidate = (failure: DesktopFailure) => void;
@@ -1128,17 +1133,10 @@ function GroupingDetails({ doc }: { doc: Summary }) {
     </details>
   );
 }
-const directionFlags = {
-  logger: "Logger 含方向控制符",
-  message: "消息含方向控制符",
-  filename: filenameWarning,
-};
 const emptyMessage = "（空消息） · 0 字节";
 const messageCue = "消息预览";
 const otherMinuteCue = "预览来自其他分钟";
 const untimedCue = "预览无有效时间";
-// Keep Tab run counts and leave joiners used for shaping and emoji intact.
-const hiddenCharacters = /(?!\t)[\p{Cc}\u00ad\u200b\u2060\ufeff]/gu;
 
 // The accessible name flattens the fields and time notice. Identify literal
 // cues after the numeric count, where neither field can imitate the suffix.
@@ -1163,28 +1161,7 @@ function PreviewOrigin({ group }: { group: Group }) {
   return <span className="visually-hidden">{fields.join("，")}</span>;
 }
 
-// Preserve ordinary word separators. Inside mixed runs, label every part
-// so a space between two tabs cannot disappear in the rendered preview.
-function markCharacters(value: string, truncated: boolean) {
-  // Only the ellipsis added by the adapter lies outside the preview bytes.
-  const end = truncated ? value.length - 1 : value.length;
-  const spaced = value.replace(/〔|[ \t]+/g, (run, index: number) => {
-    // Escape literal opening brackets only in annotated fields.
-    if (run === "〔") return "〔〔";
-    if (run === " " && index > 0 && index + 1 < end) return run;
-    return run.replace(/ +|\t+/g, (part) => {
-      const label = part[0] === " " ? "空格" : "Tab";
-      return part.length === 1 ? `〔${label}〕` : `〔${label}×${part.length}〕`;
-    });
-  });
-  return spaced.replace(
-    hiddenCharacters,
-    (char) => `〔${unicodeLabel(char.codePointAt(0)!)}〕`,
-  );
-}
-
-// Keep source and filename spacing intact. Never infer a file offset
-// from the length of a displayed preview.
+// Never infer a file offset from the length of a displayed preview.
 function PreviewText({
   value,
   field,
@@ -1192,44 +1169,21 @@ function PreviewText({
 }: {
   truncated?: boolean;
   value: string;
-  field: keyof typeof directionFlags | "detail";
+  field: keyof typeof directionFlags;
 }) {
   if (field === "message" && !value) return emptyMessage;
-  const parts = directionParts(value);
-  const warning =
-    field === "detail"
-      ? "预览中的方向控制符已用 U+ 码位标出"
-      : directionFlags[field];
-  // Assistive technology can insert a separator on either side of a
-  // direction code. Treat those edges like the start/end of the field.
-  const last = parts.length - 1;
-  const hidden = field !== "filename" && value.search(hiddenCharacters) >= 0;
-  const marked =
-    field !== "filename" &&
-    (hidden ||
-      parts.some(
-        (part, i) =>
-          /^ | {2}|\t| $/.test(part) ||
-          (truncated && i === last && part.endsWith(" …")),
-      ));
-  // A literal badge can precede an actual direction control, which also
-  // ends the first text fragment in the accessible name.
-  const literal =
-    field !== "filename" &&
-    !marked &&
-    (value === emptyMessage ||
-      /^(空白标记|特殊字符|字面文本)( |$)/.test(parts[0]) ||
-      value.startsWith(warning + " ") ||
-      (field === "detail" && value.startsWith(directionFlags.message + " ")));
-  if (parts.length === 1 && !marked && !literal)
+  const { parts, badge } = displayParts(value, field, truncated);
+  const literalPreview =
+    (field !== "filename" && value === emptyMessage) ||
+    (field === "detail" && value.startsWith(directionFlags.message + " "));
+  const marker = badge || (literalPreview ? "字面文本" : "");
+  if (parts.length === 1 && !marker)
     return field === "detail" ? <code dir="auto">{value}</code> : value;
   const annotated = parts.map((part, index) =>
     index % 2 ? (
       <bdi className="direction-code" key={index} dir="ltr">
-        {unicodeLabel(part.codePointAt(0)!)}
+        {part}
       </bdi>
-    ) : marked ? (
-      markCharacters(part, truncated && index === last)
     ) : (
       part
     ),
@@ -1238,22 +1192,31 @@ function PreviewText({
     <>
       {parts.length > 1 && (
         <>
-          <span className="direction-flag">{warning}</span>{" "}
+          <span
+            className="direction-flag"
+            title={
+              field === "filename"
+                ? "方向控制符用 [U+码位] 标出，原有的左括号 [ 显示为 [["
+                : undefined
+            }
+          >
+            {directionFlags[field]}
+          </span>{" "}
         </>
       )}
-      {(marked || literal) && (
+      {marker && (
         <>
           <span
             className="space-flag"
             title={
-              literal
-                ? undefined
-                : hidden
-                  ? "特殊字符用〔U+码位〕标出，空格和 Tab 也用〔〕标出，原有的左括号〔显示为〔〔"
-                  : "空格和 Tab 用〔〕标出，原有的左括号〔显示为〔〔"
+              badge === "特殊字符"
+                ? "特殊字符用〔U+码位〕标出，空格和 Tab 也用〔〕标出，原有的左括号〔显示为〔〔"
+                : badge === "空白标记"
+                  ? "空格和 Tab 用〔〕标出，原有的左括号〔显示为〔〔"
+                  : undefined
             }
           >
-            {literal ? "字面文本" : hidden ? "特殊字符" : "空白标记"}
+            {marker}
           </span>{" "}
         </>
       )}

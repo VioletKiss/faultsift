@@ -2326,8 +2326,9 @@ describe("desktop investigation", () => {
     const buttons = await screen.findAllByRole("button", {
       name: /orders\.Service/,
     });
-    expect(screen.getByRole("heading", { name: /故障 日志/ }).textContent).toBe(
-      name,
+    const filename = "特殊字符 故障〔空格×2〕日志〔U+200B〕.log";
+    expect(screen.getByRole("heading", { name: filename }).textContent).toBe(
+      filename,
     );
     expect(buttons).toHaveLength(cases.length);
     for (const [i, button] of buttons.entries()) {
@@ -10854,13 +10855,104 @@ describe("desktop investigation", () => {
     expect(screen.getByRole("heading", { name })).toHaveFocus();
   });
 
+  async function checkBasename(
+    name: string,
+    visible: string,
+    pendingName = visible,
+    accessible = visible,
+  ) {
+    vi.useFakeTimers();
+    const result = deferred<Summary>();
+    bridge((cmd) => {
+      if (cmd === "open_log") return result.promise;
+      if (cmd === "open_progress") return { scanned: "1", total: "2", name };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return patterns;
+    });
+    render(<App />);
+    await act(async () => openFile());
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    const pending = within(screen.getByRole("status")).getByTitle(pendingName);
+    expect(pending.textContent).toBe(pendingName);
+    expect(screen.getByRole("button", { name: "取消" })).toHaveFocus();
+    await act(async () => result.resolve({ ...doc, name }));
+    expect(pending).not.toBeInTheDocument();
+    const heading = screen.getByRole("heading", { name: accessible });
+    expect(heading.textContent).toBe(visible);
+    expect(heading).toHaveFocus();
+  }
+
+  it.each([
+    ["订单 失败.log", "订单 失败.log"],
+    ["订单  失败.log", "空白标记 订单〔空格×2〕失败.log"],
+    [
+      "空白标记 订单〔空格×2〕失败.log",
+      "字面文本 空白标记 订单〔空格×2〕失败.log",
+    ],
+    [
+      " 订单\t\t〔Tab〕.log ",
+      "空白标记 〔空格〕订单〔Tab×2〕〔〔Tab〕.log〔空格〕",
+    ],
+    ["订单.log", "订单.log"],
+    ["订单\u200b.log", "特殊字符 订单〔U+200B〕.log"],
+    ["特殊字符 订单〔U+200B〕.log", "字面文本 特殊字符 订单〔U+200B〕.log"],
+    ["字面文本 订单.log", "字面文本 字面文本 订单.log"],
+    [
+      "文件名含方向控制符 · 订单[U+202E].log",
+      "字面文本 文件名含方向控制符 · 订单[U+202E].log",
+    ],
+    [
+      "〔X〕\u001b\u0085\u00ad\u2060\ufeff.log",
+      "特殊字符 〔〔X〕〔U+001B〕〔U+0085〕〔U+00AD〕〔U+2060〕〔U+FEFF〕.log",
+    ],
+    ["می\u200cروم 👩\u200d💻.log", "می\u200cروم 👩\u200d💻.log"],
+    ["[U+200F].log", "[U+200F].log"],
+  ])(
+    "identifies basename %# during scanning and after publication",
+    (name, visible) => checkBasename(name, visible),
+  );
+
+  it.each([
+    [
+      "x\u200b[U+202E]\u200f.log",
+      "x〔U+200B〕[[U+202E][U+200F].log",
+      "x〔U+200B〕[[U+202E] [U+200F] .log",
+    ],
+    [
+      "x\u200b\u202e[U+200F].log",
+      "x〔U+200B〕[U+202E][[U+200F].log",
+      "x〔U+200B〕 [U+202E] [[U+200F].log",
+    ],
+    [
+      "U+202E\u200f\u200b.log",
+      "U+202E[U+200F]〔U+200B〕.log",
+      "U+202E [U+200F] 〔U+200B〕.log",
+    ],
+    [
+      "\u202eU+200F \u200b.log",
+      "[U+202E]U+200F 〔U+200B〕.log",
+      "[U+202E] U+200F 〔U+200B〕.log",
+    ],
+  ])(
+    "separates literal and inserted direction codes in basename %#",
+    (name, visible, accessible) =>
+      checkBasename(
+        name,
+        "文件名含方向控制符 特殊字符 " + visible,
+        "文件名含方向控制符 · 特殊字符 " + visible,
+        "文件名含方向控制符 特殊字符 " + accessible,
+      ),
+  );
+
   it("does not mislabel current evidence when a named replacement fails", async () => {
     const invoke = await openScopedSample(() => evidence);
     const source = screen.getByLabelText("日志原文");
     const result = deferred<void>();
-    const name = "备份\u202e" + "a".repeat(180) + "\u2069.log";
+    const name = "备份\u200b\u202e" + "a".repeat(180) + "\u2069.log";
     const visible =
-      "文件名含方向控制符 · 备份[U+202E]" + "a".repeat(180) + "[U+2069].log";
+      "文件名含方向控制符 · 特殊字符 备份〔U+200B〕[U+202E]" +
+      "a".repeat(180) +
+      "[U+2069].log";
     invoke.mockImplementation(async (cmd) => {
       if (cmd === "open_log") {
         await result.promise;
@@ -11193,7 +11285,7 @@ describe("desktop investigation", () => {
         return {
           scanned: ++polls === 1 ? "18446744073709551614" : total,
           total,
-          name: polls === 1 ? "pending.log" : undefined,
+          name: polls === 1 ? "pending  2.log" : undefined,
         };
       if (cmd === "cancel_open" && ++cancels <= 2) throw temporary;
     });
@@ -11231,7 +11323,9 @@ describe("desktop investigation", () => {
     expect(cancel).toBeDisabled();
     expect(phase).toHaveTextContent("新文件 · 正在取消");
     await act(() => vi.advanceTimersByTimeAsync(1000));
-    expect(within(bar).getByTitle("pending.log")).toBeVisible();
+    expect(
+      within(bar).getByTitle("空白标记 pending〔空格×2〕2.log"),
+    ).toBeVisible();
     expect(polls).toBe(2);
     await act(async () => result.resolve(null));
     expect(bar).not.toBeInTheDocument();
@@ -11571,7 +11665,7 @@ describe("desktop investigation", () => {
   it.each(["empty", "expired", "changed"])(
     "identifies a file with direction marks on the %s recovery screen",
     async (state) => {
-      const name = "日志\u200e\u2066Arabic\u2069-U+202E.log";
+      const name = "日志  \u2060\u200e\u2066Arabic\u2069-U+202E.log";
       const invoke = bridge((cmd) => {
         if (cmd === "open_log")
           return { ...doc, name, bytes: state === "empty" ? "0" : doc.bytes };
@@ -11596,10 +11690,12 @@ describe("desktop investigation", () => {
       expect(within(card).getByText("文件名含方向控制符")).toBeVisible();
       const file = card.querySelector(".file-kicker")!;
       expect(file.textContent).not.toMatch(/\p{Bidi_Control}/u);
-      expect(file.textContent).toContain(
-        "日志U+200EU+2066ArabicU+2069-U+202E.log",
+      expect(file.textContent).toBe(
+        "文件名含方向控制符 特殊字符 日志〔空格×2〕〔U+2060〕[U+200E][U+2066]Arabic[U+2069]-U+202E.log",
       );
-      expect(file.querySelectorAll(".direction-code")).toHaveLength(3);
+      expect(
+        file.querySelectorAll('bdi.direction-code[dir="ltr"]'),
+      ).toHaveLength(3);
       expect(
         screen.getByRole("button", { name: "重新选择文件" }),
       ).toBeEnabled();
@@ -11620,7 +11716,7 @@ describe("desktop investigation", () => {
     let opens = 0;
     const invoke = bridge((cmd) => {
       if (cmd === "open_log") {
-        if (++opens === 1) return { ...doc, name: "日志\u200f-01.log" };
+        if (++opens === 1) return { ...doc, name: "日志\u200b\u200f-01.log" };
         if (opens === 2) throw changed;
         if (opens === 3) return null;
         return {
@@ -11641,7 +11737,7 @@ describe("desktop investigation", () => {
     render(<App />);
     openFile();
     const title = await screen.findByRole("heading", {
-      name: /文件名含方向控制符.*日志.*U\+200F.*-01\.log/,
+      name: /文件名含方向控制符 特殊字符 日志〔U\+200B〕.*U\+200F.*-01\.log/,
     });
     expect(title).toHaveFocus();
     expect(title).not.toHaveAccessibleName(/\p{Bidi_Control}/u);
