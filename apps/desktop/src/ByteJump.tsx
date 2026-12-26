@@ -31,9 +31,12 @@ export function ByteValue({ value }: { value: number }) {
   );
 }
 
-export type ByteTarget = {
+export type ByteMarker = {
   address: string;
   range?: SourceRange;
+};
+export type ByteTarget = {
+  marker: ByteMarker;
   value: number;
   unit: ReturnType<typeof byteUnit>;
   selected: boolean;
@@ -75,17 +78,25 @@ export function ByteJump({
   target: ByteTarget | null;
   locate: (offset: string) => void;
 }) {
-  const address = target?.address;
+  const marker = target?.marker;
+  const address = marker?.address;
   const unit = target?.unit;
-  const range = target?.range;
+  const range = marker?.range;
   const last = range && String(BigInt(range.end) - 1n);
-  const [draft, setDraft] = useState(address ?? "");
-  const [invalid, setInvalid] = useState(false);
+  // An edit belongs to one confirmed jump. Re-entering the reader retains
+  // that marker, while an explicit repeat creates a new one at the same byte.
+  const [edit, setEdit] = useState<{
+    marker: ByteMarker | undefined;
+    value: string;
+    invalid: boolean;
+  } | null>(null);
+  const current = edit?.marker === marker ? edit : null;
+  const draft = current?.value ?? address ?? "";
+  const invalid = current?.invalid ?? false;
   const input = useNavigationInput(
     useCallback(() => {
-      setDraft("");
-      setInvalid(true);
-    }, []),
+      setEdit({ marker, value: "", invalid: true });
+    }, [marker]),
   );
   const errorId = useId();
   function edge(label: string, offset: bigint, boundary: string) {
@@ -96,12 +107,7 @@ export function ByteJump({
         type="button"
         title={available ? `定位到字节 ${value}` : boundary}
         disabled={!available}
-        onClick={() => {
-          // Repeating a jump keeps the same form, even with an edited draft.
-          setDraft(value);
-          setInvalid(false);
-          locate(value);
-        }}
+        onClick={() => locate(value)}
       >
         {label}
       </button>
@@ -117,12 +123,12 @@ export function ByteJump({
           !/^(0|[1-9][0-9]*)$/.test(draft) ||
           BigInt(draft) >= BigInt(size)
         ) {
-          setInvalid(true);
+          setEdit({ marker, value: draft, invalid: true });
           input.current?.focus();
           input.current?.select();
           return;
         }
-        setInvalid(false);
+        setEdit(null);
         locate(draft);
       }}
     >
@@ -139,15 +145,17 @@ export function ByteJump({
           maxLength={21}
           value={draft}
           onChange={(event) => {
-            setDraft(event.currentTarget.value);
-            setInvalid(false);
+            setEdit({
+              marker,
+              value: event.currentTarget.value,
+              invalid: false,
+            });
           }}
           onFocus={(event) => event.currentTarget.select()}
           onKeyDown={(event) => {
             if (event.key === "Escape" && !event.nativeEvent.isComposing) {
               event.preventDefault();
-              setDraft(address ?? "");
-              setInvalid(false);
+              setEdit(null);
             }
           }}
         />
@@ -188,7 +196,7 @@ export function ByteJump({
       {target && (
         <span role="status">
           <span className="byte-address">
-            字节 {target.address} · {target.selected ? "样本内" : "样本外"}
+            字节 {address} · {target.selected ? "样本内" : "样本外"}
           </span>{" "}
           <ByteValue value={target.value} />
           {unit && (

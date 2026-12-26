@@ -28,17 +28,18 @@ import {
   type Summary,
 } from "./api";
 import { MinuteLocator } from "./MinuteLocator";
-import { ByteJump, type ByteTarget, ByteValue } from "./ByteJump";
+import {
+  ByteJump,
+  type ByteMarker,
+  type ByteTarget,
+  ByteValue,
+} from "./ByteJump";
 import { ResultRows } from "./ResultRows";
 import { followVisibleOnResize, rowInView, viewportTop } from "./viewport";
 import { preventRepeatedEnter, useNavigationInput } from "./useNavigationInput";
 import { stamp } from "./minute";
 import { directionParts, filenameWarning, unicodeLabel } from "./direction";
-import {
-  byteUnit,
-  selectedSourceRange,
-  type SourceRange,
-} from "./sourceSelection";
+import { byteUnit, selectedSourceRange } from "./sourceSelection";
 
 type Invalidate = (failure: DesktopFailure) => void;
 type Locate = (minute: ActivityMinute) => void;
@@ -2206,10 +2207,7 @@ function SourcePanel({
   const [{ request, alignEnd }, navigate] = useState<SourcePosition>({
     request: 0,
   });
-  const [marker, setMarker] = useState<{
-    address: string;
-    range?: SourceRange;
-  } | null>(null);
+  const [marker, setMarker] = useState<ByteMarker | null>(null);
   const address = marker?.address ?? null;
   const [hex, setHex] = useState(false);
   const source = useRef<HTMLPreElement>(null);
@@ -2268,7 +2266,7 @@ function SourcePanel({
     } else {
       revealSource(source.current, target, focused);
     }
-  }, [data, res.error, hex, heading, address]);
+  }, [data, res.error, hex, heading, marker]);
   useLayoutEffect(() => {
     const pane = source.current;
     if (data && address !== null && pane)
@@ -2285,10 +2283,6 @@ function SourcePanel({
   }
   function locateByte(offset: string, range = marker?.range) {
     if (!data) return;
-    if (address === offset) {
-      revealSource(source.current, "byte", true);
-      return;
-    }
     startJump("byte");
     if (
       range &&
@@ -2317,10 +2311,9 @@ function SourcePanel({
     return true;
   }
   const located =
-    data && address !== null && targetByte !== null
+    data && marker && targetByte !== null
       ? {
-          address,
-          range: marker?.range,
+          marker,
           value: data.bytes[targetByte],
           unit: byteUnit(data, targetByte),
           selected:

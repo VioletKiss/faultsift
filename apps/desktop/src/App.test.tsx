@@ -476,6 +476,7 @@ describe("desktop investigation", () => {
       name: "定位方向控制符",
     });
     for (let i = 0; i < 2; i++) {
+      if (i) fireEvent.change(byteField(), { target: { value: "7" } });
       locate.focus();
       fireEvent.click(locate);
       expect(source).toHaveFocus();
@@ -2236,10 +2237,16 @@ describe("desktop investigation", () => {
     const message = inspectPreview("message");
     expectFreshEnter(message);
     for (let i = 0; i < 2; i++) {
+      if (i) {
+        locateByte("00");
+        expect(screen.getByRole("alert")).toBeVisible();
+      }
       message.focus();
       fireEvent.click(message);
       expect(source).toHaveFocus();
       expect(byteField()).toHaveValue("21");
+      expect(byteField()).toHaveAttribute("aria-invalid", "false");
+      expect(screen.queryByRole("alert")).toBeNull();
       expect(
         source.querySelector("[data-message] [data-byte-target]"),
       ).toHaveTextContent("fe");
@@ -2319,6 +2326,7 @@ describe("desktop investigation", () => {
     expect(message).toHaveAttribute("title", "在十六进制中查看字节 22");
     const source = screen.getByLabelText("日志原文");
     for (let i = 0; i < 2; i++) {
+      if (i) fireEvent.change(byteField(), { target: { value: "15" } });
       message.focus();
       fireEvent.click(message);
       expect(source).toHaveFocus();
@@ -2344,6 +2352,60 @@ describe("desktop investigation", () => {
     fireEvent.keyDown(source, { key: "ArrowRight" });
     expect(byteField()).toHaveValue("16");
     expect(invoke).toHaveBeenCalledTimes(calls);
+  });
+
+  it("keeps a selection and its draft on re-entry but resets the draft on a repeated logger jump", async () => {
+    const invoke = await openScopedSample(
+      () => ({
+        ...evidence,
+        sampleEnd: "17",
+        selectedEnd: 17,
+        bytes: [...new TextEncoder().encode("\u202e" + group.logger)],
+        loggerSpan: { start: 0, end: 17 },
+        directionControl: { index: 0, codePoint: 0x202e },
+      }),
+      undefined,
+      {
+        ...group,
+        logger: "\u202e" + group.logger,
+        loggerRange: { start: "0", end: "17", truncated: false },
+        loggerDirection: { offset: "0", codePoint: 0x202e },
+      },
+    );
+    const before = invoke.mock.calls.length;
+    const source = screen.getByLabelText("日志原文");
+    source.focus();
+    window.getSelection()!.selectAllChildren(source);
+    fireEvent.keyDown(source, { key: "Enter", ctrlKey: true });
+    const range = "原文选区 [0, 17) · 17 字节";
+    expect(screen.getByText(range)).toBeVisible();
+    const status = within(byteField().closest("form")!).getByRole("status");
+    const jump = screen.getByRole("button", {
+      name: "定位方向控制符 · 首个样本 Logger 预览 · U+202E",
+    });
+    for (const draft of ["2", "00"]) {
+      if (draft === "00") locateByte(draft);
+      else fireEvent.change(byteField(), { target: { value: draft } });
+      fireEvent.click(screen.getByRole("button", { name: "跳到标记" }));
+      expect(byteField()).toHaveValue(draft);
+      expect(byteField()).toHaveAttribute(
+        "aria-invalid",
+        String(draft === "00"),
+      );
+      jump.focus();
+      fireEvent.click(jump);
+      expect(source).toHaveFocus();
+      expect(byteField()).toHaveValue("0");
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(status).toContainElement(screen.getByText(range));
+      expect(screen.getByText(range)).toBeVisible();
+      expect(
+        source.querySelector("[data-logger] [data-byte-target]"),
+      ).toHaveTextContent("e2");
+    }
+    fireEvent.click(screen.getByRole("button", { name: "选区末字节" }));
+    expect(byteField()).toHaveValue("16");
+    expect(invoke).toHaveBeenCalledTimes(before);
   });
 
   it.each(["invalid", "direction"])(
