@@ -55,6 +55,7 @@ const {
 } = require("./minutes.cjs");
 const {
   selectionCase,
+  verifyHexSelection,
   verifyPosition,
   verifyRange,
   verifyReader,
@@ -940,6 +941,32 @@ test("selection ranges span annotations and distinguish later occurrences and U+
   const prelude = fixture.subarray(0, start).toString();
   assert.equal(literal.from, prelude.lastIndexOf("\ufffd"));
   assert(literal.from > prelude.indexOf("\ufffd"));
+});
+
+test("byte steps preserve a single directed hex selection across annotations", () => {
+  for (const [backward, anchor, focus, text] of [
+    [true, 335, 297, "e8 b0 83 e7 94 a8 e5 a4 b1 e8 b4 a5 20"],
+    [false, 321, 341, "b1 e8 b4 a5 20 6a 61"],
+  ]) {
+    const state = { count: 1, anchor, focus, text };
+    verifyHexSelection(state, fixture, 207, backward);
+    for (const patch of [
+      { count: 0 },
+      { count: 2 },
+      { anchor: null },
+      { focus: null },
+      { anchor: focus, focus: anchor },
+      { anchor: focus, text: "" },
+      { anchor: anchor + 3, focus: focus + 3 },
+      { anchor: anchor - 1 },
+      { focus: focus - 1 },
+      { text: text.slice(0, -1) },
+      { text: "0" + text.slice(1) },
+    ])
+      assert.throws(() =>
+        verifyHexSelection({ ...state, ...patch }, fixture, 207, backward),
+      );
+  }
 });
 
 test("the cause end must reveal the last text character or both hex digits in the actual token", () => {

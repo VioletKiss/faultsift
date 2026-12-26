@@ -101,6 +101,47 @@ function inspectText(from, length, backward) {
   };
 }
 
+// The original byte interval on the status line is independent of the live
+// hex selection. Two digits and the following separator occupy three slots.
+function hexSelectionCase(fixture, start, backward) {
+  const [first, end] = backward ? [306, 319] : [314, 321];
+  const from = (first - start) * 3;
+  const to = (end - start) * 3 - 1;
+  return {
+    count: 1,
+    anchor: backward ? to : from,
+    focus: backward ? from : to,
+    text: fixture.toString("hex", first, end).match(/../g).join(" "),
+  };
+}
+
+function verifyHexSelection(state, fixture, start, backward) {
+  assert.deepEqual(
+    state,
+    hexSelectionCase(fixture, start, backward),
+    "hex selection changed during byte step",
+  );
+}
+
+// Executed in WebView2 after the step. Never repair or refocus the selection.
+function readHexSelection() {
+  const source = document.querySelector(".source-text");
+  const selection = getSelection();
+  function offset(node, index) {
+    if (!source.contains(node)) return null;
+    const prefix = document.createRange();
+    prefix.selectNodeContents(source);
+    prefix.setEnd(node, index);
+    return prefix.toString().length;
+  }
+  return {
+    count: selection.rangeCount,
+    anchor: offset(selection.anchorNode, selection.anchorOffset),
+    focus: offset(selection.focusNode, selection.focusOffset),
+    text: selection.toString(),
+  };
+}
+
 function verifyPosition(state, address) {
   assert.equal(state.input, address === null ? "" : String(address));
   assert.equal(state.collapsed, true, "old range survived the switch");
@@ -316,15 +357,15 @@ async function exerciseSelection(
     send("Input.dispatchKeyEvent", { ...input, type: "rawKeyDown" });
     send("Input.dispatchKeyEvent", { ...input, type: "keyUp" });
   }
-  if (click) {
+  async function clickButton(selector) {
     const { x, y, hit } = await evaluate(`(() => {
-      const button = document.querySelector(".source-toolbar button");
+      const button = document.querySelector(${JSON.stringify(selector)});
       button.scrollIntoView({block:"nearest"});
       const r = button.getBoundingClientRect();
       const x = (r.left + r.right)/2, y = (r.top + r.bottom)/2;
       return { x, y, hit: button.contains(document.elementFromPoint(x, y)) };
     })()`);
-    assert(hit, "mode button hidden");
+    assert(hit, selector + " hidden");
     for (const type of ["mousePressed", "mouseReleased"])
       send("Input.dispatchMouseEvent", {
         type,
@@ -333,7 +374,9 @@ async function exerciseSelection(
         button: "left",
         clickCount: 1,
       });
-  } else key("Enter", 13, 2);
+  }
+  if (click) await clickButton(".source-toolbar button");
+  else key("Enter", 13, 2);
 
   async function position(expected, retained = true, reveal = true) {
     const state = await evaluate(`(${readPosition})()`);
@@ -358,6 +401,33 @@ async function exerciseSelection(
   await located(" initial byte", address);
   if (name === "annotations" || name === "repeated")
     await readerTrip(name, address, position);
+  if (name === "annotations") {
+    for (const reverse of [true, false]) {
+      const expected = hexSelectionCase(fixture, start, reverse);
+      const from = Math.min(expected.anchor, expected.focus);
+      const selected = await evaluate(
+        `(${inspectText})(${from}, ${expected.text.length}, ${reverse})`,
+      );
+      assert(selected.focused && selected.anchored);
+      assert.equal(selected.text, expected.text);
+      if (reverse)
+        await clickButton('.byte-steps button[aria-label="下一字节"]');
+      else await enter(".byte-steps button", "上一字节");
+      const at = reverse ? address + 1 : address;
+      const label = reverse ? "hex selection next" : "hex selection previous";
+      await checkAddress(label, at, page, async () => {
+        verifyHexSelection(
+          await evaluate(`(${readHexSelection})()`),
+          fixture,
+          start,
+          reverse,
+        );
+        const state = await evaluate(`(${readPosition})()`);
+        assert.equal(state.input, String(at));
+        verifyRange(state, range, at);
+      });
+    }
+  }
   if (name === "damaged") {
     // Leave the range, then return to the very same address without
     // intervening focus or selection changes by the driver.
@@ -385,6 +455,7 @@ module.exports = {
   exerciseSelection,
   inspectText,
   selectionCase,
+  verifyHexSelection,
   verifyPosition,
   verifyRange,
   verifyReader,
