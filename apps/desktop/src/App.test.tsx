@@ -554,6 +554,19 @@ describe("desktop investigation", () => {
     expect(current.textContent).toBe("41");
   });
 
+  function expectSourceLoading(loading: boolean) {
+    const pager = screen.getByRole("navigation", { name: "原文分页" });
+    expect(pager).toHaveAttribute("aria-busy", String(loading));
+    const notice = screen.queryByText("正在读取原文…");
+    if (loading) {
+      expect(notice).toHaveRole("status");
+      expect(notice).toBeVisible();
+      expect(pager).not.toContainElement(notice);
+    } else {
+      expect(notice).toBeNull();
+    }
+  }
+
   it("clears a context warning during loading, failure and successful retry", async () => {
     const incoming = deferred<void>();
     let attempts = 0;
@@ -586,14 +599,20 @@ describe("desktop investigation", () => {
     expect(source.querySelector("mark")?.textContent).toBe("41");
     expect(source.querySelector("[data-invalid-byte]")?.textContent).toBe("ff");
     fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+    expectSourceLoading(true);
     expect(screen.queryByLabelText("原文字节范围")).toBeNull();
     expect(screen.queryByLabelText("原文编码提示")).toBeNull();
     await act(async () => incoming.resolve());
     const retry = await screen.findByRole("button", { name: "重试读取原文" });
+    expectSourceLoading(false);
+    expect(attempts).toBe(1);
     expect(screen.queryByLabelText("原文字节范围")).toBeNull();
     expect(screen.queryByLabelText("原文编码提示")).toBeNull();
     fireEvent.click(retry);
+    expectSourceLoading(true);
     expect(await screen.findByLabelText("日志原文")).toHaveTextContent("41");
+    expectSourceLoading(false);
+    expect(attempts).toBe(2);
     expect(screen.getByText("样本之后")).toBeVisible();
     expect(screen.getByText("本段字节 [2, 3)")).toBeVisible();
     expect(screen.getByText("样本 0 字节 · 上下文 1 字节")).toBeVisible();
@@ -602,6 +621,7 @@ describe("desktop investigation", () => {
 
   it("keeps the same source controls through a read, ignores repeats and stops at the file boundaries", async () => {
     const incoming = deferred<unknown>();
+    const sample = { ...evidence, sampleEndPage: 2, sampleEnd: "16385" };
     const invoke = bridge((cmd, args) => {
       if (cmd === "open_log") return doc;
       if (cmd === "timeline_page") return timeline;
@@ -611,13 +631,13 @@ describe("desktop investigation", () => {
         if (args.page === 1) return incoming.promise;
         if (args.page === 2)
           return {
-            ...evidence,
+            ...sample,
             start: "16384",
             previous: true,
             next: false,
             bytes: [67],
           };
-        return evidence;
+        return sample;
       }
     });
     render(<App />);
@@ -625,11 +645,17 @@ describe("desktop investigation", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: /orders.Service/ }),
     );
+    expectSourceLoading(true);
     fireEvent.click(await screen.findByRole("button", { name: "十六进制" }));
     const nav = within(screen.getByRole("navigation", { name: "原文分页" }));
     const next = nav.getByRole("button", { name: /下一段/ });
     const previous = nav.getByRole("button", { name: /上一段/ });
     const home = nav.getByRole("button", { name: "回到样本" });
+    const pager = home.closest("nav")!;
+    const segment = nav.getByLabelText("样本段号").closest("form")!;
+    const tail = nav.getByRole("button", { name: "样本末尾" });
+    segment.getBoundingClientRect = () => new DOMRect(0, 0, 150.5, 34);
+    tail.getBoundingClientRect = () => new DOMRect(0, 0, 68, 29);
     expect(previous).toHaveAccessibleDescription("已到文件开头");
     fireEvent.click(previous);
     next.focus();
@@ -641,15 +667,27 @@ describe("desktop investigation", () => {
       expect(button).toHaveAttribute("aria-disabled", "true");
       fireEvent.click(button);
     }
+    expectSourceLoading(true);
+    expect(next).toHaveFocus();
+    expect(nav.queryByLabelText("样本段号")).toBeNull();
+    expect(nav.queryByRole("button", { name: "样本末尾" })).toBeNull();
+    const slots = pager.querySelectorAll('span[aria-hidden="true"]');
+    expect(slots).toHaveLength(2);
+    expect(slots[0]).toHaveStyle({ width: "150.5px", height: "34px" });
+    expect(slots[1]).toHaveStyle({ width: "68px", height: "29px" });
     await act(async () =>
       incoming.resolve({
-        ...evidence,
+        ...sample,
         start: "8192",
         previous: true,
         bytes: [66],
       }),
     );
     expect(next).toHaveFocus();
+    expectSourceLoading(false);
+    expect(pager.querySelector('span[aria-hidden="true"]')).toBeNull();
+    expect(nav.getByLabelText("样本段号")).toHaveValue("2");
+    expect(nav.getByRole("button", { name: "样本末尾" })).toBeVisible();
     expect(screen.getByLabelText("日志原文")).toHaveTextContent("42");
     fireEvent.click(next);
     expect(await screen.findByLabelText("日志原文")).toHaveTextContent("43");
@@ -658,7 +696,9 @@ describe("desktop investigation", () => {
     fireEvent.click(next);
     home.focus();
     fireEvent.click(home);
+    expectSourceLoading(true);
     expect(await screen.findByLabelText("日志原文")).toHaveTextContent("41");
+    expectSourceLoading(false);
     expect(home).toHaveFocus();
     expect(home).toHaveAccessibleDescription("已在样本开头");
     fireEvent.click(home);
@@ -863,6 +903,7 @@ describe("desktop investigation", () => {
         const previous = screen.getByRole("button", { name: /上一段/ });
         previous.focus();
         fireEvent.click(previous);
+        expectSourceLoading(true);
         const retry = await screen.findByRole("button", {
           name: "重试读取原文",
         });
@@ -874,6 +915,7 @@ describe("desktop investigation", () => {
         if (action === "replace") fireEvent.click(last);
         await act(async () => pending.resolve({ ...evidence, bytes: [80] }));
         const pane = await screen.findByLabelText("日志原文");
+        expectSourceLoading(false);
         expect(action === "retry" ? pane : last).toHaveFocus();
         expect(pane.textContent).toBe(action === "replace" ? "4c" : "50");
         if (action === "replace") expect(pane.scrollTop).toBe(0);

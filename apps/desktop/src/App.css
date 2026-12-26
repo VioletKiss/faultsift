@@ -1374,8 +1374,15 @@ html:not(:has(.replacement-progress)) .source-text:has([data-byte-target]) {
   outline: 2px solid #7cf1df;
   white-space: nowrap;
 }
+/* The old page height holds the pager still during a read. Keep the notice
+   beside it until focus leaves, including when another jump takes over. */
+.source-loading:has(+ .source-nav:focus-within) {
+  display: grid;
+  align-content: end;
+}
 .source-nav {
   justify-content: space-between;
+  align-content: start;
   flex-wrap: wrap;
 }
 .source-nav div {

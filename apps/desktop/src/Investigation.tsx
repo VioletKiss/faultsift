@@ -2561,7 +2561,23 @@ function SampleHome({
     </button>
   );
 }
-type SourcePosition = { request: number | string; alignEnd?: boolean };
+function controlSize(control: Element | null) {
+  if (!control) return;
+  const { width, height } = control.getBoundingClientRect();
+  return { width, height };
+}
+function pagerSpace(nav: HTMLElement) {
+  return {
+    height: nav.getBoundingClientRect().height,
+    segment: controlSize(nav.querySelector(".page-jump")),
+    tail: controlSize(nav.querySelector(".sample-home + button")),
+  };
+}
+type SourcePosition = {
+  request: number | string;
+  alignEnd?: boolean;
+  reserved?: ReturnType<typeof pagerSpace>;
+};
 function SourcePanel({
   doc,
   busy,
@@ -2584,7 +2600,7 @@ function SourcePanel({
   const [sample, setSample] = useState<Sample>("first");
   // A page number is sample-relative. An absolute offset always travels as a
   // decimal string. Moving the marker within this page must not change the read.
-  const [{ request, alignEnd }, navigate] = useState<SourcePosition>({
+  const [{ request, alignEnd, reserved }, navigate] = useState<SourcePosition>({
     request: 0,
   });
   const [marker, setMarker] = useState<ByteMarker | null>(null);
@@ -2793,10 +2809,14 @@ function SourcePanel({
   }
   function turnPage(destination: SourcePosition) {
     const panel = reader.current;
+    // Preserve wrapping and spacing without leaving the old segment form
+    // or tail button mounted while a page request is in flight.
+    const nav = navigation.current;
+    const reserved = nav ? pagerSpace(nav) : undefined;
     if (panel)
       panel.style.minHeight = panel.getBoundingClientRect().height + "px";
     setMarker(null);
-    navigate(destination);
+    navigate({ ...destination, reserved });
   }
   function pageButton(
     label: string,
@@ -2842,6 +2862,9 @@ function SourcePanel({
     returnToPattern();
   }
   const canRetry = res.error?.kind === "retryable";
+  const loading = !data && !res.error;
+  const space = loading ? reserved : undefined;
+  const pageClass = data && !hex ? "text-page" : undefined;
   return (
     <section className="panel evidence" onKeyDown={handleReturn}>
       <header>
@@ -2918,7 +2941,7 @@ function SourcePanel({
         source={source}
         inspected={inspected}
       />
-      <div ref={reader} className={data && !hex ? "text-page" : undefined}>
+      <div ref={reader} className={loading ? "source-loading" : pageClass}>
         {data ? (
           <>
             <SampleMinute
@@ -3011,18 +3034,26 @@ function SourcePanel({
                 ownsFocus: true,
               };
               focusAndReveal(heading.current);
+              if (reserved) navigate({ request, alignEnd });
               res.retry();
             }}
           />
         )}
       </div>
-      <nav className="source-nav" aria-label="原文分页" ref={navigation}>
+      <nav
+        className="source-nav"
+        aria-label="原文分页"
+        aria-busy={loading}
+        style={{ minHeight: space?.height }}
+        ref={navigation}
+      >
         {pageButton(
           "← 上一段",
           { request: page - 1, alignEnd: true },
           !!data?.previous,
           "已到文件开头",
         )}
+        {space?.segment && <span aria-hidden="true" style={space.segment} />}
         {data && data.sampleEndPage > 0 && (
           <PageJump
             segment
@@ -3044,6 +3075,7 @@ function SourcePanel({
               else turnPage({ request: 0 });
             }}
           />
+          {space?.tail && <span aria-hidden="true" style={space.tail} />}
           {data && data.sampleEndPage > 0 && (
             <button
               title="查看当前样本最后一段的结尾"
