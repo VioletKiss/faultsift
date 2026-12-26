@@ -6162,6 +6162,116 @@ describe("desktop investigation", () => {
   }
   const tabStops = (rows: HTMLElement[]) => rows.map((row) => row.tabIndex);
 
+  it.each(["时间线分钟", "故障模式列表"])(
+    "keeps the browsed row visible when resizing %s without selecting it",
+    async (name) => {
+      const invoke = await openFrequencyFixture();
+      const minutes = resultRows("时间线分钟");
+      fireEvent.click(minutes[0]);
+      await screen.findByRole("button", { name: /payments.Worker/ });
+      const rows = resultRows("故障模式列表");
+      fireEvent.click(rows[0]);
+      const source = await screen.findByLabelText("日志原文");
+      const before = invoke.mock.calls.length;
+      const list = name === "时间线分钟" ? minutes : rows;
+      const [first, row] = list;
+      const pane = row.parentElement!;
+      let paneTop = 100;
+      let offset = 70;
+      pane.getBoundingClientRect = () => new DOMRect(0, paneTop, 300, 190);
+      row.getBoundingClientRect = () =>
+        new DOMRect(0, paneTop + offset, 300, 50);
+      const reveal = vi.fn(() => {
+        paneTop = 100;
+        offset = 70;
+      });
+      row.scrollIntoView = reveal;
+      act(() => first.focus());
+      fireEvent.keyDown(first, { key: "ArrowDown" });
+      expect(row).toHaveFocus();
+      reveal.mockClear();
+
+      // The list can scroll during reflow before the resize event is sent.
+      vi.stubGlobal("innerWidth", 660);
+      offset = 175;
+      fireEvent.scroll(pane);
+      fireEvent.resize(window);
+      expect(reveal).toHaveBeenCalledExactlyOnceWith({
+        block: "nearest",
+        inline: "nearest",
+      });
+      // A single pixel of the inset focus ring would fall below the window.
+      paneTop = 401;
+      vi.stubGlobal("innerHeight", 520);
+      fireEvent.resize(window);
+      expect(reveal).toHaveBeenCalledTimes(2);
+      expect(document.activeElement).toBe(row);
+      expect(tabStops(list)).toEqual(
+        list.map((item) => (item === row ? 0 : -1)),
+      );
+      expect(row).toHaveAttribute("aria-pressed", "false");
+      expect(minutes[0]).toHaveAttribute("aria-pressed", "true");
+      expect(rows[0]).toHaveAttribute("aria-pressed", "true");
+      fireEvent.keyDown(row, { key: "ArrowUp" });
+      expect(first).toHaveFocus();
+      expect(screen.getByLabelText("日志原文")).toBe(source);
+      expect(invoke).toHaveBeenCalledTimes(before);
+    },
+  );
+
+  it.each([
+    "sticky",
+    "still visible",
+    "unchanged size",
+    "list scroll",
+    "window scroll",
+    "selection",
+    "focus moved",
+    "unmounted",
+  ])("respects ownership before a result row resize (%s)", async (scenario) => {
+    const invoke = await openFrequencyFixture();
+    const [row, next] = resultRows("时间线分钟");
+    const pane = row.parentElement!;
+    const reveal = vi.fn();
+    row.scrollIntoView = reveal;
+    let paneTop = 10;
+    let offset = 90;
+    pane.getBoundingClientRect = () => new DOMRect(0, paneTop, 320, 190);
+    row.getBoundingClientRect = () => new DOMRect(0, paneTop + offset, 320, 48);
+    act(() => row.focus());
+    const selection = window.getSelection()!;
+    const root = document.documentElement;
+    const padding = root.style.scrollPaddingTop;
+    try {
+      if (scenario === "list scroll") {
+        offset = -5;
+        fireEvent.scroll(pane);
+      }
+      if (scenario === "window scroll") {
+        paneTop = window.innerHeight;
+        fireEvent.scroll(window);
+      }
+      if (scenario === "selection") selection.selectAllChildren(row);
+      if (scenario === "focus moved") act(() => next.focus());
+      if (scenario === "unmounted") cleanup();
+      const before = invoke.mock.calls.length;
+      const owner = document.activeElement;
+      if (scenario !== "unchanged size") vi.stubGlobal("innerWidth", 660);
+      if (scenario === "sticky") {
+        root.style.scrollPaddingTop = "80px";
+        offset = 55;
+      } else if (scenario !== "still visible") offset = 210;
+      fireEvent.resize(window);
+      expect(reveal).toHaveBeenCalledTimes(scenario === "sticky" ? 1 : 0);
+      expect(document.activeElement).toBe(owner);
+      if (scenario === "selection") expect(selection.isCollapsed).toBe(false);
+      expect(invoke).toHaveBeenCalledTimes(before);
+    } finally {
+      root.style.scrollPaddingTop = padding;
+      selection.removeAllRanges();
+    }
+  });
+
   it("moves only between the selected minute and its current pattern page without reading or selecting", async () => {
     const invoke = await openFrequencyFixture();
     const [other, minute] = resultRows("时间线分钟");

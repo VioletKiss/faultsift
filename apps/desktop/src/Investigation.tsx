@@ -30,6 +30,7 @@ import {
 import { MinuteLocator } from "./MinuteLocator";
 import { ByteJump, type ByteTarget, ByteValue } from "./ByteJump";
 import { ResultRows } from "./ResultRows";
+import { followVisibleOnResize, viewportTop } from "./viewport";
 import { preventRepeatedEnter, useNavigationInput } from "./useNavigationInput";
 import { stamp } from "./minute";
 import { directionParts, filenameWarning, unicodeLabel } from "./direction";
@@ -1535,14 +1536,6 @@ function Original({
     </pre>
   );
 }
-function readerViewportTop() {
-  return (
-    Number.parseFloat(
-      getComputedStyle(document.documentElement).scrollPaddingTop,
-    ) || 0
-  );
-}
-
 type ByteAnchor = { marker: Element; top: number };
 function visibleByte(source: HTMLPreElement | null): ByteAnchor | null {
   if (!source || document.activeElement !== source) return null;
@@ -1553,50 +1546,11 @@ function visibleByte(source: HTMLPreElement | null): ByteAnchor | null {
   // Include the marker's two-pixel outline at both edges.
   if (
     !box.height ||
-    box.top - 2 < Math.max(pane.top, readerViewportTop()) ||
+    box.top - 2 < Math.max(pane.top, viewportTop()) ||
     box.bottom + 2 > Math.min(pane.bottom, window.innerHeight)
   )
     return null;
   return { marker, top: box.top };
-}
-
-function followVisibleByte(source: HTMLPreElement) {
-  let width = window.innerWidth;
-  let height = window.innerHeight;
-  let visible = !!visibleByte(source);
-  const sameSize = () =>
-    width === window.innerWidth && height === window.innerHeight;
-  const remember = () => {
-    // Reflow itself can cause scroll events. Do not mistake those for
-    // browsing away from the byte before the resize was delivered.
-    if (sameSize()) visible = !!visibleByte(source);
-  };
-  const resize = () => {
-    if (sameSize()) return;
-    width = window.innerWidth;
-    height = window.innerHeight;
-    const wasVisible = visible;
-    remember();
-    if (
-      wasVisible &&
-      !visible &&
-      document.activeElement === source &&
-      window.getSelection()?.isCollapsed !== false
-    ) {
-      revealSource(source, "byte", true);
-      remember();
-    }
-  };
-  source.addEventListener("focus", remember);
-  source.addEventListener("scroll", remember);
-  window.addEventListener("scroll", remember);
-  window.addEventListener("resize", resize);
-  return () => {
-    source.removeEventListener("focus", remember);
-    source.removeEventListener("scroll", remember);
-    window.removeEventListener("scroll", remember);
-    window.removeEventListener("resize", resize);
-  };
 }
 
 type ActivityRegionProps = {
@@ -1787,7 +1741,7 @@ function revealByteStatus(source: HTMLPreElement) {
     '.byte-jump [role="status"]',
   );
   if (!status) return;
-  const top = readerViewportTop();
+  const top = viewportTop();
   const clipped = Math.ceil(top - status.getBoundingClientRect().top);
   if (clipped <= 0) return;
   const marker = source.querySelector("[data-byte-target]");
@@ -2196,8 +2150,14 @@ function SourcePanel({
     }
   }, [data, res.error, hex, heading, address]);
   useLayoutEffect(() => {
-    if (data && address !== null && source.current)
-      return followVisibleByte(source.current);
+    const pane = source.current;
+    if (data && address !== null && pane)
+      return followVisibleOnResize(
+        pane,
+        pane,
+        () => !!visibleByte(pane),
+        () => revealSource(pane, "byte", true),
+      );
   }, [data, address]);
   function startJump(target: SourceTarget) {
     heading.current?.focus({ preventScroll: true });

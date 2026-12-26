@@ -1,4 +1,26 @@
-import { type KeyboardEvent, type ReactElement, useState } from "react";
+import {
+  type KeyboardEvent,
+  type ReactElement,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { followVisibleOnResize, viewportTop } from "./viewport";
+
+function rowInView(row: HTMLButtonElement, list: HTMLElement) {
+  const box = row.getBoundingClientRect();
+  const pane = list.getBoundingClientRect();
+  // The outline is inset. Allow for rounding at native scroll boundaries.
+  return (
+    box.height > 0 &&
+    box.top >= Math.max(pane.top, viewportTop()) - 0.5 &&
+    box.bottom <= Math.min(pane.bottom, window.innerHeight) + 0.5
+  );
+}
+
+function reveal(row: HTMLButtonElement) {
+  row.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+}
 
 function moveFocus(event: KeyboardEvent<HTMLDivElement>) {
   const row = event.target;
@@ -33,7 +55,7 @@ function moveFocus(event: KeyboardEvent<HTMLDivElement>) {
   event.preventDefault();
   if (destination instanceof HTMLButtonElement) {
     destination.focus({ preventScroll: true });
-    destination.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    reveal(destination);
   }
 }
 
@@ -53,10 +75,29 @@ export function ResultRows<T>({
   // A page is unmounted during a read. Within a page, focus moves without
   // changing selection. On re-entry, return to the investigation's selection.
   const [focused, setFocused] = useState<number | null>(null);
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const pane = list.current;
+    const row = document.activeElement;
+    if (
+      focused === null ||
+      !pane ||
+      !(row instanceof HTMLButtonElement) ||
+      row.parentElement !== pane
+    )
+      return;
+    return followVisibleOnResize(
+      row,
+      pane,
+      () => rowInView(row, pane),
+      () => reveal(row),
+    );
+  }, [focused]);
   if (!rows.length) return null;
   const stop = focused ?? Math.max(0, rows.findIndex(selected));
   return (
     <div
+      ref={list}
       className="rows"
       role="toolbar"
       aria-label={label}
