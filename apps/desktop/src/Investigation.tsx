@@ -1830,6 +1830,7 @@ function revealSource(
       status.getBoundingClientRect().top;
     source.style.setProperty("--byte-status-space", `${Math.ceil(space)}px`);
   }
+  let mark: Element | null = null;
   if (target === "segment") {
     source.scrollTop = 0;
   } else {
@@ -1846,7 +1847,7 @@ function revealSource(
       cause: 'mark [data-class="cause"]',
       causeEnd: 'mark [data-class="cause"]',
     };
-    const mark = source.querySelector(selectors[target]);
+    mark = source.querySelector(selectors[target]);
     if (!mark) return;
     const token = mark.getBoundingClientRect();
     const viewport = source.getBoundingClientRect();
@@ -1860,6 +1861,19 @@ function revealSource(
     source.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     if (status) revealByteStatus(source, status, top);
   }
+  return mark;
+}
+function edgeInView(pane: HTMLPreElement, token: Element, end: boolean) {
+  // A wrapped class or header can be taller than the reader. Only the
+  // fragment at the requested edge has to fit before the resize.
+  const fragments = token.getClientRects();
+  const edge = fragments[end ? fragments.length - 1 : 0];
+  if (!edge?.height) return false;
+  const box = pane.getBoundingClientRect();
+  return (
+    edge.top >= Math.max(box.top, viewportTop()) &&
+    edge.bottom <= Math.min(box.bottom, window.innerHeight)
+  );
 }
 function revealByteStatus(
   source: HTMLPreElement,
@@ -2241,6 +2255,7 @@ function SourcePanel({
     ownsFocus: boolean;
   } | null>(null);
   const textByte = useRef<{ page: Evidence; index: number } | null>(null);
+  const releaseEdge = useRef<(() => void) | null>(null);
   const res = useRead(
     useCallback(async () => {
       const args = { id: doc.id, index: group.index, sample };
@@ -2276,6 +2291,34 @@ function SourcePanel({
       active.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     }
   }, [data, res.error, alignEnd]);
+  // A jump owns the edge only while this view keeps uninterrupted focus.
+  // Re-entering the reader later is ordinary browsing.
+  useLayoutEffect(() => () => releaseEdge.current?.(), [data, hex, marker]);
+  const revealJump = useCallback((target: SourceTarget, focus: boolean) => {
+    releaseEdge.current?.();
+    const pane = source.current;
+    const token = revealSource(pane, target, focus);
+    if (
+      !focus ||
+      !pane ||
+      document.activeElement !== pane ||
+      !token?.matches("[data-class], [data-logger], [data-message]")
+    )
+      return;
+    const stop = followVisibleOnResize(
+      pane,
+      pane,
+      () => edgeInView(pane, token, target.endsWith("End")),
+      () => revealSource(pane, target, true),
+    );
+    const release = () => {
+      stop();
+      pane.removeEventListener("blur", release);
+      releaseEdge.current = null;
+    };
+    pane.addEventListener("blur", release);
+    releaseEdge.current = release;
+  }, []);
   useLayoutEffect(() => {
     if (!pending.current) return;
     const { target, ownsFocus } = pending.current;
@@ -2288,9 +2331,9 @@ function SourcePanel({
     if (target === "retry") {
       if (focused) focusAndReveal(source.current);
     } else {
-      revealSource(source.current, target, focused);
+      revealJump(target, focused);
     }
-  }, [data, res.error, hex, heading, marker]);
+  }, [data, res.error, hex, heading, marker, revealJump]);
   useLayoutEffect(() => {
     const pane = source.current;
     if (data && address !== null && pane)
@@ -2349,7 +2392,7 @@ function SourcePanel({
   function revealLocal(target: Exclude<SourceTarget, "byte">) {
     const switchMode = target === "invalid" && !hex;
     if (!marker && !switchMode) {
-      revealSource(source.current, target, true);
+      revealJump(target, true);
       return;
     }
     // Removing a marker can grow the pane. Position the destination

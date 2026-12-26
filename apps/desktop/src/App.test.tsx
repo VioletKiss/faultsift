@@ -1111,6 +1111,111 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(before);
   });
 
+  it.each([
+    "start",
+    "end",
+    "logger start",
+    "fits",
+    "partial",
+    "window scroll",
+    "selection",
+    "refocus",
+    "mode change",
+    "another jump",
+  ])(
+    "follows only the inspected annotation on resize (%s)",
+    async (scenario) => {
+      const name = "A".repeat(193);
+      const invoke = await openScopedSample(
+        () => ({
+          ...evidence,
+          bytes: [...new TextEncoder().encode("L " + name)],
+          sampleEnd: "195",
+          selectedEnd: 195,
+          loggerSpan: { start: 0, end: 1 },
+          classSpans: [{ kind: "primary", start: 2, end: 195 }],
+        }),
+        undefined,
+        {
+          ...group,
+          loggerRange: { start: "0", end: "1", truncated: false },
+          exception: {
+            primary: { name: name.slice(0, 192) + "…", page: 0, endPage: 0 },
+            cause: null,
+            partial: false,
+          },
+        },
+      );
+      const pane = screen.getByLabelText("日志原文");
+      const logger = scenario === "logger start";
+      const token = pane.querySelector(
+        logger ? "[data-logger]" : "[data-class]",
+      )!;
+      const reveal = vi.fn();
+      pane.scrollIntoView = reveal;
+      let y = 100,
+        top = 300,
+        height = 500;
+      pane.getBoundingClientRect = () => new DOMRect(0, y, 500, 220);
+      const line = (offset: number, h = 15) =>
+        new DOMRect(0, y + top + offset - pane.scrollTop, 80, h);
+      token.getBoundingClientRect = () => line(0, height);
+      token.getClientRects = () => {
+        const lines = [line(0), line(height - 15)];
+        return Object.assign(lines, { item: (i: number) => lines[i] ?? null });
+      };
+      const start = logger || scenario === "start";
+      const label = logger ? "定位首个样本 Logger 开头" : /首个样本 · 主异常 A/;
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: start ? label : "定位首个样本主异常类名末尾",
+        }),
+      );
+      expect(pane).toHaveFocus();
+      const selection = window.getSelection()!;
+      if (scenario === "partial") {
+        pane.scrollTop -= 9;
+        fireEvent.scroll(pane);
+      }
+      if (scenario === "window scroll") {
+        y = window.innerHeight;
+        fireEvent.scroll(window);
+      }
+      if (scenario === "selection") selection.selectAllChildren(token);
+      if (scenario === "refocus") {
+        byteField().focus();
+        pane.focus();
+      }
+      if (scenario === "mode change")
+        fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+      if (scenario === "another jump") jumpLogger("开头");
+      reveal.mockClear();
+      const calls = invoke.mock.calls.length;
+      const scroll = pane.scrollTop;
+      vi.stubGlobal("innerWidth", 660);
+      if (start) top += 330;
+      else if (scenario !== "fits") height += 460;
+      // Reflow itself can send a scroll event before the window resize.
+      fireEvent.scroll(pane);
+      fireEvent.resize(window);
+      if (start || scenario === "end") {
+        expect(reveal).toHaveBeenCalledTimes(1);
+        const edge = token.getClientRects()[start ? 0 : 1];
+        expect(edge.top).toBeGreaterThanOrEqual(y);
+        expect(edge.bottom).toBeLessThanOrEqual(y + 220);
+      } else {
+        expect(reveal).not.toHaveBeenCalled();
+        expect(pane.scrollTop).toBe(scroll);
+      }
+      if (scenario === "selection") {
+        expect(selection.toString()).toBe(name);
+        selection.removeAllRanges();
+      }
+      expect(pane).toHaveFocus();
+      expect(invoke).toHaveBeenCalledTimes(calls);
+    },
+  );
+
   it("uses the split cause end in the first sample across retry, late errors and moved focus", async () => {
     const retired = deferred<void>();
     const ready = deferred<void>();
