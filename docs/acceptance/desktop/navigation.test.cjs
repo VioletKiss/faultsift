@@ -5,7 +5,13 @@ const os = require("node:os");
 const path = require("node:path");
 const { probePort, connect } = require("../v0.1.0/run_desktop.cjs");
 const { runIsolated } = require("./run_navigation.cjs");
-const { breakFixture, verifyBreakByte, verifyBlank } = require("./breaks.cjs");
+const {
+  breakFixture,
+  verifyBreakByte,
+  verifyBlank,
+  verifyPlainMode,
+} = require("./breaks.cjs");
+const { verifyDrag } = require("./drag.cjs");
 const { patternFixture, verifyRows, verifyPage } = require("./patterns.cjs");
 const {
   classFixture,
@@ -72,16 +78,20 @@ test("the fixture is small and spans multiple nominal source pages", () => {
 
 test("the break sample keeps distinct raw positions and complete visible readouts", () => {
   assert.equal(breakFixture.length, 7204);
+  assert.equal(breakFixture.indexOf("\u200e"), 69);
   assert.equal(breakFixture.indexOf("\r\n\r\n"), 5400);
   assert.equal(breakFixture.toString("utf8", 5399, 5405), "a\r\n\r\nb");
   const page = breakFixture.toString("hex").match(/../g).join(" ");
-  for (const [address, byte, value] of [
+  for (const [address, byte, value, unit] of [
     [0, "31", "0x31 · 十进制 49 · ASCII “1”"],
+    [69, "e2", "0xe2 · 十进制 226 · 非 ASCII 字节", "U+200E · 第 1/3 字节"],
+    [70, "80", "0x80 · 十进制 128 · 非 ASCII 字节", "U+200E · 第 2/3 字节"],
     [5402, "0d", "0x0d · 十进制 13 · CR（回车）"],
     [5403, "0a", "0x0a · 十进制 10 · LF（换行）"],
   ]) {
-    const feedback = { visible: true, value };
+    const feedback = { visible: true, value, range: null, membership: null };
     const state = {
+      unit,
       address: String(address),
       draft: String(address),
       sample: "first",
@@ -95,6 +105,22 @@ test("the break sample keeps distinct raw positions and complete visible readout
       feedback,
     };
     verifyBreakByte(state, address);
+    if (unit) {
+      assert.throws(
+        () =>
+          verifyBreakByte({ ...state, unit: "U+200E · 第 3/3 字节" }, address),
+        assert.AssertionError,
+      );
+      for (const key of ["range", "membership"])
+        assert.throws(
+          () =>
+            verifyBreakByte(
+              { ...state, feedback: { ...feedback, [key]: "stale" } },
+              address,
+            ),
+          assert.AssertionError,
+        );
+    }
     for (const change of [
       { feedback: { ...feedback, visible: false } },
       { feedback: { ...feedback, value: "0x00" } },
@@ -110,6 +136,72 @@ test("the break sample keeps distinct raw positions and complete visible readout
     ])
       assert.throws(
         () => verifyBreakByte({ ...state, ...change }, address),
+        assert.AssertionError,
+      );
+  }
+});
+
+test("a trusted drag across annotations must persist until the intended button click", () => {
+  for (const backward of [true, false]) {
+    const start = backward ? "message" : "logger";
+    const end = backward ? "logger" : "message";
+    const state = {
+      start,
+      moved: true,
+      end,
+      button: backward ? "mode" : "direction",
+      trusted: true,
+      ranges: 1,
+      length: 12,
+      anchor: start,
+      focus: end,
+    };
+    verifyDrag(state, backward);
+    for (const change of [
+      { start: end },
+      { moved: false },
+      { end: start },
+      { button: backward ? "direction" : "mode" },
+      { trusted: false },
+      { ranges: 0 },
+      { ranges: 2 },
+      { length: 0 },
+      { anchor: end },
+      { focus: start },
+    ])
+      assert.throws(
+        () => verifyDrag({ ...state, ...change }, backward),
+        assert.AssertionError,
+      );
+  }
+});
+
+test("a plain mode switch cannot carry a native selection or a new marker", () => {
+  for (const isHex of [false, true]) {
+    const text = isHex
+      ? breakFixture.toString("hex").match(/../g).join(" ")
+      : breakFixture.toString("utf8");
+    const state = {
+      text,
+      marked: text,
+      pressed: String(isHex),
+      focused: true,
+      collapsed: true,
+      draft: "",
+      feedback: false,
+    };
+    verifyPlainMode(state, isHex);
+    for (const change of [
+      { text: text.slice(1) },
+      { marked: text.slice(1) },
+      { pressed: String(!isHex) },
+      { focused: false },
+      { collapsed: false },
+      { draft: "37" },
+      { feedback: true },
+    ])
+      assert.throws(
+        () => verifyPlainMode({ ...state, ...change }, isHex),
         assert.AssertionError,
       );
   }

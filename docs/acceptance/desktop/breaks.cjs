@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { dragAndClick } = require("./drag.cjs");
 const { readJump } = require("./preview.cjs");
 
 // Two notices put pressure on the readout. The first line after the header
@@ -18,10 +19,13 @@ const breakFixture = Buffer.concat([
 ]);
 assert(breakFixture.length < 8192);
 const blank = breakFixture.indexOf("\r\n\r\n") + 2;
+const direction = breakFixture.indexOf("\u200e");
 const beforeIndex = breakFixture.toString("utf8", 0, blank - 2).length - 1;
 const hex = breakFixture.toString("hex").match(/../g).join(" ");
 const values = new Map([
   [0, "0x31 · 十进制 49 · ASCII “1”"],
+  [direction, "0xe2 · 十进制 226 · 非 ASCII 字节"],
+  [direction + 1, "0x80 · 十进制 128 · 非 ASCII 字节"],
   [blank, "0x0d · 十进制 13 · CR（回车）"],
   [blank + 1, "0x0a · 十进制 10 · LF（换行）"],
 ]);
@@ -46,6 +50,11 @@ function verifyBreakByte(state, address) {
   assert(state.focused && state.visible, "lost focused byte");
   assert.equal(state.feedback.value, values.get(address));
   assert(state.feedback.visible, "clipped byte readout");
+  if (address === direction || address === direction + 1) {
+    assert.equal(state.unit, `U+200E · 第 ${address - direction + 1}/3 字节`);
+    assert.equal(state.feedback.range, null);
+    assert.equal(state.feedback.membership, null);
+  }
 }
 
 // Run in WebView2 without moving focus, the selection or either scrollbar.
@@ -157,10 +166,42 @@ function verifyBlank(state, text, previous) {
       );
 }
 
+function readPlainMode() {
+  const $ = (s) => document.querySelector(s);
+  const source = $(".source-text");
+  const toggle = $(".source-toolbar button");
+  return {
+    text: source.textContent,
+    marked: source.querySelector("mark")?.textContent,
+    pressed: toggle.getAttribute("aria-pressed"),
+    focused: document.activeElement === toggle,
+    collapsed: getSelection().isCollapsed,
+    draft: $(".byte-jump input").value,
+    feedback: !!$(
+      "[data-byte-target], .byte-address, .byte-jump [role=status], .byte-jump [role=alert], .selection-range, .byte-steps",
+    ),
+  };
+}
+
+function verifyPlainMode(state, isHex) {
+  const expected = isHex ? hex : breakFixture.toString("utf8");
+  assert.equal(state.pressed, String(isHex));
+  assert(state.collapsed, "hex selection survived text return");
+  assert(state.focused, "mode button lost focus");
+  assert(
+    state.text === expected && state.marked === expected,
+    "wrong plain page or sample",
+  );
+  assert.equal(state.draft, "");
+  assert.equal(state.feedback, false);
+}
+
 async function exerciseBreaks({
   evaluate,
   wait,
   enter,
+  pressEnter,
+  send,
   submitByte,
   resizeEvidence,
   checks,
@@ -222,6 +263,55 @@ async function exerciseBreaks({
     previous = state;
     checks.push({ name: "byte return " + key, address });
   }
+
+  // The preceding CR return left focus on the toggle. Do not refocus
+  // before the next Enter or the first byte step after a drag.
+  async function plain(isHex) {
+    await wait(
+      "plain mode " + isHex,
+      `!!document.querySelector('.source-toolbar button[aria-pressed=${isHex}]')`,
+    );
+    verifyPlainMode(await evaluate("(" + readPlainMode + ")()"), isHex);
+  }
+  pressEnter();
+  await plain(true);
+  await dragAndClick({ evaluate, wait, send }, true);
+  await plain(false);
+  checks.push({ name: "mode selection text return" });
+  pressEnter();
+  await plain(true);
+  checks.push({ name: "mode selection plain hex" });
+
+  pressEnter();
+  await plain(false);
+  await dragAndClick({ evaluate, wait, send }, false);
+  for (const address of [direction, direction + 1]) {
+    if (address !== direction) {
+      for (const type of ["rawKeyDown", "keyUp"])
+        send("Input.dispatchKeyEvent", {
+          type,
+          key: "ArrowRight",
+          code: "ArrowRight",
+          windowsVirtualKeyCode: 39,
+        });
+    }
+    await wait(
+      "direction byte " + address,
+      `document.querySelector('.byte-address')?.textContent==='字节 ${address} · 样本内'`,
+    );
+    assert(
+      await evaluate("getSelection().isCollapsed"),
+      "text selection survived byte jump",
+    );
+    await inspect(address);
+    checks.push({ name: "mode selection byte " + address, address });
+  }
 }
 
-module.exports = { breakFixture, verifyBreakByte, verifyBlank, exerciseBreaks };
+module.exports = {
+  breakFixture,
+  verifyBreakByte,
+  verifyBlank,
+  verifyPlainMode,
+  exerciseBreaks,
+};

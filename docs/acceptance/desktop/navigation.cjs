@@ -1274,6 +1274,8 @@ async function verifyNavigation(
     evaluate,
     wait,
     enter,
+    pressEnter,
+    send,
     submitByte,
     resizeEvidence,
     checks,
