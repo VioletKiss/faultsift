@@ -2461,7 +2461,7 @@ describe("desktop investigation", () => {
       const bytes = Array.from(
         new TextEncoder().encode(logger + " - " + message),
       );
-      const invoke = bridge((cmd) => {
+      const invoke = bridge((cmd, args) => {
         if (cmd === "open_log")
           return { ...doc, profile: both ? "log4j2" : "logback" };
         if (cmd === "timeline_page") return timeline;
@@ -2473,6 +2473,8 @@ describe("desktop investigation", () => {
                 ...group,
                 logger,
                 message,
+                count: args.bucket === null ? "169812" : "12487",
+                global: "169812",
                 messageRange: {
                   start: "20",
                   end: String(bytes.length),
@@ -2482,6 +2484,7 @@ describe("desktop investigation", () => {
             ],
           };
         if (cmd === "pattern_activity") return activity;
+        if (cmd === "pattern_neighbors") return neighbors;
         if (cmd === "source_page")
           return {
             ...evidence,
@@ -2516,6 +2519,19 @@ describe("desktop investigation", () => {
       expect(preview.querySelector(".direction-code")?.textContent).toBe(
         both ? "U+2068" : undefined,
       );
+      expect(
+        invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
+      ).toHaveLength(1);
+      fireEvent.click(
+        screen.getByRole("button", { name: /^1970-01-01 00:01/ }),
+      );
+      const scoped = await screen.findByRole("button", {
+        name: /Logger 含方向控制符.*orders\..*U\+202E.*12,487 \/ 169,812/,
+      });
+      expect(scoped).not.toHaveAccessibleName(/\p{Bidi_Control}/u);
+      if (both)
+        expect(scoped).toHaveAccessibleName(/消息含方向控制符.*U\+2068/);
+      expect(scoped).toHaveAttribute("tabindex", "0");
       expect(
         invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
       ).toHaveLength(1);
