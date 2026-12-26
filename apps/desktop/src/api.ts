@@ -69,7 +69,12 @@ export type Bucket = SeriesCounts & {
   previous: number | null;
   groups: number;
 };
-export type ExceptionClass = { name: string; page: number; endPage?: number };
+export type ExceptionClass = {
+  name: string;
+  page: number;
+  endPage?: number;
+  truncatedStart?: string;
+};
 export type ClassKind = "primary" | "cause";
 type PreviewRange = { start: string; end: string; truncated: boolean };
 type PreviewDirection = { offset: string; codePoint: number };

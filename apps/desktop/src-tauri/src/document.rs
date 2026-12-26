@@ -228,6 +228,8 @@ struct ClassPreview {
     page: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     end_page: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    truncated_start: Option<String>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -517,10 +519,12 @@ impl Document {
     ) -> Reply<Option<ClassPreview>> {
         let Some(class) = range else { return Ok(None) };
         let (page, end_page) = class_pages(first, class)?;
+        let truncated = class.length().get() > PREVIEW_BYTES as u64;
         Ok(Some(ClassPreview {
             name: self.preview(range, PREVIEW_BYTES)?.text,
             page,
-            end_page,
+            end_page: (truncated || page != end_page).then_some(end_page),
+            truncated_start: truncated.then(|| class.offset().get().to_string()),
         }))
     }
     pub fn groups(&self, bucket: Option<i64>, page: usize) -> Reply<PatternPage> {
@@ -885,15 +889,14 @@ fn sample_end_page(length: u64) -> u64 {
     length.saturating_sub(1) / CHUNK
 }
 
-fn class_pages(first: ByteRange, class: ByteRange) -> Reply<(u64, Option<u64>)> {
+fn class_pages(first: ByteRange, class: ByteRange) -> Reply<(u64, u64)> {
     if class.offset() < first.offset() || class.end() > first.end() || class.is_empty() {
         return Err("异常类超出首样本范围".into());
     }
     // ASCII class bytes cannot move across a UTF-8 page adjustment.
     let page = (class.offset().get() - first.offset().get()) / CHUNK;
     let end = sample_end_page(class.end().get() - first.offset().get());
-    let truncated = class.length().get() > PREVIEW_BYTES as u64;
-    Ok((page, (truncated || page != end).then_some(end)))
+    Ok((page, end))
 }
 
 fn parse_offset(input: &str, len: u64) -> Reply<u64> {
@@ -1056,7 +1059,7 @@ mod tests {
         let class = ByteRange::new((u64::MAX - CHUNK).into(), CHUNK.into()).unwrap();
         assert_eq!(
             class_pages(first, class).unwrap(),
-            ((1_u64 << 51) - 3, Some((1_u64 << 51) - 2))
+            ((1_u64 << 51) - 3, (1_u64 << 51) - 2)
         );
     }
 

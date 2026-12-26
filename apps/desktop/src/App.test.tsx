@@ -1466,6 +1466,90 @@ describe("desktop investigation", () => {
     }
   });
 
+  it("distinguishes truncated wrappers hidden by a shared cause using first-sample bytes", async () => {
+    const name = "a.".repeat(96) + "…";
+    const rows = ["9007199254740993", "9007199254741993"].map(
+      (truncatedStart, index) => ({
+        ...group,
+        index,
+        exception: {
+          primary: { name, page: 0, endPage: 0, truncatedStart },
+          cause: { name: "app.Timeout", page: 0 },
+          partial: false,
+        },
+      }),
+    );
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log")
+        return { ...doc, groups: 2, bytes: "9007199254743993" };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page")
+        return args.bucket === null
+          ? { total: 2, rows }
+          : { total: 1, rows: [rows[1]] };
+      if (cmd === "pattern_neighbors") return neighbors;
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page") return evidence;
+    });
+    render(<App />);
+    openFile();
+    const list = within(await screen.findByLabelText("故障模式列表"));
+    const [first, second] = list.getAllByRole("button");
+    expect(first).toHaveAccessibleName(
+      /Timeout 首个样本类名预览已截断 · 主异常起始字节 9007199254740993/,
+    );
+    expect(second).toHaveAccessibleName(/主异常起始字节 9007199254741993/);
+    const before = invoke.mock.calls.length;
+    act(() => first.focus());
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    expect(second).toHaveFocus();
+    expect(invoke).toHaveBeenCalledTimes(before);
+    fireEvent.click(screen.getByRole("button", { name: /^1970-01-01 00:01/ }));
+    const scoped = await screen.findByRole("button", {
+      name: /主异常起始字节 9007199254741993 1 \/ 3/,
+    });
+    fireEvent.keyDown(scoped, { key: "Enter", ctrlKey: true });
+    await screen.findByLabelText("日志原文");
+    expect(screen.getByLabelText("模式异常信息")).toHaveTextContent(name);
+    expect(
+      screen.getByRole("button", { name: "定位首个样本主异常类名末尾" }),
+    ).toBeVisible();
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === "source_page")).toEqual([
+      ["source_page", { id: doc.id, index: 1, sample: "first", page: 0 }],
+    ]);
+  });
+
+  it("labels only truncated class roles and leaves a short split class alone", async () => {
+    const long = { name: "A".repeat(192) + "…", page: 0, endPage: 0 };
+    const primary = { ...long, truncatedStart: "105" };
+    const cause = { ...long, truncatedStart: "410" };
+    const split = { name: "app.Failure", page: 0, endPage: 1 };
+    const rows = [
+      { primary, cause: null, partial: true },
+      { primary: null, cause, partial: true },
+      { primary, cause, partial: false },
+      { primary: split, cause: null, partial: false },
+    ].map((exception, index) => ({ ...group, index, exception }));
+    bridge((cmd) => {
+      if (cmd === "open_log") return { ...doc, groups: rows.length };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return { total: rows.length, rows };
+    });
+    render(<App />);
+    openFile();
+    const list = within(await screen.findByLabelText("故障模式列表"));
+    const [direct, deepest, both, complete] = list.getAllByRole("button");
+    expect(direct).toHaveAccessibleName(/部分识别 .*主异常起始字节 105 1$/);
+    expect(deepest).toHaveAccessibleName(
+      /部分识别 .*首个样本类名预览已截断 · 主链最深原因起始字节 410 1$/,
+    );
+    expect(both).toHaveAccessibleName(
+      /主异常起始字节 105 · 主链最深原因起始字节 410 1$/,
+    );
+    expect(complete).toHaveAccessibleName(/Failure 1$/);
+    expect(complete).not.toHaveTextContent("已截断");
+  });
+
   it("shows distinct primary exceptions behind the same cause only within the current scope", async () => {
     const cause = { name: "java.net.SocketTimeoutException", page: 0 };
     const rows = ["api", "db"].map((service, index) => ({

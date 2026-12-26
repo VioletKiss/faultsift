@@ -762,6 +762,10 @@ html:has(.patterns) {
   /* Leave room for the cause label and a qualified primary class. */
   flex-basis: max(50%, 16rem);
 }
+.patterns .rows:has(.class-origin) {
+  /* Both class origins can wrap below the header warnings and hints. */
+  max-height: calc(var(--rows-limit) + 4rem);
+}
 .pattern > span:has(.direction-flag) {
   /* Keep the warning, a short field name and the first code point together. */
   flex-basis: max(50%, 18rem);
@@ -792,7 +796,8 @@ html:has(.patterns) {
   white-space: normal;
 }
 .pattern .logger-origin,
-.pattern .message-origin {
+.pattern .message-origin,
+.pattern .class-origin {
   white-space: normal;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;

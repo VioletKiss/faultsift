@@ -1319,6 +1319,7 @@ fn group_previews_preserve_the_primary_chain_and_partial_recognition() {
                 assert_eq!(class["name"], name);
                 assert_eq!(class["page"], 0);
                 assert!(class.get("endPage").is_none());
+                assert!(class.get("truncatedStart").is_none());
             } else {
                 assert!(class.is_null());
             }
@@ -1367,10 +1368,12 @@ fn class_previews_mark_truncation_only_beyond_192_bytes() {
     let exception = &page["rows"][0]["exception"];
     assert_eq!(exception["primary"]["name"], class);
     assert!(exception["primary"].get("endPage").is_none());
+    assert!(exception["primary"].get("truncatedStart").is_none());
     assert_eq!(exception["cause"]["name"], format!("{class}…"));
     assert_eq!(exception["cause"]["endPage"], 0);
     let primary = row(0, "L", "failed").len();
     let cause = primary + class.len() + "\nCaused by: ".len();
+    assert_eq!(exception["cause"]["truncatedStart"], cause.to_string());
     assert_class_spans(
         &d,
         0,
@@ -1382,6 +1385,35 @@ fn class_previews_mark_truncation_only_beyond_192_bytes() {
         ],
     );
     assert_class_spans(&d, 0, Sample::Last, 0, &[]);
+}
+
+#[test]
+fn truncated_class_origins_distinguish_equal_previews_in_a_later_minute() {
+    let prefix = "A".repeat(192);
+    let event = |minute, suffix| {
+        row(
+            minute,
+            "L",
+            &format!("失败\n{prefix}{suffix}\nCaused by: Middle\nCaused by: {prefix}C"),
+        )
+    };
+    let log =
+        "prefix\n".to_owned() + &event(0, 'X') + &event(0, 'Y') + &event(1, 'Y') + &event(1, 'X');
+    let f = Fixture::new(log.as_bytes());
+    let d = f.document();
+    let global = tauri::ipc::InvokeError::from(d.groups(None, 0).unwrap()).0;
+    let scoped = tauri::ipc::InvokeError::from(d.groups(Some(60), 0).unwrap()).0;
+    assert_eq!(scoped["total"], 2);
+    for (index, suffix) in ['X', 'Y'].into_iter().enumerate() {
+        let exception = &scoped["rows"][index]["exception"];
+        assert_eq!(*exception, global["rows"][index]["exception"]);
+        let primary = log.find(&format!("{prefix}{suffix}")).unwrap();
+        let cause = primary + log[primary..].find(&format!("{prefix}C")).unwrap();
+        for (role, start) in [("primary", primary), ("cause", cause)] {
+            assert_eq!(exception[role]["name"], format!("{prefix}…"));
+            assert_eq!(exception[role]["truncatedStart"], start.to_string());
+        }
+    }
 }
 
 #[test]
@@ -1405,6 +1437,7 @@ fn class_links_use_first_sample_pages_and_clip_spans_to_adjusted_byte_boundaries
     assert!(exception["primary"].get("endPage").is_none());
     assert_eq!(exception["cause"]["page"], 2);
     assert_eq!(exception["cause"]["endPage"], 3);
+    assert!(exception["cause"].get("truncatedStart").is_none());
     assert_class_spans(&d, 0, Sample::First, -1, &[]);
     assert_class_spans(&d, 0, Sample::First, 0, &[]);
     assert_class_spans(&d, 0, Sample::First, 1, &[("primary", 0, 7)]);
@@ -1427,6 +1460,10 @@ fn class_end_at_a_page_boundary_uses_the_global_first_samples_last_class_byte() 
     let primary = &group["exception"]["primary"];
     assert_eq!(primary["page"], 0);
     assert_eq!(primary["endPage"], 1);
+    assert_eq!(
+        primary["truncatedStart"],
+        log.find(&class).unwrap().to_string()
+    );
     assert_class_spans(&d, 0, Sample::First, 1, &[("primary", 0, 8192)]);
     assert_class_spans(&d, 0, Sample::First, 2, &[]);
     assert_class_spans(&d, 0, Sample::Last, 2, &[]);

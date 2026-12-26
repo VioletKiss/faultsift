@@ -1035,6 +1035,8 @@ function ExceptionHint({
   const name = exceptionName(exception);
   const hint = name && (hints.leading.get(name) ?? name);
   const primary = hints.primary.get(row);
+  const primaryStart = exception.primary?.truncatedStart;
+  const causeStart = exception.cause?.truncatedStart;
   return (
     <>
       <small className="exception-hint" title={name}>
@@ -1045,6 +1047,13 @@ function ExceptionHint({
       {primary && (
         <small className="exception-primary" title={exception.primary?.name}>
           主异常 {primary}
+        </small>
+      )}
+      {(primaryStart || causeStart) && (
+        <small className="class-origin">
+          首个样本类名预览已截断
+          {primaryStart && ` · 主异常起始字节 ${primaryStart}`}
+          {causeStart && ` · 主链最深原因起始字节 ${causeStart}`}
         </small>
       )}
     </>
