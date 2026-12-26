@@ -1132,6 +1132,10 @@ function DirectionText({
     </>
   );
 }
+const previewLabels = {
+  logger: "首个样本 Logger 预览",
+  message: "首个样本消息预览",
+};
 function PreviewEncoding({
   group,
   field,
@@ -1144,7 +1148,7 @@ function PreviewEncoding({
   const logger = field === "logger";
   const offset = logger ? group.loggerInvalidByte : group.messageInvalidByte;
   if (offset === undefined) return null;
-  const label = logger ? "首个样本 Logger 预览" : "首个样本消息预览";
+  const label = previewLabels[field];
   return (
     <>
       <small className={`${field}-invalid`}>
@@ -1924,6 +1928,8 @@ function HeaderDetail({
   const logger = field === "logger";
   const range = logger ? group.loggerRange : group.messageRange;
   if (logger && !range) return null;
+  const direction = logger ? group.loggerDirection : group.messageDirection;
+  const code = direction && unicodeLabel(direction.codePoint);
   const label = logger ? "首个样本 Logger" : "首个样本消息";
   const locate = logger ? "定位首个样本 Logger " : "定位首个样本消息";
   const action = logger ? "Logger " : "消息";
@@ -1957,6 +1963,16 @@ function HeaderDetail({
             field={field}
             locate={(offset) => jump("byte", offset)}
           />
+          {direction && (
+            <button
+              aria-label={`定位方向控制符 · ${previewLabels[field]} · ${code}`}
+              title={`在十六进制中查看字节 ${direction.offset}`}
+              onKeyDown={preventRepeatedEnter}
+              onClick={() => jump("byte", direction.offset)}
+            >
+              定位方向控制符 {code}
+            </button>
+          )}
           {!logger && <DirectionText field="detail" value={group.message} />}
         </>
       ) : (

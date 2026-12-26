@@ -2261,82 +2261,183 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(calls);
   });
 
-  it("retries an invalid preview byte on First and ignores a superseded lookup", async () => {
-    const offset = "9007199254740993";
-    const first = {
-      ...evidence,
-      start: "9007199254740992",
-      sampleStart: "9007199254740992",
-      sampleEnd: "9007199254740994",
-      selectedEnd: 2,
-      bytes: [65, 255],
-      invalidUtf8: 1,
-      messageSpan: { start: 1, end: 2 },
-    };
-    const later = {
-      ...first,
-      start: "9007199254750992",
-      sampleStart: "9007199254750992",
-      sampleEnd: "9007199254750994",
-      messageSpan: null,
-    };
-    const retry = deferred<unknown>();
-    const retired = deferred<unknown>();
-    let attempts = 0;
+  it("locates the control in each preview independently of page and encoding notices", async () => {
     const invoke = await openScopedSample(
-      ({ sample }) => (sample === "first" ? first : later),
-      () => {
-        if (++attempts === 1) throw temporary;
-        return attempts === 2 ? retry.promise : retired.promise;
-      },
+      () => ({
+        ...evidence,
+        bytes: [
+          ...new TextEncoder().encode(group.logger),
+          255,
+          0xe2,
+          0x80,
+          0xae,
+          32,
+          45,
+          32,
+          254,
+          0xd8,
+          0x9c,
+          0xe2,
+          0x81,
+          0xa9,
+        ],
+        selectedEnd: 27,
+        sampleEnd: "27",
+        invalidUtf8: 14,
+        invalidUtf8Starts: [(1 << 14) | (1 << 21)],
+        directionControl: {
+          index: 15,
+          codePoint: 0x202e,
+          starts: [(1 << 15) | (1 << 22) | (1 << 24)],
+        },
+        loggerSpan: { start: 0, end: 18 },
+        messageSpan: { start: 21, end: 27 },
+      }),
+      undefined,
       {
         ...group,
-        message: "�",
-        messageRange: { start: offset, end: first.sampleEnd, truncated: false },
-        messageInvalidByte: offset,
+        logger: group.logger + "�\u202e",
+        loggerRange: { start: "0", end: "18", truncated: false },
+        loggerInvalidByte: "14",
+        loggerDirection: { offset: "15", codePoint: 0x202e },
+        message: "�\u061c\u2069",
+        messageRange: { start: "21", end: "27", truncated: false },
+        messageInvalidByte: "21",
+        messageDirection: { offset: "22", codePoint: 0x061c },
       },
     );
-    const last = screen.getByRole("button", { name: "末个样本" });
-    fireEvent.click(last);
-    await screen.findByLabelText("日志原文");
-    const button = inspectPreview("message");
-    const expected = [
-      "source_at_byte",
-      { id: doc.id, index: group.index, sample: "first", offset },
-    ];
     const calls = invoke.mock.calls.length;
-    fireEvent.click(button);
-    const again = await screen.findByRole("button", { name: "重试读取原文" });
-    expect(again).toHaveFocus();
-    expect(screen.queryByLabelText("日志原文")).toBeNull();
-    fireEvent.click(again);
-    last.focus();
-    await act(async () => retry.resolve({ page: 0, evidence: first }));
-    const source = await screen.findByLabelText("日志原文");
-    expect(last).toHaveFocus();
-    expect(last).toHaveAttribute("aria-pressed", "false");
-    expect(byteField()).toHaveValue(offset);
-    expect(
-      source.querySelector("[data-message] [data-byte-target]"),
-    ).toHaveTextContent("ff");
-    expect(invoke.mock.calls.slice(calls)).toEqual([expected, expected]);
-    fireEvent.click(last);
-    await screen.findByLabelText("日志原文");
-    const before = invoke.mock.calls.length;
-    fireEvent.click(button);
-    expect(invoke.mock.calls.slice(before)).toEqual([expected]);
-    expect(screen.queryByLabelText("日志原文")).toBeNull();
-    fireEvent.click(last);
-    const restored = await screen.findByLabelText("日志原文");
-    await act(async () => retired.resolve({ page: 0, evidence: first }));
-    expect(last).toHaveAttribute("aria-pressed", "true");
-    expect(restored).toBe(screen.getByLabelText("日志原文"));
-    expect(restored.querySelector("[data-byte-target]")).toBeNull();
-    expect(resultRows("故障模式列表")[0]).toHaveAttribute(
-      "aria-pressed",
-      "true",
+    const [row] = resultRows("故障模式列表");
+    expect(row.querySelector("button")).toBeNull();
+    const message = within(screen.getByLabelText("首个样本消息")).getByRole(
+      "button",
+      {
+        name: "定位方向控制符 · 首个样本消息预览 · U+061C",
+      },
     );
+    expectFreshEnter(message);
+    expect(message).toHaveAttribute("title", "在十六进制中查看字节 22");
+    const source = screen.getByLabelText("日志原文");
+    for (let i = 0; i < 2; i++) {
+      message.focus();
+      fireEvent.click(message);
+      expect(source).toHaveFocus();
+      expect(byteField()).toHaveValue("22");
+      expect(
+        source.querySelector("[data-message] [data-byte-target]"),
+      ).toHaveTextContent("d8");
+      expect(screen.getByLabelText("本段方向控制符")).toHaveTextContent(
+        "已定位第 2 处 · U+061C",
+      );
+    }
+    fireEvent.click(inspectPreview("message"));
+    expect(byteField()).toHaveValue("21");
+    fireEvent.click(
+      within(screen.getByLabelText("首个样本 Logger")).getByRole("button", {
+        name: "定位方向控制符 · 首个样本 Logger 预览 · U+202E",
+      }),
+    );
+    expect(byteField()).toHaveValue("15");
+    expect(
+      source.querySelector("[data-logger] [data-byte-target]"),
+    ).toHaveTextContent("e2");
+    fireEvent.keyDown(source, { key: "ArrowRight" });
+    expect(byteField()).toHaveValue("16");
+    expect(invoke).toHaveBeenCalledTimes(calls);
   });
+
+  it.each(["invalid", "direction"])(
+    "retries a %s preview byte on First and ignores a superseded lookup",
+    async (kind) => {
+      const offset = "9007199254740993";
+      const invalid = kind === "invalid";
+      const bytes = invalid ? [65, 255] : [65, 0xe2, 0x80, 0xae];
+      const first = {
+        ...evidence,
+        start: "9007199254740992",
+        sampleStart: "9007199254740992",
+        sampleEnd: invalid ? "9007199254740994" : "9007199254740996",
+        selectedEnd: bytes.length,
+        bytes,
+        invalidUtf8: invalid ? 1 : null,
+        directionControl: invalid ? null : { index: 1, codePoint: 0x202e },
+        messageSpan: { start: 1, end: bytes.length },
+      };
+      const later = {
+        ...first,
+        start: "9007199254750992",
+        sampleStart: "9007199254750992",
+        sampleEnd: invalid ? "9007199254750994" : "9007199254750996",
+        messageSpan: null,
+      };
+      const retry = deferred<unknown>();
+      const retired = deferred<unknown>();
+      let attempts = 0;
+      const invoke = await openScopedSample(
+        ({ sample }) => (sample === "first" ? first : later),
+        () => {
+          if (++attempts === 1) throw temporary;
+          return attempts === 2 ? retry.promise : retired.promise;
+        },
+        {
+          ...group,
+          message: invalid ? "�" : "\u202e",
+          messageRange: {
+            start: offset,
+            end: first.sampleEnd,
+            truncated: false,
+          },
+          ...(invalid
+            ? { messageInvalidByte: offset }
+            : { messageDirection: { offset, codePoint: 0x202e } }),
+        },
+      );
+      const last = screen.getByRole("button", { name: "末个样本" });
+      fireEvent.click(last);
+      await screen.findByLabelText("日志原文");
+      const button = invalid
+        ? inspectPreview("message")
+        : screen.getByRole("button", {
+            name: "定位方向控制符 · 首个样本消息预览 · U+202E",
+          });
+      const expected = [
+        "source_at_byte",
+        { id: doc.id, index: group.index, sample: "first", offset },
+      ];
+      const calls = invoke.mock.calls.length;
+      fireEvent.click(button);
+      const again = await screen.findByRole("button", { name: "重试读取原文" });
+      expect(again).toHaveFocus();
+      expect(screen.queryByLabelText("日志原文")).toBeNull();
+      fireEvent.click(again);
+      last.focus();
+      await act(async () => retry.resolve({ page: 0, evidence: first }));
+      const source = await screen.findByLabelText("日志原文");
+      expect(last).toHaveFocus();
+      expect(last).toHaveAttribute("aria-pressed", "false");
+      expect(byteField()).toHaveValue(offset);
+      expect(
+        source.querySelector("[data-message] [data-byte-target]"),
+      ).toHaveTextContent(invalid ? "ff" : "e2");
+      expect(invoke.mock.calls.slice(calls)).toEqual([expected, expected]);
+      fireEvent.click(last);
+      await screen.findByLabelText("日志原文");
+      const before = invoke.mock.calls.length;
+      fireEvent.click(button);
+      expect(invoke.mock.calls.slice(before)).toEqual([expected]);
+      expect(screen.queryByLabelText("日志原文")).toBeNull();
+      fireEvent.click(last);
+      const restored = await screen.findByLabelText("日志原文");
+      await act(async () => retired.resolve({ page: 0, evidence: first }));
+      expect(last).toHaveAttribute("aria-pressed", "true");
+      expect(restored).toBe(screen.getByLabelText("日志原文"));
+      expect(restored.querySelector("[data-byte-target]")).toBeNull();
+      expect(resultRows("故障模式列表")[0]).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    },
+  );
 
   it("coalesces pending invalid preview jumps and retires changed evidence", async () => {
     const read = deferred<void>();
@@ -2673,6 +2774,9 @@ describe("desktop investigation", () => {
       },
     );
     expect(screen.getByLabelText("原文方向提示")).toHaveTextContent("样本外");
+    expect(
+      screen.queryByRole("button", { name: /^定位方向控制符 · 首个样本/ }),
+    ).toBeNull();
     expect(
       screen
         .getByRole("button", { name: /orders.Service/ })

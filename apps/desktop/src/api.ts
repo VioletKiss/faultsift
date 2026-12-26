@@ -72,14 +72,17 @@ export type Bucket = SeriesCounts & {
 export type ExceptionClass = { name: string; page: number; endPage?: number };
 export type ClassKind = "primary" | "cause";
 type PreviewRange = { start: string; end: string; truncated: boolean };
+type PreviewDirection = { offset: string; codePoint: number };
 export type Group = {
   index: number;
   logger: string;
   loggerRange: PreviewRange | null;
   loggerInvalidByte?: string;
+  loggerDirection?: PreviewDirection;
   message: string;
   messageRange: PreviewRange | null;
   messageInvalidByte?: string;
+  messageDirection?: PreviewDirection;
   exception: {
     primary: ExceptionClass | null;
     cause: ExceptionClass | null;

@@ -178,10 +178,14 @@ pub(crate) struct Group {
     logger_range: Option<PreviewRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
     logger_invalid_byte: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    logger_direction: Option<PreviewDirection>,
     pub message: String,
     message_range: Option<PreviewRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
     message_invalid_byte: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_direction: Option<PreviewDirection>,
     exception: Option<ExceptionPreview>,
     count: String,
     global: String,
@@ -190,6 +194,13 @@ pub(crate) struct Group {
 struct Preview {
     text: String,
     invalid_byte: Option<u64>,
+    direction: Option<PreviewDirection>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviewDirection {
+    offset: String,
+    code_point: u32,
 }
 #[derive(Serialize)]
 struct PreviewRange {
@@ -480,6 +491,7 @@ impl Document {
         };
         let mut buf = vec![0; n];
         self.snapshot.read_at(r.offset(), &mut buf)?;
+        let direction = preview_direction(&buf, r.offset().get());
         let (mut text, invalid_byte) = match String::from_utf8(buf) {
             Ok(text) => (text, None),
             Err(error) => {
@@ -492,7 +504,11 @@ impl Document {
         if truncated {
             text.push('…');
         }
-        Ok(Preview { text, invalid_byte })
+        Ok(Preview {
+            text,
+            invalid_byte,
+            direction,
+        })
     }
     fn class_preview(
         &self,
@@ -531,11 +547,13 @@ impl Document {
                 logger: logger_preview.text,
                 logger_range: preview_range(logger, LOGGER_PREVIEW_BYTES),
                 logger_invalid_byte: logger_preview.invalid_byte.map(|offset| offset.to_string()),
+                logger_direction: logger_preview.direction,
                 message: message_preview.text,
                 message_range: preview_range(message, PREVIEW_BYTES),
                 message_invalid_byte: message_preview
                     .invalid_byte
                     .map(|offset| offset.to_string()),
+                message_direction: message_preview.direction,
                 exception: match status {
                     ExceptionStatus::None => None,
                     ExceptionStatus::Recognized | ExceptionStatus::Partial => {
@@ -761,6 +779,35 @@ fn aligned_boundary(start: u64, bytes: &[u8], split: usize) -> SourceBoundary {
     }
 }
 
+// Unicode 17 PropList.txt, Bidi_Control.
+fn is_direction_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn preview_direction(bytes: &[u8], mut start: u64) -> Option<PreviewDirection> {
+    if bytes.is_ascii() {
+        return None;
+    }
+    for chunk in bytes.utf8_chunks() {
+        let valid = chunk.valid();
+        if let Some((offset, ch)) = valid
+            .char_indices()
+            .find(|&(_, ch)| is_direction_control(ch))
+        {
+            return Some(PreviewDirection {
+                offset: (start + offset as u64).to_string(),
+                code_point: u32::from(ch),
+            });
+        }
+        // Advance within the checked field range by original bytes, including malformed ones.
+        start += (valid.len() + chunk.invalid().len()) as u64;
+    }
+    None
+}
+
 // Use byte indices in the adjusted page. A lossy string would shift offsets
 // after malformed sequences, which can occur on either side of a control.
 fn text_notices(bytes: &[u8]) -> (Option<usize>, Vec<u32>, Option<DirectionControl>) {
@@ -780,15 +827,8 @@ fn text_notices(bytes: &[u8]) -> (Option<usize>, Vec<u32>, Option<DirectionContr
     for chunk in bytes.utf8_chunks() {
         let valid = chunk.valid();
         if !valid.is_ascii() {
-            // Unicode 17 PropList.txt, Bidi_Control.
             for (offset, ch) in valid.char_indices() {
-                if !matches!(
-                    ch,
-                    '\u{061c}'
-                        | '\u{200e}'..='\u{200f}'
-                        | '\u{202a}'..='\u{202e}'
-                        | '\u{2066}'..='\u{2069}'
-                ) {
+                if !is_direction_control(ch) {
                     continue;
                 }
                 let index = start + offset;
@@ -902,6 +942,13 @@ mod tests {
             assert_eq!(last.offset, u64::MAX - 4);
             assert_eq!(last.splits_line, splits);
         }
+    }
+
+    #[test]
+    fn preview_direction_preserves_large_offsets_across_malformed_chunks() {
+        let direction = preview_direction(b"\xff\xe2\x82!\xe2\x80\xae", (1 << 53) + 1).unwrap();
+        assert_eq!(direction.offset, "9007199254740997");
+        assert_eq!(direction.code_point, 0x202e);
     }
 
     #[test]
