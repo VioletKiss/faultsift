@@ -1807,6 +1807,20 @@ function revealSource(
   focus: boolean,
 ) {
   if (!source) return;
+  const status =
+    focus && target === "byte"
+      ? source.parentElement?.querySelector('.byte-jump [role="status"]')
+      : null;
+  const top = status ? viewportTop() : 0;
+  if (status) {
+    // At the last byte there is no inner scroll left to make room for
+    // the readout. Size the pane before positioning the marker.
+    const space =
+      top +
+      source.getBoundingClientRect().top -
+      status.getBoundingClientRect().top;
+    source.style.setProperty("--byte-status-space", `${Math.ceil(space)}px`);
+  }
   if (target === "segment") {
     source.scrollTop = 0;
   } else {
@@ -1835,17 +1849,15 @@ function revealSource(
   if (focus) {
     source.focus({ preventScroll: true });
     source.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-    if (target === "byte") revealByteStatus(source);
+    if (status) revealByteStatus(source, status, top);
   }
 }
-function revealByteStatus(source: HTMLPreElement) {
-  // Wrapped controls and notices can push the readout above the window.
-  // Leave room for the sticky replacement banner and the marker outline.
-  const status = source.parentElement?.querySelector(
-    '.byte-jump [role="status"]',
-  );
-  if (!status) return;
-  const top = viewportTop();
+function revealByteStatus(
+  source: HTMLPreElement,
+  status: Element,
+  top: number,
+) {
+  // If even the minimum pane is too tall, keep the marker in view.
   const clipped = Math.ceil(top - status.getBoundingClientRect().top);
   if (clipped <= 0) return;
   const marker = source.querySelector("[data-byte-target]");
@@ -2168,6 +2180,7 @@ function SampleHome({
   return (
     <button
       ref={button}
+      className="sample-home"
       aria-disabled={!available}
       title={page === 0 && !available ? "已在样本开头" : undefined}
       onClick={() => {
@@ -2236,11 +2249,13 @@ function SourcePanel({
       ? Number(BigInt(address) - BigInt(data.start))
       : null;
   useLayoutEffect(() => {
+    if (address === null)
+      source.current?.style.removeProperty("--byte-status-space");
     const target = textByte.current;
     textByte.current = null;
     if (!hex && target && target.page === data && source.current)
       revealTextByte(source.current, data.bytes, target.index);
-  }, [data, hex]);
+  }, [data, hex, address]);
   useLayoutEffect(() => {
     if (!data && !res.error) return;
     if (reader.current) reader.current.style.minHeight = "";
@@ -2322,14 +2337,17 @@ function SourcePanel({
           next: adjacentByte(1n),
         }
       : null;
-  function locateInvalid() {
-    setMarker(null);
-    if (hex) {
-      revealSource(source.current, "invalid", true);
+  function revealLocal(target: Exclude<SourceTarget, "byte">) {
+    const switchMode = target === "invalid" && !hex;
+    if (!marker && !switchMode) {
+      revealSource(source.current, target, true);
       return;
     }
-    startJump("invalid");
-    setHex(true);
+    // Removing a marker can grow the pane. Position the destination
+    // after layout, just as when changing mode or fetching a page.
+    startJump(target);
+    setMarker(null);
+    if (switchMode) setHex(true);
   }
   function jump(
     ...[target, destination]:
@@ -2346,9 +2364,7 @@ function SourcePanel({
         : (res.data?.page ?? request) === destination);
     if (samePage && data) {
       if (target === "byte") return locateByte(destination);
-      setMarker(null);
-      revealSource(source.current, target, true);
-      return;
+      return revealLocal(target);
     }
     if (samePage && res.error && res.error.kind !== "retryable") return;
     startJump(target);
@@ -2540,7 +2556,9 @@ function SourcePanel({
                     : "样本外"}
                 </span>
                 <ByteValue value={data.bytes[data.invalidUtf8]} />
-                <button onClick={locateInvalid}>定位原始字节</button>
+                <button onClick={() => revealLocal("invalid")}>
+                  定位原始字节
+                </button>
                 <NoticeSteps
                   kind="invalid"
                   data={data}

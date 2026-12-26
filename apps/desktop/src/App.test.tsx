@@ -1098,7 +1098,10 @@ describe("desktop investigation", () => {
     expect(token.textContent).toBe(prefix + "Z");
     locateByte("191");
     expect(source.querySelector("[data-byte-target]")).toBeInTheDocument();
+    const reveal = vi.fn(() => source.querySelector("[data-byte-target]"));
+    source.scrollIntoView = reveal;
     fireEvent.click(link);
+    expect(reveal).toHaveReturnedWith(null);
     expect(source).toHaveFocus();
     expect(source.querySelector("[data-byte-target]")).toBeNull();
     expect(byteField()).toHaveValue("");
@@ -3300,6 +3303,60 @@ describe("desktop investigation", () => {
       expect(source.querySelector("[data-byte-target]")).toBe(marker);
     expect(document.activeElement).toBe(owner);
     expect(invoke).toHaveBeenCalledTimes(before);
+  });
+
+  it("reserves the wrapped byte readout and notices before positioning a page-end marker", async () => {
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      bytes: [0xff, 0xe2, 0x80, 0x8e, 90],
+      sampleEnd: "5",
+      selectedEnd: 5,
+      invalidUtf8: 0,
+      directionControl: { index: 1, codePoint: 0x200e },
+    }));
+    const before = invoke.mock.calls.length;
+    locateByte("4");
+    const pane = screen.getByLabelText("日志原文");
+    const status = within(byteField().closest("form")!).getByRole("status");
+    const marker = pane.querySelector("[data-byte-target]")!;
+    const root = document.documentElement;
+    const padding = root.style.scrollPaddingTop;
+    // Model a final row that cannot be scrolled any further inside the pane.
+    const space = () => pane.style.getPropertyValue("--byte-status-space");
+    const scroll = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+    let gap = 162.25;
+    let positionedWith: string | undefined;
+    status.getBoundingClientRect = () => new DOMRect(0, 28, 460, 15);
+    pane.getBoundingClientRect = () => new DOMRect(0, 28 + gap, 460, 330);
+    marker.getBoundingClientRect = () => {
+      positionedWith ??= space();
+      return new DOMRect(0, 487, 15, 15);
+    };
+    try {
+      root.style.scrollPaddingTop = "83px";
+      locateByte("4");
+      expect(positionedWith).toBe("246px");
+      locateByte("00");
+      gap += 22;
+      root.style.scrollPaddingTop = "139px";
+      expect(space()).toBe("246px");
+      fireEvent.click(screen.getByRole("button", { name: "跳到标记" }));
+      expect(space()).toBe("324px");
+      expect(pane).toHaveFocus();
+      expect(byteField()).toHaveValue("00");
+      expect(marker).toHaveTextContent("5a");
+      const reveal = vi.fn(space);
+      pane.scrollIntoView = reveal;
+      fireEvent.click(screen.getByRole("button", { name: "定位原始字节" }));
+      expect(reveal).toHaveReturnedWith("");
+      expect(space()).toBe("");
+      expect(pane.querySelector("[data-byte-target]")).toBeNull();
+      expect(pane.querySelector("[data-invalid-byte]")).toHaveTextContent("ff");
+      expect(invoke).toHaveBeenCalledTimes(before);
+    } finally {
+      root.style.scrollPaddingTop = padding;
+      scroll.mockRestore();
+    }
   });
 
   it("reveals the clipped byte status below a sticky banner only when the marker still fits", async () => {

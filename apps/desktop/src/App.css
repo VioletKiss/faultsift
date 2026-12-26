@@ -1212,11 +1212,16 @@ html:has(.patterns) {
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  max-height: 330px;
+  --page-height: 330px;
+  max-height: var(--page-height);
   min-height: 100px;
   padding: 14px;
   margin: 0;
   tab-size: 4;
+}
+/* Restore the full pane before the pager measures its focused button. */
+.source-text:has([data-byte-target]) {
+  max-height: min(var(--page-height), 100vh - var(--byte-status-space, 0px));
 }
 .source-text mark {
   background: #294561;
@@ -1260,6 +1265,9 @@ html:has(.patterns) {
 }
 .source-nav button {
   font-size: 0.82rem;
+}
+.sample-home {
+  scroll-margin-block: 6px;
 }
 .source-nav button[aria-disabled="true"] {
   color: #617289;
