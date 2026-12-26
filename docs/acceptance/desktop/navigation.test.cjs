@@ -6,6 +6,12 @@ const path = require("node:path");
 const { probePort, connect } = require("../v0.1.0/run_desktop.cjs");
 const { runIsolated } = require("./run_navigation.cjs");
 const { patternFixture, verifyRows, verifyPage } = require("./patterns.cjs");
+const {
+  previewFixture,
+  verifyPreviewRows,
+  verifyPreviewDetails,
+  verifyPreviewJump,
+} = require("./preview.cjs");
 const { verifyPointer } = require("./pointer.cjs");
 const { verifyReaderKey } = require("./reader.cjs");
 const {
@@ -67,6 +73,119 @@ test("the Logback fixture keeps four equal previews and two different wrappers",
   assert.equal(patternFixture.lastIndexOf("1970-01-01 "), 36537);
   assert.equal(patternFixture.indexOf("app.api.DispatchException"), 36355);
   assert.equal(patternFixture.indexOf("app.db.DispatchException"), 48601);
+});
+
+test("the first preview has malformed bytes on both sides of the page boundary", () => {
+  assert.equal(previewFixture.length, 8343);
+  const damaged = previewFixture.subarray(8176, 8206);
+  assert.equal(
+    damaged.toString("hex"),
+    "6f72646572732ee7958cefbfbdff202d20e6b688e681afefbfbde2820d0a",
+  );
+  const literal = "orders.界\ufffd\ufffd - 消息\ufffd\ufffd\r\n";
+  assert.equal(damaged.toString(), literal);
+  assert.equal(previewFixture.toString("utf8", 8243, 8276), literal);
+  assert.equal(previewFixture.indexOf("1970-01-01 00:17:"), 8276);
+  assert(previewFixture.subarray(8313).equals(damaged));
+});
+
+test("only the malformed preview has field-specific warnings and jump actions", () => {
+  const loggerWarning = "首个样本 Logger 预览含无效 UTF-8 · 首个无效字节 8189";
+  const messageWarning = "首个样本消息预览含无效 UTF-8 · 首个无效字节 8202";
+  const literal = {
+    logger: "orders.界\ufffd\ufffd",
+    message: "消息\ufffd\ufffd",
+    loggerWarning: null,
+    messageWarning: null,
+    count: "1",
+    fits: true,
+  };
+  const affected = { ...literal, count: "2", loggerWarning, messageWarning };
+  verifyPreviewRows([affected, literal]);
+  const detail = (warning, action) => ({
+    warning,
+    actions: [action],
+    fits: true,
+  });
+  const details = {
+    logger: detail(loggerWarning, "定位无效字节 · 首个样本 Logger 预览"),
+    message: detail(messageWarning, "定位无效字节 · 首个样本消息预览"),
+  };
+  const clean = { warning: null, actions: [], fits: true };
+  const plain = { logger: clean, message: clean };
+  verifyPreviewDetails(details, true);
+  verifyPreviewDetails(plain, false);
+  for (const field of ["logger", "message"]) {
+    const key = field + "Warning";
+    const other = details[field === "logger" ? "message" : "logger"];
+    const current = details[field];
+    for (const rows of [
+      [{ ...affected, [key]: null }, literal],
+      [{ ...affected, [key]: other.warning }, literal],
+      [affected, { ...literal, [key]: current.warning }],
+      [affected, { ...literal, [field]: literal[field].slice(0, -1) }],
+    ])
+      assert.throws(() => verifyPreviewRows(rows), assert.AssertionError);
+    for (const change of [
+      { warning: null },
+      { warning: other.warning },
+      { actions: [] },
+      { actions: other.actions },
+      { fits: false },
+    ]) {
+      const wrong = { ...details, [field]: { ...current, ...change } };
+      assert.throws(() => verifyPreviewDetails(wrong, true));
+    }
+    const stale = { ...clean, actions: current.actions };
+    assert.throws(() =>
+      verifyPreviewDetails({ ...plain, [field]: stale }, false),
+    );
+  }
+});
+
+test("preview jumps require the first sample and a visible, focused byte on the correct page", () => {
+  const hex = (from, to) =>
+    previewFixture.toString("hex", from, to).match(/../g).join(" ");
+  for (const [field, address, from, to, offset, byte] of [
+    ["logger", "8189", 0, 8192, 8189 * 3, "ff"],
+    ["message", "8202", 8192, previewFixture.length, 30, "e2"],
+  ]) {
+    const target = { offset, byte };
+    const state = {
+      sample: "first",
+      minute: "1970-01-01 00:17",
+      selected: true,
+      page: `本段字节 [${from}, ${to})`,
+      sampleRange: "字节 [0, 8206)",
+      address,
+      field,
+      focused: true,
+      visible: true,
+      hex: hex(from, to),
+      marked: hex(from, Math.min(to, 8206)),
+      targets: [target],
+    };
+    const check = (change) => verifyPreviewJump({ ...state, ...change }, field);
+    check({});
+    for (const change of [
+      { sample: "last" },
+      { minute: "1970-01-01 00:03" },
+      { selected: false },
+      { page: `本段字节 [${from}, ${to - 1})` },
+      { sampleRange: "字节 [0, 8205)" },
+      { address: String(Number(address) + 1) },
+      { field: field === "logger" ? "message" : "logger" },
+      { focused: false },
+      { visible: false },
+      { hex: state.hex.slice(3) },
+      { marked: state.marked.slice(3) },
+      { targets: [] },
+      { targets: [target, target] },
+      { targets: [{ offset: offset + 3, byte }] },
+      { targets: [{ offset, byte: "82" }] },
+    ])
+      assert.throws(() => check(change), assert.AssertionError);
+  }
 });
 
 test("reused titles, wrong origin, hidden text or stale wrapper hints fail", () => {

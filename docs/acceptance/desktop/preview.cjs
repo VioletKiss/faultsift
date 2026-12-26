@@ -1,0 +1,240 @@
+const assert = require("node:assert/strict");
+
+// The logger ends before the first sample's page boundary. The message
+// starts just past it. Both fields contain a literal U+FFFD before damage.
+const header = (minute, thread) =>
+  `1970-01-01 00:${minute}:00,000 [${thread}] ERROR `;
+const damaged = Buffer.concat([
+  Buffer.from("orders.界\ufffd"),
+  Buffer.from([0xff]),
+  Buffer.from(" - 消息\ufffd"),
+  Buffer.from([0xe2, 0x82]),
+  Buffer.from("\r\n"),
+]);
+const first = Buffer.concat([
+  Buffer.from(header("03", "t".repeat(8176 - header("03", "").length))),
+  damaged,
+]);
+const literal = Buffer.from(header("03", "main") + damaged.toString("utf8"));
+const previewFixture = Buffer.concat([
+  first,
+  literal,
+  Buffer.from(header("17", "main")),
+  damaged,
+]);
+const last = first.length + literal.length;
+const offsets = { logger: 8189, message: 8202 };
+assert.equal(first.length, 8206);
+assert(previewFixture.length < 128 * 1024);
+
+const labels = { logger: "首个样本 Logger 预览", message: "首个样本消息预览" };
+const notice = (field) =>
+  labels[field] + "含无效 UTF-8 · 首个无效字节 " + offsets[field];
+
+function verifyPreviewRows(rows) {
+  assert.deepEqual(
+    rows,
+    [true, false].map((affected) => ({
+      logger: "orders.界\ufffd\ufffd",
+      message: "消息\ufffd\ufffd",
+      loggerWarning: affected ? notice("logger") : null,
+      messageWarning: affected ? notice("message") : null,
+      count: affected ? "2" : "1",
+      fits: true,
+    })),
+  );
+}
+
+function verifyPreviewDetails(details, affected) {
+  for (const field of Object.keys(labels)) {
+    assert.deepEqual(details[field], {
+      warning: affected ? notice(field) : null,
+      actions: affected ? ["定位无效字节 · " + labels[field]] : [],
+      fits: true,
+    });
+  }
+}
+
+function verifyPreviewJump(state, field) {
+  const address = offsets[field];
+  const start = field === "logger" ? 0 : 8192;
+  const end = start === 0 ? 8192 : previewFixture.length;
+  const hex = (stop) =>
+    previewFixture.subarray(start, stop).toString("hex").match(/../g).join(" ");
+  assert.equal(state.sample, "first");
+  assert.equal(state.minute, "1970-01-01 00:17");
+  assert.equal(state.selected, true);
+  assert.equal(state.sampleRange, "字节 [0, 8206)");
+  assert.equal(state.page, "本段字节 [" + start + ", " + end + ")");
+  assert.equal(state.address, String(address));
+  assert.equal(state.field, field);
+  assert.equal(state.focused, true);
+  assert.equal(state.visible, true);
+  assert.deepEqual(state.targets, [
+    { offset: (address - start) * 3, byte: field === "logger" ? "ff" : "e2" },
+  ]);
+  assert(state.hex === hex(end), "exact hex page");
+  assert(state.marked === hex(Math.min(end, first.length)), "sample bytes");
+}
+
+// Runs in the WebView. Inspect the real buttons and text without replacing IPC.
+function readPreviews(details) {
+  const fits = (el) =>
+    el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
+    !el.closest('[aria-hidden="true"]') &&
+    el.clientWidth > 0 &&
+    el.clientHeight > 0 &&
+    el.scrollWidth <= el.clientWidth + 1 &&
+    el.scrollHeight <= el.clientHeight + 1;
+  if (!details) {
+    return [...document.querySelectorAll(".pattern")].map((row) => ({
+      logger: row.querySelector("strong").textContent,
+      message: row.querySelector("small").textContent,
+      loggerWarning: row.querySelector(".logger-invalid")?.textContent ?? null,
+      messageWarning:
+        row.querySelector(".message-invalid")?.textContent ?? null,
+      count: row.querySelector("b").textContent,
+      fits:
+        !row.querySelector("button") &&
+        [...row.querySelectorAll("strong, span > small")].every(fits),
+    }));
+  }
+  function field(name) {
+    const section = document.querySelector("." + name + "-detail");
+    const warning = section.querySelector("." + name + "-invalid");
+    const buttons = [...section.querySelectorAll("button")].filter(
+      (b) =>
+        b.textContent === "定位无效字节" ||
+        b.ariaLabel?.includes("定位无效字节"),
+    );
+    return {
+      warning: warning?.textContent ?? null,
+      actions: buttons.map((b) => b.getAttribute("aria-label")),
+      fits:
+        (!warning || fits(warning)) &&
+        buttons.every(
+          (b) =>
+            fits(b) &&
+            b.textContent === "定位无效字节" &&
+            b.tabIndex === 0 &&
+            !b.disabled &&
+            b.getAttribute("aria-disabled") !== "true",
+        ),
+    };
+  }
+  return { logger: field("logger"), message: field("message") };
+}
+
+function readJump() {
+  const $ = (s) => document.querySelector(s);
+  const source = $(".source-text");
+  const targets = [...source.querySelectorAll("[data-byte-target]")];
+  const target = targets[0];
+  const box = target.getBoundingClientRect();
+  const pane = source.getBoundingClientRect();
+  const hit = document.elementFromPoint(
+    box.left + box.width / 2,
+    box.top + box.height / 2,
+  );
+  const address = $(".byte-jump input").value;
+  return {
+    sample:
+      $('.segmented[aria-label="全文件样本"] [aria-pressed=true]')
+        ?.textContent === "首个样本"
+        ? "first"
+        : "last",
+    minute: $(".bucket[aria-pressed=true] time")?.textContent,
+    selected:
+      document.querySelectorAll(".pattern").length === 1 &&
+      $(".pattern[aria-pressed=true] b")?.textContent === "1 / 2",
+    sampleRange: $(".sample-range").textContent.split(" · ").pop(),
+    page: $(".source-toolbar .page-range").textContent,
+    address:
+      $(".byte-jump .byte-address")?.textContent ===
+      "字节 " + address + " · 样本内"
+        ? address
+        : null,
+    field: target.closest("mark [data-logger]")
+      ? "logger"
+      : target.closest("mark [data-message]")
+        ? "message"
+        : null,
+    focused: document.activeElement === source,
+    visible:
+      target.checkVisibility({
+        visibilityProperty: true,
+        opacityProperty: true,
+      }) &&
+      box.width > 0 &&
+      box.height > 0 &&
+      target.contains(hit) &&
+      box.top >= Math.max(0, pane.top) - 1 &&
+      box.bottom <= Math.min(innerHeight, pane.top + source.clientHeight) + 1 &&
+      box.left >= Math.max(0, pane.left) - 1 &&
+      box.right <= Math.min(innerWidth, pane.left + source.clientWidth) + 1,
+    hex: source.textContent,
+    marked: source.querySelector("mark").textContent,
+    targets: targets.map((node) => {
+      const range = document.createRange();
+      range.setStart(source, 0);
+      range.setEndBefore(node);
+      return { offset: range.toString().length, byte: node.textContent };
+    }),
+  };
+}
+
+async function exercisePreviews({ evaluate, wait, enter, checks }) {
+  async function sample(start, end) {
+    await wait(
+      "sample " + start,
+      `document.querySelector('.sample-range')?.textContent.endsWith('字节 [${start}, ${end})')`,
+    );
+    assert.deepEqual(
+      await evaluate(
+        `[...document.querySelectorAll('.segmented[aria-label=全文件样本] [aria-pressed=true]')].map(b => b.textContent)`,
+      ),
+      [start === last ? "末个样本" : "首个样本"],
+    );
+  }
+  await wait(
+    "preview rows",
+    "document.querySelectorAll('.pattern').length===2",
+  );
+  verifyPreviewRows(await evaluate("(" + readPreviews + ")(false)"));
+  checks.push({ name: "preview rows" });
+  await enter(".pattern:nth-child(2)", "orders.");
+  await sample(first.length, last);
+  verifyPreviewDetails(await evaluate("(" + readPreviews + ")(true)"), false);
+  checks.push({ name: "preview literal" });
+  await enter(".bucket", "00:17");
+  await wait(
+    "scoped preview",
+    "document.querySelector('.pattern b')?.textContent==='1 / 2'",
+  );
+  await enter(".pattern", "orders.");
+  await sample(0, first.length);
+  verifyPreviewDetails(await evaluate("(" + readPreviews + ")(true)"), true);
+  await enter(".segmented[aria-label=全文件样本] button", "末个样本");
+  await sample(last, previewFixture.length);
+  verifyPreviewDetails(await evaluate("(" + readPreviews + ")(true)"), true);
+  checks.push({ name: "preview last" });
+  for (const field of Object.keys(labels)) {
+    const name = "preview " + field;
+    const address = offsets[field];
+    await enter("." + field + "-detail button", "定位无效字节");
+    await wait(
+      name,
+      `!!document.querySelector('.source-text:focus [data-byte-target]') && document.querySelector('.byte-jump input')?.value==='${address}'`,
+    );
+    verifyPreviewJump(await evaluate("(" + readJump + ")()"), field);
+    checks.push({ name, address });
+  }
+}
+
+module.exports = {
+  previewFixture,
+  verifyPreviewRows,
+  verifyPreviewDetails,
+  verifyPreviewJump,
+  exercisePreviews,
+};

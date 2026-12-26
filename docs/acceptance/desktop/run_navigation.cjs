@@ -8,6 +8,7 @@ const path = require("node:path");
 const { connect, powershell, until } = require("../v0.1.0/run_desktop.cjs");
 const { fixture, verifyNavigation } = require("./navigation.cjs");
 const { patternFixture } = require("./patterns.cjs");
+const { previewFixture } = require("./preview.cjs");
 
 async function checkFixture(file, length, expected) {
   // Include one byte past the expected end to detect appended data.
@@ -132,6 +133,8 @@ async function main() {
     fixtureSha256: createHash("sha256").update(fixture).digest("hex"),
     patternBytes: patternFixture.length,
     patternSha256: createHash("sha256").update(patternFixture).digest("hex"),
+    previewBytes: previewFixture.length,
+    previewSha256: createHash("sha256").update(previewFixture).digest("hex"),
     attempts: 0,
     rejectedPorts: 0,
     checks: [],
@@ -139,8 +142,11 @@ async function main() {
   try {
     const file = path.join(run, "rc-desktop.log");
     const patterns = path.join(run, "rc-sentinel.log");
+    const previews = path.join(run, "preview", "rc-desktop.log");
+    fs.mkdirSync(path.dirname(previews));
     fs.writeFileSync(file, fixture, { flag: "wx" });
     fs.writeFileSync(patterns, patternFixture, { flag: "wx" });
+    fs.writeFileSync(previews, previewFixture, { flag: "wx" });
     await runIsolated(
       run,
       report,
@@ -158,7 +164,7 @@ async function main() {
             target,
           ]);
         }
-        async function pickPatterns() {
+        async function pickLogback(input) {
           const select =
             "document.querySelector('.open-controls select:enabled')";
           await until("log format selector", () => web.evaluate("!!" + select));
@@ -167,23 +173,26 @@ async function main() {
             ${select}.dispatchEvent(new Event('change', { bubbles: true }));
           `);
           assert.equal(await web.evaluate(select + ".value"), "logback");
-          await pick(".open-controls", patterns);
+          await pick(".open-controls", input);
         }
         await verifyNavigation(
           web,
           () => pick(".landing", file),
           report.checks,
           (offset, test) => withLockedByte(file, offset, test),
-          pickPatterns,
+          () => pickLogback(patterns),
+          () => pickLogback(previews),
         );
         assert(report.checks.length > 0);
       },
     ).finally(async () => {
-      try {
-        await checkFixture(file, report.fixtureBytes, report.fixtureSha256);
-      } finally {
-        await checkFixture(patterns, report.patternBytes, report.patternSha256);
-      }
+      const hashes = await Promise.allSettled([
+        checkFixture(file, report.fixtureBytes, report.fixtureSha256),
+        checkFixture(patterns, report.patternBytes, report.patternSha256),
+        checkFixture(previews, report.previewBytes, report.previewSha256),
+      ]);
+      for (const result of hashes)
+        if (result.status === "rejected") throw result.reason;
     });
     report.status = "passed";
   } finally {
