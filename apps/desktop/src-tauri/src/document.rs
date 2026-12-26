@@ -234,9 +234,12 @@ pub(crate) struct Activity {
     range: Option<ActivityRange>,
 }
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ActivityRange {
     first: MinuteTarget,
+    first_count: String,
     last: MinuteTarget,
+    last_count: String,
     peak: MinuteTarget,
     count: String,
 }
@@ -561,9 +564,13 @@ impl Document {
             .pattern_activity(index)
             .ok_or("模式编号超出范围")?;
         let range = if let Some(r) = activity.range {
+            let (first, first_count) = self.minute_target_with_count(r.first_second, index)?;
+            let (last, last_count) = self.minute_target_with_count(r.last_second, index)?;
             Some(ActivityRange {
-                first: self.minute_target(r.first_second, index)?,
-                last: self.minute_target(r.last_second, index)?,
+                first,
+                first_count: first_count.to_string(),
+                last,
+                last_count: last_count.to_string(),
                 peak: self.minute_target(r.peak_second, index)?,
                 count: r.peak_count.to_string(),
             })

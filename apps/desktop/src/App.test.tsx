@@ -68,7 +68,9 @@ const activity = {
   untimed: "1",
   range: {
     first: minute(-60),
+    firstCount: "1",
     last: minute(60),
+    lastCount: "1",
     peak: minute(-60),
     count: "1",
   },
@@ -1645,7 +1647,9 @@ describe("desktop investigation", () => {
           untimed: "1",
           range: {
             first: minute(-3600),
+            firstCount: "1",
             last: original,
+            lastCount: "1",
             peak: minute(-3600),
             count: "1",
           },
@@ -3816,7 +3820,14 @@ describe("desktop investigation", () => {
           return {
             activeMinutes: 3,
             untimed: "0",
-            range: { first, last, peak: last, count: "13" },
+            range: {
+              first,
+              firstCount: "7",
+              last,
+              lastCount: "13",
+              peak: last,
+              count: "13",
+            },
           };
         if (cmd === "pattern_neighbors")
           return {
@@ -3951,7 +3962,14 @@ describe("desktop investigation", () => {
         return {
           activeMinutes: 3,
           untimed: "0",
-          range: { first, last, peak: first, count: "1" },
+          range: {
+            first,
+            firstCount: "1",
+            last,
+            lastCount: "1",
+            peak: first,
+            count: "1",
+          },
         };
       if (cmd === "pattern_neighbors") {
         if (args.bucket === 0) return middle.promise;
@@ -4792,6 +4810,57 @@ describe("desktop investigation", () => {
     ]);
   });
 
+  it("labels each distinct activity minute with its own exact pattern count before navigation", async () => {
+    const global = "27021597764222985";
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return { ...doc, utc: true, events: global };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page")
+        return { total: 1, rows: [{ ...group, count: global, global }] };
+      if (cmd === "pattern_activity")
+        return {
+          activeMinutes: 3,
+          untimed: "0",
+          range: {
+            first: minute(-60),
+            firstCount: "9007199254740993",
+            last: minute(60),
+            lastCount: "9007199254740995",
+            peak: minute(0),
+            count: "9007199254740997",
+          },
+        };
+      if (cmd === "source_page") return evidence;
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /orders.Service/ }),
+    );
+    const actions = within(
+      await screen.findByLabelText("模式活动"),
+    ).getAllByRole("button");
+    expect(actions).toHaveLength(3);
+    for (const [index, [label, time, count]] of [
+      ["最早", "1969-12-31 23:59", "9,007,199,254,740,993"],
+      ["峰值", "1970-01-01 00:00", "9,007,199,254,740,997"],
+      ["最晚", "1970-01-01 00:01", "9,007,199,254,740,995"],
+    ].entries()) {
+      const action = actions[index]!;
+      expect(action).toHaveAccessibleName(
+        `定位此模式${label}，${time} UTC，${count} 次`,
+      );
+      expect(action).toHaveTextContent(`${label} ${time} · ${count} 次`);
+      expect(within(action).getByText(`${count} 次`)).toBeVisible();
+    }
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "pattern_page"),
+    ).toHaveLength(1);
+    expect(invoke.mock.calls.some(([cmd]) => cmd === "pattern_neighbors")).toBe(
+      false,
+    );
+  });
+
   it("locates the peak on both pages and retries just the scoped patterns, preserving the evidence page", async () => {
     let fail = true;
     const row = { ...group, index: 40, global: "4" };
@@ -4827,7 +4896,9 @@ describe("desktop investigation", () => {
           untimed: "0",
           range: {
             first: minute(-3600),
+            firstCount: "1",
             last: minute(0, 1, 1),
+            lastCount: "3",
             peak: minute(0, 1, 1),
             count: "3",
           },
@@ -4851,6 +4922,13 @@ describe("desktop investigation", () => {
     fireEvent.click(await screen.findByRole("button", { name: "十六进制" }));
     const source = screen.getByLabelText("日志原文");
     expect(source).toHaveTextContent("ff");
+    const actions = within(screen.getByLabelText("模式活动")).getAllByRole(
+      "button",
+    );
+    expect(actions).toHaveLength(2);
+    expect(actions[0]).toHaveAccessibleName(
+      "定位此模式最早，1969-12-31 23:00 日志本地时间，1 次",
+    );
     const peak = screen.getByRole("button", {
       name: /定位此模式最晚 · 峰值，1970-01-01 00:00 日志本地时间，3 次/,
     });
@@ -5057,7 +5135,9 @@ describe("desktop investigation", () => {
           untimed: "0",
           range: {
             first: minute(60),
+            firstCount: "1",
             last: minute(7200, 2),
+            lastCount: "1",
             peak: minute(3600, 1),
             count: huge,
           },
@@ -5228,7 +5308,9 @@ describe("desktop investigation", () => {
             untimed: "0",
             range: {
               first: minute(0),
+              firstCount: "3",
               last: minute(0),
+              lastCount: "3",
               peak: minute(0),
               count: "3",
             },
@@ -5253,6 +5335,9 @@ describe("desktop investigation", () => {
     expect(summary).toBeVisible();
     expect(summary).toHaveTextContent("此模式 · 全文件 · UTC");
     expect(summary).toHaveTextContent("峰值 1970-01-01 00:00 · 3 次");
+    expect(within(summary).getByRole("button")).toHaveAccessibleName(
+      "定位此模式峰值，1970-01-01 00:00 UTC，3 次",
+    );
     expect(summary).not.toHaveTextContent(/最早|最晚|无有效时间/);
     expect(within(summary).getAllByRole("button")).toHaveLength(1);
     fireEvent.click(orders);
@@ -7366,7 +7451,12 @@ describe("desktop investigation", () => {
     expect(summary).toHaveTextContent("活跃 2 分钟");
     expect(summary).toHaveTextContent("最早 · 峰值 1969-12-31 23:59");
     expect(within(summary).getAllByRole("button")).toHaveLength(2);
-    expect(summary).toHaveTextContent("最晚 1970-01-01 00:01");
+    expect(summary).toHaveTextContent("最晚 1970-01-01 00:01 · 1 次");
+    expect(
+      within(summary).getByRole("button", {
+        name: "定位此模式最晚，1970-01-01 00:01 日志本地时间，1 次",
+      }),
+    ).toBeVisible();
     expect(summary).toHaveTextContent("峰值 1969-12-31 23:59 · 1 次");
     expect(summary).toHaveTextContent("无有效时间 1 次");
     fireEvent.click(screen.getByRole("button", { name: "末个样本" }));

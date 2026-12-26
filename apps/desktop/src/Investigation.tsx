@@ -1565,21 +1565,16 @@ function Activity({
     if (range.peak.start === range.first.start) peakLabel = "最早 · 峰值";
     if (range.peak.start === range.last.start) peakLabel = "最晚 · 峰值";
   }
-  function action(label: string, target: ActivityMinute, peakCount?: string) {
+  function action(label: string, target: ActivityMinute, count: string) {
     const time = stamp(target.start).slice(0, -3);
+    const occurrences = `${number(count)} 次`;
     return (
       <button
-        aria-label={`定位此模式${label}，${time} ${zone}${peakCount ? "，" + number(peakCount) + " 次" : ""}`}
+        aria-label={`定位此模式${label}，${time} ${zone}，${occurrences}`}
         title="在时间线中查看这一分钟，保留全文件样本"
         onClick={() => locate(target)}
       >
-        {label} <time>{time}</time>
-        {peakCount && (
-          <>
-            {" "}
-            · <b>{number(peakCount)} 次</b>
-          </>
-        )}
+        {label} <time>{time}</time> · <b>{occurrences}</b>
       </button>
     );
   }
@@ -1604,9 +1599,10 @@ function Activity({
       {range && (
         <div>
           {range.first.start !== range.peak.start &&
-            action("最早", range.first)}
+            action("最早", range.first, range.firstCount)}
           {action(peakLabel, range.peak, range.count)}
-          {range.last.start !== range.peak.start && action("最晚", range.last)}
+          {range.last.start !== range.peak.start &&
+            action("最晚", range.last, range.lastCount)}
         </div>
       )}
     </aside>

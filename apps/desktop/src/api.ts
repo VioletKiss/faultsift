@@ -97,7 +97,9 @@ export type PatternActivity = {
   untimed: string;
   range: {
     first: ActivityMinute;
+    firstCount: string;
     last: ActivityMinute;
+    lastCount: string;
     peak: ActivityMinute;
     count: string;
   } | null;

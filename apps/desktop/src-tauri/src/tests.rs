@@ -342,6 +342,8 @@ fn activity_uses_global_group_identity_and_preserves_file_order_samples() {
     assert_eq!(activity["untimed"], "1");
     assert_eq!(activity["range"]["first"]["start"], 0);
     assert_eq!(activity["range"]["last"]["start"], 540);
+    assert_eq!(activity["range"]["firstCount"], "2");
+    assert_eq!(activity["range"]["lastCount"], "1");
     assert_eq!(activity["range"]["peak"], activity["range"]["first"]);
     assert_eq!(activity["range"]["count"], "2");
     assert_eq!(d.evidence(index, Sample::First, 0).unwrap().first_line, "2");
@@ -355,6 +357,34 @@ fn activity_uses_global_group_identity_and_preserves_file_order_samples() {
         "other",
         "模式编号超出范围",
     );
+}
+
+#[test]
+fn activity_counts_match_a_last_minute_peak_and_a_single_active_minute() {
+    let mut log = String::new();
+    for n in 0..20 {
+        log.push_str(&row(40, &format!("other{n}"), "failed"));
+    }
+    log.push_str(&row(40, "target", "failed").repeat(3));
+    log.push_str(&row(1, "target", "failed"));
+    log.push_str(&row(40, "single", "failed").repeat(2));
+    let f = Fixture::new(log.as_bytes());
+    let d = f.document();
+    let page = tauri::ipc::InvokeError::from(d.groups(Some(40 * 60), 1).unwrap()).0;
+    let activity = |index| tauri::ipc::InvokeError::from(d.pattern_activity(index).unwrap()).0;
+    let range = &activity(20)["range"];
+    assert_eq!(range["firstCount"], "1");
+    assert_eq!(range["lastCount"], "3");
+    assert_eq!(range["last"]["patternPage"], 1);
+    assert_eq!(range["lastCount"], page["rows"][0]["count"]);
+    assert_eq!(range["peak"], range["last"]);
+    assert_eq!(range["count"], range["lastCount"]);
+    let single = &activity(21)["range"];
+    assert_eq!(single["first"], single["last"]);
+    assert_eq!(single["peak"], single["first"]);
+    assert_eq!(single["count"], "2");
+    assert_eq!(single["firstCount"], single["count"]);
+    assert_eq!(single["lastCount"], single["count"]);
 }
 
 #[test]
@@ -417,10 +447,10 @@ fn activity_targets_resolve_sparse_pages_and_minute_local_group_positions() {
         "other",
         "没有此模式",
     );
-    for (key, start, timeline_page, pattern_page, occurrences, distinct) in [
-        ("first", -60, 0, 0, "1", 1),
-        ("peak", 46 * 60, 1, 1, "23", 21),
-        ("last", 59 * 60, 1, 0, "6", 2),
+    for (key, count_key, start, timeline_page, pattern_page, occurrences, distinct) in [
+        ("first", "firstCount", -60, 0, 0, "1", 1),
+        ("peak", "count", 46 * 60, 1, 1, "23", 21),
+        ("last", "lastCount", 59 * 60, 1, 0, "6", 2),
     ] {
         let target = &activity["range"][key];
         assert_eq!(target["start"], start);
@@ -438,6 +468,8 @@ fn activity_targets_resolve_sparse_pages_and_minute_local_group_positions() {
         assert_eq!(bucket["groups"], distinct);
         assert_eq!(bucket["patterns"], occurrences);
         assert_eq!(groups.rows[0].index, index);
+        let scoped = tauri::ipc::InvokeError::from(groups).0;
+        assert_eq!(activity["range"][count_key], scoped["rows"][0]["count"]);
     }
 }
 
@@ -681,6 +713,11 @@ fn evidence_uses_the_selected_offset_timestamp_and_keeps_invalid_time_unavailabl
     let d = Document::open(&f.0, Profile::SpringModern, &OpenJob::default()).unwrap();
     let location = tauri::ipc::InvokeError::from(d.locate_minute(-60).unwrap()).0;
     assert_eq!(location["exact"]["start"], -60);
+    let activity = tauri::ipc::InvokeError::from(d.pattern_activity(0).unwrap()).0;
+    assert_eq!(activity["untimed"], "1");
+    assert_eq!(activity["range"]["firstCount"], "1");
+    assert_eq!(activity["range"]["lastCount"], "1");
+    assert_eq!(activity["range"]["peak"]["start"], -60);
     let neighbors = tauri::ipc::InvokeError::from(d.pattern_neighbors(0, -60).unwrap()).0;
     assert_eq!(neighbors["next"]["start"], 0);
     assert_eq!(neighbors["next"]["count"], "1");
