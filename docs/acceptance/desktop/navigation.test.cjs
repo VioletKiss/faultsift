@@ -2984,6 +2984,37 @@ test("a late poll, cancellation retry and worker result settle independently", a
   }
 });
 
+test("a discarded sample delivers its name but only an accepted name ends name requests", async () => {
+  const bad = { scanned: "not-bytes", total: "10", name: "discarded.log" };
+  const good = { scanned: "1", total: "10", name: "next.log" };
+  for (const mistake of ["skip name", "repeat name", null]) {
+    const { control, invoke } = replacement();
+    const poll = (includeName) => invoke("open_progress", { includeName });
+    await invoke("begin_open");
+    const worker = invoke("open_log");
+    const first = poll(true);
+    assert(control.reply("open_progress", { ...bad }, true, { discard: true }));
+    assert.deepEqual(await first, bad);
+    if (mistake !== "skip name") {
+      const next = poll(true);
+      assert(control.reply("open_progress", good, true));
+      assert.equal(await next, good);
+    }
+    const last = poll(mistake === "repeat name");
+    if (mistake) {
+      await assert.rejects(last, /Unexpected replacement command/);
+      assert.throws(() => control.pending("open_progress"), /Unexpected/);
+      assert.equal(control.restore(), false);
+    } else {
+      assert(control.reply("open_progress", null, false));
+      assert.equal(await last, null);
+      assert(control.reply("open_log", null));
+      assert.equal(await worker, null);
+      assert(control.restore());
+    }
+  }
+});
+
 test("bad requests and duplicate calls stay visible after the app catches them", async () => {
   const begin = ["begin_open"];
   const open = ["open_log"];
@@ -3033,33 +3064,81 @@ function replacementView() {
   };
 }
 
-test("replacement progress must retain the previous byte, exact counters and safely labeled name", () => {
-  const view = {
-    ...replacementView(),
-    focused: true,
-    error: "取消失败，可重试。测试命令失败。",
-  };
+function checkProgressView(view, phase, scanned, failed, changes) {
   const verify = (change) =>
-    verifyProgress(
-      { ...view, ...change },
-      "正在扫描日志",
-      "18446744073709551614",
-      true,
-    );
+    verifyProgress({ ...view, ...change }, phase, scanned, failed);
   verify({});
   for (const change of [
     { retained: false },
     { visible: false },
     { focused: false },
     { disabled: true },
+    { name: "discarded.log", title: "discarded.log" },
+    ...changes,
+  ])
+    assert.throws(
+      () => verify(change),
+      { code: "ERR_ASSERTION" },
+      phase + JSON.stringify(change),
+    );
+}
+
+test("replacement progress must retain the previous byte, exact counters and safely labeled name", () => {
+  const view = {
+    ...replacementView(),
+    focused: true,
+    error: "取消失败，可重试。测试命令失败。",
+  };
+  checkProgressView(view, "正在扫描日志", "18446744073709551614", true, [
     { phase: "正在扫描日志" },
     { label: view.label.replace("614", "615") },
     { percent: 100 },
     { name: "old.log", title: "old.log" },
     { title: "备份\u202e.log" },
     { error: undefined },
-  ])
-    assert.throws(() => verify(change), { code: "ERR_ASSERTION" });
+  ]);
+});
+
+test("rejected samples preserve preparation, exact bytes at 0.0% and retry at EOF", () => {
+  const preparing = {
+    retained: true,
+    visible: true,
+    focused: true,
+    disabled: false,
+    phase: "新文件 · 正在准备打开日志…",
+  };
+  const scanning = {
+    ...replacementView(),
+    focused: true,
+    percent: 0,
+    label: "已扫描 1 / 18,446,744,073,709,551,615 字节0.0%",
+  };
+  const eof = {
+    ...scanning,
+    phase: "新文件 · 正在整理分析结果…",
+    percent: 100,
+    label:
+      "已扫描 18,446,744,073,709,551,615 / 18,446,744,073,709,551,615 字节100.0%",
+    error: "取消失败，可重试。测试命令失败。",
+  };
+  checkProgressView(preparing, "正在准备打开日志…", undefined, false, [
+    { phase: scanning.phase },
+    { percent: 0 },
+    { label: scanning.label },
+    { title: "discarded.log" },
+  ]);
+  checkProgressView(scanning, "正在扫描日志", "1", false, [
+    { phase: preparing.phase },
+    { label: scanning.label.replace("1 /", "2 /") },
+    { label: scanning.label.replace("615", "614") },
+    { percent: 0.1 },
+  ]);
+  checkProgressView(eof, "正在整理分析结果…", "18446744073709551615", true, [
+    { phase: scanning.phase },
+    { label: eof.label.replace("615", "614") },
+    { percent: 99.9 },
+    { error: undefined },
+  ]);
 });
 
 test("pending name inspection keeps the marked byte fixed and returns focus to Cancel", () => {

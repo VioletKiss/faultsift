@@ -71,14 +71,14 @@ function controlReplacement(win, installInvoke) {
       if (failure) throw failure;
       return waiting.has(command);
     },
-    reply(command, value, includeName) {
+    reply(command, value, includeName, options) {
       if (failure) throw failure;
       const call = waiting.get(command);
       if (!call) throw new Error("No pending " + command);
       if (command === "open_progress") {
         if (includeName !== call.includeName)
           throw new Error("Unexpected includeName");
-        if (value?.name && !stopping) expectName = false;
+        if (value?.name && !stopping && !options?.discard) expectName = false;
       }
       waiting.delete(command);
       if (command === "cancel_open" && value === false) {
@@ -271,7 +271,9 @@ const safeName =
   "[U+2069].log";
 const total = "18446744073709551615";
 const nearEnd = "18446744073709551614";
+const preparing = "正在准备打开日志…";
 const scan = "正在扫描日志";
+const finalizing = "正在整理分析结果…";
 const stopping = "正在取消，等待分析停止…";
 
 function verifyProgress(
@@ -356,9 +358,9 @@ async function exerciseReplacement(
 ) {
   const state = () => evaluate("replacement.state()");
   const pending = (cmd) => wait(cmd, `replacement.pending('${cmd}')`);
-  async function reply(command, value, includeName = false) {
+  async function reply(command, value, includeName = false, options) {
     await pending(command);
-    const args = JSON.stringify([command, value, includeName]);
+    const args = JSON.stringify([command, value, includeName, options]);
     assert(await evaluate(`replacement.reply(...${args})`));
   }
   let position;
@@ -368,6 +370,15 @@ async function exerciseReplacement(
     position ??= view.position;
     assert.deepEqual(view.position, position, "byte moved during replacement");
     checks.push({ name: step, scanned, percent: view.percent });
+  }
+  async function rejected(step, sample, phase, scanned, failed) {
+    await reply("open_progress", sample, phase === preparing, {
+      discard: true,
+    });
+    // An unchanged frame immediately after delivery could predate the reply.
+    // Wait for its successor and hold it until the check is complete.
+    await pending("open_progress");
+    await check("reject progress " + step, phase, scanned, failed);
   }
   const key = (data) => send("Input.dispatchKeyEvent", data);
   const open = {
@@ -390,7 +401,13 @@ async function exerciseReplacement(
     await pending("open_log");
     await wait("replacement focus", "replacement.state().focused");
     await evaluate("replacement.reveal()");
-    await check("prepare replacement", "正在准备打开日志…");
+    await check("prepare replacement", preparing);
+    await rejected("overshoot", { scanned: "11", total: "10" }, preparing);
+    await rejected(
+      "malformed bytes",
+      { scanned: "not-bytes", total, name: "discarded.log" },
+      preparing,
+    );
 
     await reply(
       "open_progress",
@@ -399,6 +416,12 @@ async function exerciseReplacement(
     );
     await wait("first sample", "replacement.state().percent === 0");
     await check("named replacement", scan, "1");
+    await rejected(
+      "changed total",
+      { scanned: "2", total: nearEnd },
+      scan,
+      "1",
+    );
     await reply("open_progress", { scanned: nearEnd, total });
     await wait("counters only", "replacement.state().percent === 99.9");
     await check("retain replacement name", scan, nearEnd);
@@ -440,7 +463,14 @@ async function exerciseReplacement(
     await check("retry available", scan, nearEnd, true);
     await reply("open_progress", { scanned: total, total });
     await wait("finalizing", "replacement.state().percent === 100");
-    await check("finalizing replacement", "正在整理分析结果…", total, true);
+    await check("finalizing replacement", finalizing, total, true);
+    await rejected(
+      "after EOF",
+      { scanned: nearEnd, total },
+      finalizing,
+      total,
+      true,
+    );
 
     await evaluate("replacement.watch()");
     key(down);
