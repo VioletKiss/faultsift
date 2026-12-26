@@ -13,12 +13,35 @@ pub(crate) type Reply<T> = Result<T, CommandError>;
 #[derive(Debug, serde::Serialize)]
 #[serde(tag = "kind", content = "message", rename_all = "camelCase")]
 pub(crate) enum CommandError {
-    FileChanged(&'static str),
+    FileChanged(ChangeNotice),
     SessionExpired(&'static str),
     Retryable(&'static str),
     Other(&'static str),
     #[serde(rename = "other")]
     Capacity(CapacityNotice),
+}
+
+#[derive(Debug)]
+pub(crate) enum ChangeNotice {
+    Current(StaleReason),
+    Opening(StaleReason),
+}
+
+impl serde::Serialize for ChangeNotice {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self {
+            Self::Opening(StaleReason::Missing) => "本次选择的日志已移走或删除，请重新选择文件。",
+            Self::Opening(StaleReason::Unverifiable) => {
+                "无法确认本次选择的日志是否有变化，请检查访问权限并重新打开。"
+            }
+            Self::Opening(_) => "本次选择的日志已变化，请重新打开。",
+            Self::Current(StaleReason::Missing) => "原日志已移走或删除，请重新选择文件。",
+            Self::Current(StaleReason::Unverifiable) => {
+                "无法确认日志是否有变化，请检查访问权限并重新打开。"
+            }
+            Self::Current(_) => "日志文件已变化，请重新打开。",
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -49,6 +72,15 @@ impl serde::Serialize for CapacityNotice {
 impl CommandError {
     pub const EXPIRED: Self = Self::SessionExpired("文件会话已关闭或已替换，请重新打开日志。");
     const MEMORY: Self = Self::Other("可用内存不足，请释放内存后重试。");
+
+    pub fn during_open(self) -> Self {
+        match self {
+            Self::FileChanged(ChangeNotice::Current(reason)) => {
+                Self::FileChanged(ChangeNotice::Opening(reason))
+            }
+            other => other,
+        }
+    }
 }
 
 impl From<&'static str> for CommandError {
@@ -59,11 +91,7 @@ impl From<&'static str> for CommandError {
 
 impl From<StaleReason> for CommandError {
     fn from(reason: StaleReason) -> Self {
-        Self::FileChanged(match reason {
-            StaleReason::Missing => "原日志已移走或删除，请重新选择文件。",
-            StaleReason::Unverifiable => "无法确认日志是否有变化，请检查访问权限并重新打开。",
-            _ => "日志文件已变化，请重新打开。",
-        })
+        Self::FileChanged(ChangeNotice::Current(reason))
     }
 }
 

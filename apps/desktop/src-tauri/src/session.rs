@@ -163,10 +163,11 @@ impl Sessions {
         if pending.job.cancelled() {
             return Ok(None);
         }
-        let Some(doc) = result? else {
+        // Both failures concern the selected file, even if another document is still ready.
+        let Some(doc) = result.map_err(CommandError::during_open)? else {
             return Ok(None);
         };
-        doc.fresh()?;
+        doc.fresh().map_err(CommandError::during_open)?;
         slot.sequence = slot.sequence.checked_add(1).ok_or("会话编号耗尽")?;
         let id = slot.sequence.to_string();
         let summary = doc.summary(id.clone());

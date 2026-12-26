@@ -51,6 +51,13 @@ fn check_error(error: CommandError, kind: &str, hint: &str) {
     assert!(!message.contains("private"));
 }
 
+fn check_file_change(error: CommandError, message: &str) {
+    let value = tauri::ipc::InvokeError::from(error).0;
+    assert_eq!(value.as_object().unwrap().len(), 2);
+    assert_eq!(value["kind"], "fileChanged");
+    assert_eq!(value["message"], message);
+}
+
 #[test]
 fn command_errors_distinguish_failed_reads_and_invalid_snapshots_without_leaking_details() {
     for (kind, hint) in [
@@ -68,18 +75,55 @@ fn command_errors_distinguish_failed_reads_and_invalid_snapshots_without_leaking
         source: io::Error::other("private diagnostic"),
     };
     check_error(read.into(), "retryable", "重试");
+    check_file_change(
+        StaleReason::Missing.into(),
+        "原日志已移走或删除，请重新选择文件。",
+    );
     let validation = FileAccessError::ValidationFailed {
         path: "private.log".into(),
         target: ValidationTarget::CurrentPath,
         source: io::Error::other("private diagnostic"),
     };
-    check_error(validation.into(), "fileChanged", "重新打开");
+    check_file_change(
+        validation.into(),
+        "无法确认日志是否有变化，请检查访问权限并重新打开。",
+    );
     let stale = FileAccessError::StaleSnapshot {
         reason: StaleReason::Replaced,
     };
     let parser = JavaParserError::LineAccess(LineAccessError::FileAccess(stale));
     let nested = TimelineError::Patterns(PatternError::Parser(parser));
-    check_error(nested.into(), "fileChanged", "重新打开");
+    check_file_change(nested.into(), "日志文件已变化，请重新打开。");
+}
+
+#[test]
+fn worker_errors_identify_the_selected_log_even_before_the_first_progress_sample() {
+    let sessions = Sessions::default();
+    for (request, reason, expected) in [
+        (
+            "ui:1",
+            StaleReason::Missing,
+            "本次选择的日志已移走或删除，请重新选择文件。",
+        ),
+        (
+            "ui:2",
+            StaleReason::Unverifiable,
+            "无法确认本次选择的日志是否有变化，请检查访问权限并重新打开。",
+        ),
+        (
+            "ui:3",
+            StaleReason::Replaced,
+            "本次选择的日志已变化，请重新打开。",
+        ),
+    ] {
+        sessions.begin(request).unwrap();
+        sessions.start(request).unwrap();
+        let stale = FileAccessError::StaleSnapshot { reason };
+        let parser = JavaParserError::LineAccess(LineAccessError::FileAccess(stale));
+        let error = TimelineError::Patterns(PatternError::Parser(parser));
+        check_file_change(sessions.finish(Err(error.into())).err().unwrap(), expected);
+        assert!(sessions.recover(request, None).unwrap().is_none());
+    }
 }
 
 fn check_analysis_error(error: TimelineError, expected: &str) {
@@ -1506,10 +1550,9 @@ fn recovery_returns_a_fresh_summary_or_only_a_close_id_for_the_current_publicati
         assert_eq!(error["message"], "日志文件已变化，请重新打开。");
         assert_eq!(error["closeId"], id);
         assert_eq!(rejection(request, previous), error);
-        check_error(
+        check_file_change(
             sessions.current(id).unwrap().fresh().unwrap_err(),
-            "fileChanged",
-            "重新打开",
+            "日志文件已变化，请重新打开。",
         );
     }
     assert_eq!(
@@ -1596,14 +1639,15 @@ fn cancel_failure_replacement_and_stale_handles_do_not_mix_sessions() {
 }
 #[test]
 fn cancellation_before_worker_start_and_stale_publication_preserve_ready_file() {
-    let sessions = Sessions::default();
     let ready = Fixture::new(row(0, "L", "ready").as_bytes());
+    let sessions = Sessions::default();
     sessions.begin("ui:1").unwrap();
     let id = sessions
         .finish(Ok(Some(ready.document())))
         .unwrap()
         .unwrap()
         .id;
+    let original = sessions.current(&id).unwrap();
     sessions.begin("ui:2").unwrap();
     sessions.cancel("ui:2").unwrap();
     assert!(sessions.start("ui:2").unwrap().cancelled());
@@ -1612,13 +1656,27 @@ fn cancellation_before_worker_start_and_stale_publication_preserve_ready_file() 
     let changed = Fixture::new(row(0, "M", "changed").as_bytes());
     let mut writer = OpenOptions::new().append(true).open(&changed.0).unwrap();
     sessions.begin("ui:3").unwrap();
-    let candidate = changed.document();
+    let job = sessions.start("ui:3").unwrap();
+    let candidate = Document::open(&changed.0, Profile::SpringClassic, &job).unwrap();
     writer.write_all(b"extra").unwrap();
-    check_error(
+    check_file_change(
         sessions.finish(Ok(Some(candidate))).err().unwrap(),
-        "fileChanged",
-        "重新打开",
+        "本次选择的日志已变化，请重新打开。",
     );
+    assert!(sessions.recover("ui:3", Some(&id)).unwrap().is_none());
+    sessions.begin("ui:4").unwrap();
+    sessions.start("ui:4").unwrap();
+    sessions.cancel("ui:4").unwrap();
+    assert!(
+        sessions
+            .finish(Err(StaleReason::Missing.into()))
+            .unwrap()
+            .is_none()
+    );
+    assert!(std::sync::Arc::ptr_eq(
+        &sessions.current(&id).unwrap(),
+        &original
+    ));
     assert!(sessions.current(&id).unwrap().fresh().is_ok());
     sessions.close(&id).unwrap();
 }
