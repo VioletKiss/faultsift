@@ -8,6 +8,7 @@ import {
 } from "react";
 import {
   call,
+  type DesktopFailure,
   desktopFailure,
   isDesktopFailure,
   type Profile,
@@ -25,9 +26,34 @@ const profileLabels: Record<Profile, string> = {
   log4j2: "Log4j2",
 };
 
+type Session = Summary | { id: string; closeUnconfirmed: true } | null;
+
+async function closeSession(
+  id: string,
+): Promise<"closed" | "unknown" | DesktopFailure> {
+  try {
+    await call("close_log", { id });
+  } catch (error) {
+    if (isDesktopFailure(error))
+      return error.kind === "sessionExpired" ? "closed" : error;
+    // The host closes only a matching ID. If the first call took effect,
+    // repeating that same close returns sessionExpired.
+    try {
+      await call("close_log", { id });
+    } catch (confirmation) {
+      if (
+        !isDesktopFailure(confirmation) ||
+        confirmation.kind !== "sessionExpired"
+      )
+        return "unknown";
+    }
+  }
+  return "closed";
+}
+
 export default function App() {
   const [profile, setProfile] = useState<Profile>("springModern");
-  const [doc, setDoc] = useState<Summary | null>(null),
+  const [session, setSession] = useState<Session>(null),
     [operation, setOperation] = useState<"open" | "confirm" | "close" | null>(
       null,
     ),
@@ -39,6 +65,7 @@ export default function App() {
       operation: "open" | "close" | "unconfirmed";
       message: string;
     } | null>(null);
+  const doc = session && "closeUnconfirmed" in session ? null : session;
   const busy = operation !== null;
   const active = useRef(false);
   const [owner] = useState(() => crypto.randomUUID());
@@ -47,7 +74,7 @@ export default function App() {
   const closeButton = useRef<HTMLButtonElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
-  const previousId = useRef(doc?.id);
+  const previousSession = useRef(session);
   const restored = useRef(false);
   const opening = useRef<{
     origin: HTMLElement | null;
@@ -77,10 +104,10 @@ export default function App() {
       return;
     }
     opening.current = null;
-    if (previousId.current !== doc?.id) {
-      previousId.current = doc?.id;
+    if (previousSession.current !== session) {
+      previousSession.current = session;
       if (error?.operation !== "unconfirmed")
-        (doc ? title : openButton).current?.focus();
+        (doc ? title : session ? closeButton : openButton).current?.focus();
     } else if (
       start &&
       !error &&
@@ -92,7 +119,7 @@ export default function App() {
       if (document.activeElement === document.body) openButton.current?.focus();
       restored.current = document.activeElement !== focused;
     }
-  }, [busy, registered, doc, error]);
+  }, [busy, registered, doc, session, error]);
   const open = useCallback(
     async (event?: MouseEvent<HTMLButtonElement>) => {
       if (active.current) return;
@@ -117,7 +144,7 @@ export default function App() {
         });
         registeredWithHost = true;
         const next = await call("open_log", { request, profile });
-        if (next) setDoc(next);
+        if (next) setSession(next);
       } catch (e) {
         if (registeredWithHost && !isDesktopFailure(e)) {
           // The host may have replaced the document before losing the reply.
@@ -125,16 +152,16 @@ export default function App() {
           try {
             const next = await call("recover_open", {
               request,
-              previousId: doc?.id ?? null,
+              previousId: session?.id ?? null,
             });
             if (next !== null) {
-              if (!next?.id || next.id === doc?.id)
+              if (!next?.id || next.id === session?.id)
                 throw new Error("Invalid recovered session");
-              setDoc(next);
+              setSession(next);
               return;
             }
           } catch {
-            setDoc(null);
+            setSession(null);
             setError({
               operation: "unconfirmed",
               message: "请重新选择日志。若文件仍被占用，请重启应用。",
@@ -149,7 +176,7 @@ export default function App() {
         setRegistered(null);
       }
     },
-    [owner, profile, doc?.id],
+    [owner, profile, session?.id],
   );
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -169,24 +196,20 @@ export default function App() {
     return () => window.removeEventListener("keydown", key);
   }, [open]);
   const close = async () => {
-    if (!doc || active.current) return;
+    if (!session || active.current) return;
     active.current = true;
     setOperation("close");
     setError(null);
     try {
-      await call("close_log", { id: doc.id });
-    } catch (e) {
-      const failure = desktopFailure(e);
-      // An expired session is already closed on the host.
-      if (failure.kind !== "sessionExpired") {
-        setError({ operation: "close", message: failure.message });
-        return;
-      }
+      const result = await closeSession(session.id);
+      if (result === "closed") setSession(null);
+      else if (result === "unknown" || !doc)
+        setSession({ id: session.id, closeUnconfirmed: true });
+      else setError({ operation: "close", message: result.message });
     } finally {
       active.current = false;
       setOperation(null);
     }
-    setDoc(null);
   };
   const fileError = error
     ? (resume?: () => void) => (
@@ -313,6 +336,24 @@ export default function App() {
         )
       )}
       {!doc && fileError?.()}
+      {session && !doc && (
+        <div role="alert" className="banner error">
+          <div>
+            <strong>无法确认关闭结果</strong>
+            <p>
+              文件可能仍被占用。请重试关闭，或重新选择日志。若仍失败，请重启应用。
+            </p>
+          </div>
+          <button
+            ref={closeButton}
+            onKeyDown={preventRepeatedEnter}
+            onClick={close}
+            disabled={busy}
+          >
+            {operation === "close" ? "正在关闭…" : "重试关闭"}
+          </button>
+        </div>
+      )}
       {doc ? (
         <Investigation
           doc={doc}

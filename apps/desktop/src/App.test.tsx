@@ -10599,7 +10599,7 @@ describe("desktop investigation", () => {
       if (cmd === "pattern_page") return patterns;
       if (cmd === "pattern_activity") return activity;
       if (cmd === "source_page") return evidence;
-      if (cmd === "close_log" && ++closes === 1) throw Error("private");
+      if (cmd === "close_log" && ++closes === 1) throw temporary;
     });
     render(<App />);
     openFile();
@@ -10608,8 +10608,11 @@ describe("desktop investigation", () => {
     );
     const source = await screen.findByLabelText("日志原文");
     const close = await screen.findByRole("button", { name: "关闭文件" });
+    fireEvent.change(byteField(), { target: { value: "307" } });
     fireEvent.click(close);
     expect(await screen.findByRole("alert")).toHaveTextContent("关闭文件失败");
+    expect(closes).toBe(1);
+    expect(byteField()).toHaveValue("307");
     expect(screen.queryByRole("button", { name: "返回原文" })).toBeNull();
     expect(screen.getByLabelText("日志原文")).toBe(source);
     expectFreshEnter(screen.getByRole("button", { name: "关闭提示" }));
@@ -10621,6 +10624,144 @@ describe("desktop investigation", () => {
     expect(
       await screen.findByRole("heading", { name: "打开日志" }),
     ).toBeVisible();
+    expect(closes).toBe(2);
+    expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
+  });
+  it.each(["request", "reply"])(
+    "confirms a lost close %s once with the original ID and keeps the picker blocked",
+    async (lost) => {
+      const id = "9007199254740993";
+      const first = deferred<void>(),
+        second = deferred<void>();
+      let closes = 0;
+      const invoke = bridge(async (cmd) => {
+        if (cmd === "open_log") return { ...doc, id };
+        if (cmd === "timeline_page") return timeline;
+        if (cmd === "pattern_page") return patterns;
+        if (cmd === "close_log") {
+          if (++closes === 1) {
+            await first.promise;
+            throw Error("private");
+          }
+          await second.promise;
+          if (lost === "reply") throw expired;
+        }
+      });
+      render(<App />);
+      openFile();
+      await screen.findByText("orders.Service");
+      invoke.mockClear();
+      const close = ["close_log", { id }];
+      fireEvent.click(screen.getByRole("button", { name: "关闭文件" }));
+      expect(invoke.mock.calls).toEqual([close]);
+      await act(async () => first.resolve());
+      expect(screen.getByRole("button", { name: "正在关闭…" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: /打开日志/ })).toBeDisabled();
+      fireEvent.keyDown(window, { ctrlKey: true, key: "o" });
+      expect(invoke.mock.calls).toEqual([close, close]);
+      await act(async () => second.resolve());
+      expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByText("orders.Service")).toBeNull();
+      expect(invoke.mock.calls).toEqual([close, close]);
+    },
+  );
+  it.each(["transport", "command"])(
+    "retires evidence on a second close failure (%s) until an explicit retry confirms release",
+    async (failure) => {
+      const invoke = await openScopedSample(() => evidence);
+      const manual = deferred<void>();
+      invoke
+        .mockClear()
+        .mockRejectedValueOnce(Error("private"))
+        .mockRejectedValueOnce(
+          failure === "command" ? temporary : Error("private"),
+        )
+        .mockImplementationOnce(async () => {
+          await manual.promise;
+          throw temporary;
+        });
+      fireEvent.click(screen.getByRole("button", { name: "关闭文件" }));
+      const warning = await screen.findByRole("alert");
+      expect(warning).toHaveTextContent("无法确认关闭结果");
+      expect(warning).toHaveTextContent("文件可能仍被占用");
+      expect(warning).not.toHaveTextContent(/private|读取日志失败/);
+      expect(screen.getByRole("heading", { name: "打开日志" })).toBeVisible();
+      expect(screen.queryByLabelText("日志原文")).toBeNull();
+      expect(screen.queryByText("orders.Service")).toBeNull();
+      const retry = within(warning).getByRole("button", { name: "重试关闭" });
+      expect(retry).toHaveFocus();
+      expectFreshEnter(retry);
+      const close = ["close_log", { id: doc.id }];
+      expect(invoke.mock.calls).toEqual([close, close]);
+
+      retry.blur();
+      fireEvent.click(retry);
+      expect(screen.getByRole("button", { name: "正在关闭…" })).toBeDisabled();
+      fireEvent.keyDown(window, { ctrlKey: true, key: "o" });
+      await act(async () => manual.resolve());
+      expect(invoke.mock.calls).toEqual([close, close, close]);
+      expect(screen.getByRole("alert")).toHaveTextContent("无法确认关闭结果");
+      expect(screen.queryByLabelText("日志原文")).toBeNull();
+      expect(retry).toHaveFocus();
+      if (failure === "transport") invoke.mockRejectedValueOnce(expired);
+      fireEvent.click(retry);
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
+      expect(invoke.mock.calls).toEqual([close, close, close, close]);
+    },
+  );
+  it("keeps an uncertain close through cancelled and failed opens but retires it on replacement", async () => {
+    const late = deferred<void>();
+    const invoke = await openScopedSample(async ({ page }) => {
+      if (!page) return evidence;
+      await late.promise;
+      throw expired;
+    });
+    fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+    expect(invoke).toHaveBeenLastCalledWith(
+      "source_page",
+      expect.objectContaining({ page: 1 }),
+    );
+    invoke
+      .mockRejectedValueOnce(Error("private"))
+      .mockRejectedValueOnce(Error("private"));
+    fireEvent.click(screen.getByRole("button", { name: "关闭文件" }));
+    const retry = await screen.findByRole("button", { name: "重试关闭" });
+    const cancelled = deferred<null>();
+    invoke
+      .mockResolvedValueOnce(undefined)
+      .mockReturnValueOnce(cancelled.promise);
+    fireEvent.keyDown(retry, { ctrlKey: true, key: "o" });
+    const cancel = await screen.findByRole("button", { name: "取消" });
+    expect(retry).toBeDisabled();
+    fireEvent.click(cancel);
+    await act(async () => cancelled.resolve(null));
+    expect(retry).toHaveFocus();
+    expect(screen.getByRole("alert")).toHaveTextContent("无法确认关闭结果");
+
+    invoke.mockResolvedValueOnce(undefined).mockRejectedValueOnce(temporary);
+    openFile();
+    const dismiss = await screen.findByRole("button", { name: "关闭提示" });
+    expect(screen.getAllByRole("alert")).toHaveLength(2);
+    expect(retry).toBeEnabled();
+    fireEvent.click(dismiss);
+    expect(screen.getByRole("alert")).toHaveTextContent("无法确认关闭结果");
+    const next = { ...doc, id: "13", name: "new.log" };
+    invoke.mockResolvedValueOnce(undefined).mockResolvedValueOnce(next);
+    openFile();
+    const title = await screen.findByRole("heading", { name: next.name });
+    await act(async () => late.resolve());
+    expect(title).toHaveFocus();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "重试关闭" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "关闭文件" }));
+    await screen.findByRole("heading", { name: "打开日志" });
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === "close_log")).toEqual([
+      ["close_log", { id: doc.id }],
+      ["close_log", { id: doc.id }],
+      ["close_log", { id: next.id }],
+    ]);
   });
   it("closes an expired session and blocks overlapping picker requests", async () => {
     const close = deferred<void>();
