@@ -383,6 +383,7 @@ async function exerciseSelection(
 module.exports = {
   exerciseReaderReturn,
   exerciseSelection,
+  inspectText,
   selectionCase,
   verifyPosition,
   verifyRange,

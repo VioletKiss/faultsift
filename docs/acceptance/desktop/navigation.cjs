@@ -1252,7 +1252,15 @@ async function verifyNavigation(
   resize(compact);
   await wait("compact preview window", "innerWidth===660 && innerHeight===520");
   await pickPreviews();
-  await exercisePreviews({ evaluate, wait, enter, checks, pickDirections });
+  await exercisePreviews({
+    evaluate,
+    wait,
+    enter,
+    send,
+    pressEnter,
+    checks,
+    pickDirections,
+  });
 }
 
 module.exports = {

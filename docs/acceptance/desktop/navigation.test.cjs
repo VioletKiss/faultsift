@@ -10,6 +10,7 @@ const {
   directionFixture,
   verifyDirectionActions,
   verifyDirectionJump,
+  verifyLoggerReadout,
   previewFixture,
   verifyPreviewRows,
   verifyPreviewDetails,
@@ -161,6 +162,7 @@ test("preview jumps require the first sample and a visible, focused byte on the 
       page: `本段字节 [${from}, ${to})`,
       sampleRange: "字节 [0, 8206)",
       address,
+      draft: address,
       field,
       focused: true,
       visible: true,
@@ -177,6 +179,7 @@ test("preview jumps require the first sample and a visible, focused byte on the 
       { page: `本段字节 [${from}, ${to - 1})` },
       { sampleRange: "字节 [0, 8205)" },
       { address: String(Number(address) + 1) },
+      { draft: "00" },
       { field: field === "logger" ? "message" : "logger" },
       { focused: false },
       { visible: false },
@@ -252,7 +255,7 @@ test("only real direction controls have one usable action per field in the first
   }
 });
 
-test("direction jumps distinguish the field target from the first control on the aligned page", () => {
+function directionJumpStates() {
   const hex = (start, end) =>
     directionFixture.toString("hex", start, end).match(/../g).join(" ");
   const common = {
@@ -263,12 +266,13 @@ test("direction jumps distinguish the field target from the first control on the
     focused: true,
     visible: true,
   };
-  for (const state of [
+  return [
     {
       ...common,
       field: "logger",
       page: "本段字节 [0, 8191)",
       address: "8176",
+      draft: "8176",
       hex: hex(0, 8191),
       marked: hex(0, 8191),
       targets: [{ offset: 8176 * 3, byte: "e2" }],
@@ -280,13 +284,18 @@ test("direction jumps distinguish the field target from the first control on the
       field: "message",
       page: "本段字节 [8191, 8315)",
       address: "8191",
+      draft: "8191",
       hex: hex(8191, 8315),
       marked: hex(8191, 8198),
       targets: [{ offset: 0, byte: "d8" }],
       notice: "本段首个方向控制符 U+061C · 字节 8191 · 样本内",
       unit: "U+061C · 第 1/2 字节",
     },
-  ]) {
+  ];
+}
+
+test("direction jumps distinguish the field target from the first control on the aligned page", () => {
+  for (const state of directionJumpStates()) {
     const logger = state.field === "logger";
     const check = (change) =>
       verifyDirectionJump({ ...state, ...change }, state.field);
@@ -298,6 +307,7 @@ test("direction jumps distinguish the field target from the first control on the
       { sampleRange: "字节 [8251, 8315)" },
       { page: state.page.replace("8191", "8192") },
       { address: logger ? "25" : "8192" },
+      { draft: "00" },
       { field: logger ? "message" : "logger" },
       { focused: false },
       { visible: false },
@@ -312,6 +322,75 @@ test("direction jumps distinguish the field target from the first control on the
       { unit: state.unit.replace("1/", "2/") },
     ])
       assert.throws(() => check(change), assert.AssertionError);
+  }
+});
+
+test("only reader re-entry retains the rejected draft over the selected Logger byte", () => {
+  const [logger] = directionJumpStates();
+  const error = "请输入 0 到 8314 之间的整数，不含前导零";
+  const repeat = {
+    invalid: "false",
+    error: null,
+    linked: false,
+    described: false,
+    visible: true,
+    value: "0xe2 · 十进制 226 · 非 ASCII 字节",
+    range: null,
+    membership: null,
+  };
+  const selection = {
+    ...repeat,
+    range: "原文选区 [8176, 8180) · 4 字节",
+    membership: "选区全在样本内",
+  };
+  const resume = {
+    ...selection,
+    invalid: "true",
+    error,
+    linked: true,
+    described: true,
+  };
+  for (const [step, draft, feedback] of [
+    ["repeat", "8176", repeat],
+    ["selection", "8176", selection],
+    ["resume", "00", resume],
+  ]) {
+    const check = (change) =>
+      verifyLoggerReadout({ ...logger, draft, feedback, ...change }, step);
+    check({});
+    for (const change of [
+      { draft: "" },
+      { draft: step === "resume" ? "8176" : "00" },
+      { address: "00" },
+      { sample: "last" },
+      { minute: "1970-01-01 00:03" },
+      { selected: false },
+      { field: "message" },
+      { focused: false },
+      { visible: false },
+      { targets: [{ offset: 25 * 3, byte: "e2" }] },
+      { targets: [{ offset: 8176 * 3, byte: "80" }] },
+      { unit: "U+202E · 第 2/3 字节" },
+    ])
+      assert.throws(() => check(change), assert.AssertionError);
+    for (const change of [
+      { visible: false },
+      { value: null },
+      { value: "0x80 · 十进制 128 · 非 ASCII 字节" },
+      { invalid: feedback.invalid === "true" ? "false" : "true" },
+      { error: feedback.error ? null : error },
+      { error: error.replace("8314", "8315") },
+      { linked: !feedback.linked },
+      { described: !feedback.described },
+      { range: feedback.range ? null : selection.range },
+      { range: "原文选区 [8176, 8179) · 3 字节" },
+      { membership: feedback.membership ? null : selection.membership },
+      { membership: "选区全在样本前" },
+    ])
+      assert.throws(
+        () => check({ feedback: { ...feedback, ...change } }),
+        assert.AssertionError,
+      );
   }
 });
 

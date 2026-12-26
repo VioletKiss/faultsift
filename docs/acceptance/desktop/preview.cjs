@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { inspectText } = require("./selection.cjs");
 
 // The logger ends before the first sample's page boundary. The message
 // starts just past it. Both fields contain a literal U+FFFD before damage.
@@ -120,9 +121,14 @@ function verifyJump(state, field, input, address, split, sampleEnd) {
 
 function verifyPreviewJump(state, field) {
   verifyJump(state, field, previewFixture, offsets[field], 8192, first.length);
+  assert.equal(state.draft, String(offsets[field]));
 }
 
-function verifyDirectionJump(state, field) {
+function verifyDirectionJump(
+  state,
+  field,
+  draft = String(controls[field].address),
+) {
   verifyJump(
     state,
     field,
@@ -131,6 +137,7 @@ function verifyDirectionJump(state, field) {
     8191,
     8198,
   );
+  assert.equal(state.draft, draft, "byte offset draft");
   assert.equal(
     state.notice,
     field === "logger"
@@ -140,6 +147,26 @@ function verifyDirectionJump(state, field) {
   assert.equal(
     state.unit,
     field === "logger" ? "U+202E · 第 1/3 字节" : "U+061C · 第 1/2 字节",
+  );
+}
+
+function verifyLoggerReadout(state, step) {
+  const rejected = step === "resume";
+  const selected = step !== "repeat";
+  verifyDirectionJump(state, "logger", rejected ? "00" : "8176");
+  assert.deepEqual(
+    state.feedback,
+    {
+      invalid: String(rejected),
+      error: rejected ? "请输入 0 到 8314 之间的整数，不含前导零" : null,
+      linked: rejected,
+      described: rejected,
+      visible: true,
+      value: "0xe2 · 十进制 226 · 非 ASCII 字节",
+      range: selected ? "原文选区 [8176, 8180) · 4 字节" : null,
+      membership: selected ? "选区全在样本内" : null,
+    },
+    step + " byte readout",
   );
 }
 
@@ -221,10 +248,40 @@ function readJump() {
     box.left + box.width / 2,
     box.top + box.height / 2,
   );
-  const address = $(".byte-jump input").value;
+  const input = $(".byte-jump input");
+  const status = $(".byte-jump [role=status]");
+  const alert = $(".byte-jump [role=alert]");
+  const visible = (el) => {
+    const r = el.getBoundingClientRect();
+    return (
+      el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
+      r.width > 0 &&
+      r.height > 0 &&
+      r.left >= -0.5 &&
+      r.top >= -0.5 &&
+      r.right <= innerWidth + 0.5 &&
+      r.bottom <= innerHeight + 0.5 &&
+      el.contains(
+        document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2),
+      )
+    );
+  };
   return {
+    draft: input.value,
+    feedback: {
+      invalid: input.getAttribute("aria-invalid"),
+      error: alert?.textContent ?? null,
+      linked:
+        !!alert?.id && input.getAttribute("aria-describedby") === alert.id,
+      described: input.hasAttribute("aria-describedby"),
+      visible: visible(status) && [...status.children].every(visible),
+      value: status.querySelector(".byte-value")?.textContent,
+      range: status.querySelector(".selection-range")?.textContent ?? null,
+      membership:
+        status.querySelector(".selection-membership")?.textContent ?? null,
+    },
     notice: $(".direction-notice > span")?.textContent,
-    unit: $(".byte-jump .byte-unit")?.textContent,
+    unit: status.querySelector(".byte-unit")?.textContent,
     sample:
       $('.segmented[aria-label="全文件样本"] [aria-pressed=true]')
         ?.textContent === "首个样本"
@@ -237,10 +294,9 @@ function readJump() {
     sampleRange: $(".sample-range").textContent.split(" · ").pop(),
     page: $(".source-toolbar .page-range").textContent,
     address:
-      $(".byte-jump .byte-address")?.textContent ===
-      "字节 " + address + " · 样本内"
-        ? address
-        : null,
+      status
+        .querySelector(".byte-address")
+        ?.textContent.match(/^字节 ([0-9]+) · 样本内$/)?.[1] ?? null,
     field: target.closest("mark [data-logger]")
       ? "logger"
       : target.closest("mark [data-message]")
@@ -270,10 +326,67 @@ function readJump() {
   };
 }
 
+async function exerciseReadout({
+  evaluate,
+  wait,
+  enter,
+  send,
+  pressEnter,
+  checks,
+}) {
+  async function rejectDraft() {
+    const input = "document.querySelector('.byte-jump input')";
+    await evaluate(input + ".focus(); " + input + ".select()");
+    send("Input.insertText", { text: "00" });
+    await wait("edited offset", input + ".value==='00'");
+    pressEnter();
+    await wait(
+      "rejected offset",
+      "!!document.querySelector('.byte-jump input[aria-invalid=true]:focus') && !!document.querySelector('.byte-jump [role=alert]')",
+    );
+  }
+  async function check(step) {
+    const name = "byte readout " + step;
+    await wait(
+      name,
+      "!!document.querySelector('.source-text:focus [data-byte-target]')",
+    );
+    verifyLoggerReadout(await evaluate("(" + readJump + ")()"), step);
+    checks.push({ name, address: controls.logger.address });
+  }
+  await rejectDraft();
+  await enter(".logger-detail button", "定位方向控制符 U+202E");
+  await check("repeat");
+
+  await enter(".source-toolbar button", "十六进制");
+  await wait(
+    "logger text",
+    "!!document.querySelector('.source-toolbar button[aria-pressed=false]')",
+  );
+  const from = directionFixture.toString("utf8", 0, 8176).length;
+  const selection = await evaluate(`(${inspectText})(${from}, 2, false)`);
+  assert.equal(selection.text, "\u202eX");
+  assert(selection.focused && selection.anchored);
+  for (const type of ["rawKeyDown", "keyUp"])
+    send("Input.dispatchKeyEvent", {
+      type,
+      key: "Enter",
+      code: "Enter",
+      windowsVirtualKeyCode: 13,
+      modifiers: 2,
+    });
+  await check("selection");
+  await rejectDraft();
+  await enter(".reader-title button", "跳到标记");
+  await check("resume");
+}
+
 async function exercisePreviews({
   evaluate,
   wait,
   enter,
+  send,
+  pressEnter,
   checks,
   pickDirections,
 }) {
@@ -356,6 +469,15 @@ async function exercisePreviews({
       "direction preview " + field,
       verifyDirectionJump,
     );
+    if (field === "logger")
+      await exerciseReadout({
+        evaluate,
+        wait,
+        enter,
+        send,
+        pressEnter,
+        checks,
+      });
   }
 }
 
@@ -363,6 +485,7 @@ module.exports = {
   directionFixture,
   verifyDirectionActions,
   verifyDirectionJump,
+  verifyLoggerReadout,
   previewFixture,
   verifyPreviewRows,
   verifyPreviewDetails,
