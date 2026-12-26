@@ -8820,6 +8820,75 @@ describe("desktop investigation", () => {
     expect(screen.queryByRole("group", { name: "全文件分钟峰值" })).toBeNull();
   }
 
+  it("leaves unrelated open chords and composition with the active draft", async () => {
+    const invoke = await openScopedSample(() => evidence);
+    locateByte("0");
+    const field = byteField();
+    field.focus();
+    fireEvent.change(field, { target: { value: "123" } });
+    const calls = invoke.mock.calls.length;
+    for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+      for (const event of [
+        { key: "o", altKey: true },
+        { key: "O", shiftKey: true },
+        { key: "o", isComposing: true },
+        { key: "o", ctrlKey: true, metaKey: true },
+        { key: "p", code: "KeyO" },
+      ])
+        expect(fireEvent.keyDown(field, { ...modifier, ...event })).toBe(true);
+    }
+    expect(fireEvent.keyDown(field, { key: "o" })).toBe(true);
+    expect(invoke).toHaveBeenCalledTimes(calls);
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("123");
+    expect(screen.getByText("字节 0 · 样本内")).toBeVisible();
+  });
+
+  it("keeps file recovery available when a control consumed the open shortcut", async () => {
+    const invoke = bridge(() => {
+      throw temporary;
+    });
+    render(<App />);
+    openFile();
+    const alert = await screen.findByRole("alert");
+    const dismiss = within(alert).getByRole("button", { name: "关闭提示" });
+    dismiss.addEventListener("keydown", (event) => event.preventDefault(), {
+      once: true,
+    });
+    const calls = invoke.mock.calls.length;
+    expect(fireEvent.keyDown(dismiss, { key: "o", ctrlKey: true })).toBe(false);
+    expect(invoke).toHaveBeenCalledTimes(calls);
+    expect(alert).toBeVisible();
+    expect(dismiss).toHaveFocus();
+  });
+
+  it("consumes exact open shortcuts without duplicating a pending request", async () => {
+    const result = deferred<null>();
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return result.promise;
+    });
+    render(<App />);
+    const landing = screen.getByRole("button", { name: /打开日志/ });
+    const ctrl = { key: "O", ctrlKey: true };
+    const meta = { key: "o", metaKey: true };
+    expect(fireEvent.keyDown(landing, { ...ctrl, repeat: true })).toBe(false);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(fireEvent.keyDown(landing, ctrl)).toBe(false);
+    const cancel = await screen.findByRole("button", { name: "取消" });
+    expect(fireEvent.keyDown(cancel, meta)).toBe(false);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    await act(async () => result.resolve(null));
+    expect(landing).toHaveFocus();
+    expect(fireEvent.keyDown(landing, meta)).toBe(false);
+    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(4));
+    expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+      "begin_open",
+      "open_log",
+      "begin_open",
+      "open_log",
+    ]);
+  });
+
   it.each(["dismiss", "cancel", "move", "retry", "detach"])(
     "restores Ctrl+O focus only while the reader still owns it (%s)",
     async (action) => {

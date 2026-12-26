@@ -99,10 +99,17 @@ export default function App() {
   );
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") {
-        e.preventDefault();
-        if (!e.repeat) void open();
-      }
+      if (
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.altKey ||
+        e.shiftKey ||
+        e.ctrlKey === e.metaKey ||
+        e.key.toLowerCase() !== "o"
+      )
+        return;
+      e.preventDefault();
+      if (!e.repeat) void open();
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
