@@ -226,3 +226,58 @@ export function call<K extends keyof Commands>(
     });
   return host.core.invoke<Commands[K][1]>(name, args);
 }
+
+function byteOffset(value: unknown) {
+  return value === "0" ? 0n : positiveU64(value);
+}
+
+// The host chooses the signed page. UTF-8 alignment can shift the start
+// back by up to three bytes, so check the returned interval directly.
+function coversByte(data: Evidence, offset: string, size: string) {
+  const start = byteOffset(data?.start);
+  const target = byteOffset(offset);
+  const limit = positiveU64(size);
+  if (start === null || target === null || limit === null) return false;
+  const { bytes, invalidUtf8 } = data;
+  if (!Array.isArray(bytes) || bytes.length > 8192 + 3) return false;
+  const end = start + BigInt(bytes.length);
+  if (target < start || target >= end || end > limit) return false;
+  // Rendering also consumes both sample edges, at most two exception
+  // spans (primary and cause), and the first invalid byte directly.
+  const first = byteOffset(data.sampleStart);
+  const after = byteOffset(data.sampleEnd);
+  if (
+    first === null ||
+    after === null ||
+    first >= after ||
+    after > limit ||
+    !Array.isArray(data.classSpans) ||
+    data.classSpans.length > 2 ||
+    data.classSpans.some((span) => !span) ||
+    (invalidUtf8 !== null &&
+      (!Number.isInteger(invalidUtf8) ||
+        invalidUtf8 < 0 ||
+        invalidUtf8 >= bytes.length))
+  )
+    return false;
+  for (const value of bytes) {
+    if (!Number.isInteger(value) || value < 0 || value > 255) return false;
+  }
+  return true;
+}
+
+export async function sourceAtByte(
+  args: Commands["source_at_byte"][0],
+  size: string,
+) {
+  const result = await call("source_at_byte", args);
+  if (
+    !Number.isSafeInteger(result?.page) ||
+    !coversByte(result.evidence, args.offset, size)
+  )
+    throw {
+      kind: "retryable",
+      message: "未能确认目标字节所在的原文段，请重试。",
+    } satisfies DesktopFailure;
+  return result;
+}

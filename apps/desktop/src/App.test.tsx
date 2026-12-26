@@ -6006,6 +6006,120 @@ describe("desktop investigation", () => {
     ).toEqual([edge, edge, edge - 1n, edge].map(String));
   });
 
+  it("rejects malformed byte replies until an explicit retry confirms the exact offset", async () => {
+    const size = 18446744073709551615n;
+    const offset = String(size - 2n);
+    const start = String(size - 3n);
+    const page = 2 ** 51 - 2;
+    const first = {
+      ...evidence,
+      start: "8191",
+      sampleStart: "8191",
+      sampleEnd: "8192",
+      previous: true,
+    };
+    const located = (start: string, bytes: unknown) => ({
+      page,
+      evidence: { ...first, start, bytes, next: false, selectedEnd: 0 },
+    });
+    const valid = located(String(size - 8195n), [
+      0xf0,
+      0x9f,
+      0x98,
+      0x80,
+      ...Array(8188).fill(65),
+      0,
+      66,
+      255,
+    ]);
+    let reply = deferred<unknown>();
+    const invoke = await openScopedSample(
+      () => first,
+      () => reply.promise,
+    );
+    const request = [
+      "source_at_byte",
+      { id: doc.id, index: group.index, sample: "first", offset },
+    ];
+    invoke.mockClear();
+    locateByte(offset);
+    for (const invalid of [
+      null,
+      { page },
+      { ...valid, page: Number.MAX_SAFE_INTEGER + 1 },
+      { page, evidence: { start: offset, bytes: [65] } },
+      { page, evidence: { ...valid.evidence, sampleEnd: "8191" } },
+      { page, evidence: { ...valid.evidence, classSpans: [null] } },
+      { page, evidence: { ...valid.evidence, invalidUtf8: 8195 } },
+      located(start, [65]), // The requested byte is the exclusive end.
+      located(String(size - 1n), [65]),
+      located("0" + start, [65, 66]),
+      located(offset, [65, 66, 67]), // Extends beyond EOF.
+      located(offset, null),
+      located(offset, []),
+      located(offset, [65, 256]),
+      located(start, ["65", 66]),
+      located(offset, [-1]),
+      located(offset, [0.5]),
+      located(String(size - 8196n), Array(8196).fill(65)),
+    ]) {
+      await act(async () => reply.resolve(invalid));
+      expect(screen.queryByText("正在读取原文…")).toBeNull();
+      expect(screen.queryByLabelText("日志原文")).toBeNull();
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent("未能确认目标字节所在的原文段，请重试。");
+      const retry = within(alert).getByRole("button", { name: "重试读取原文" });
+      expect(retry).toHaveFocus();
+      expect(invoke.mock.calls).toEqual([request]);
+      invoke.mockClear();
+      reply = deferred<unknown>();
+      fireEvent.click(retry);
+    }
+    await act(async () => reply.resolve(valid));
+    expect(invoke.mock.calls).toEqual([request]);
+    expect(byteField()).toHaveValue(offset);
+    const pane = screen.getByLabelText("日志原文");
+    expect(pane).toHaveFocus();
+    expect(pane.textContent).toBe(
+      "f0 9f 98 80 " + "41 ".repeat(8188) + "00 42 ff",
+    );
+    expect(pane.querySelector("[data-byte-target]")).toHaveTextContent("42");
+    expect(resultRows("故障模式列表")[0]).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("ignores a malformed byte reply after switching samples", async () => {
+    const late = deferred<unknown>();
+    const invoke = await openScopedSample(
+      ({ sample }) =>
+        sample === "first" ? evidence : { ...evidence, bytes: [66] },
+      () => late.promise,
+      {
+        ...group,
+        messageRange: { start: "8192", end: "8193", truncated: false },
+      },
+    );
+    jumpMessage("开头");
+    expect(invoke).toHaveBeenLastCalledWith("source_at_byte", {
+      id: doc.id,
+      index: group.index,
+      sample: "first",
+      offset: "8192",
+    });
+    const last = screen.getByRole("button", { name: "末个样本" });
+    last.focus();
+    fireEvent.click(last);
+    const pane = await screen.findByLabelText("日志原文");
+    await act(async () => late.resolve({ page: 0, evidence }));
+    expect(last).toHaveFocus();
+    expect(last).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByLabelText("日志原文")).toBe(pane);
+    expect(pane.textContent).toBe("B");
+  });
+
   it("retries the exact last byte and continues paging without stale targets or late focus changes", async () => {
     const offset = "18446744073709551614";
     const last = {

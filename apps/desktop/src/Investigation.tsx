@@ -17,6 +17,7 @@ import {
 import {
   call,
   desktopFailure,
+  sourceAtByte,
   type ActivityMinute,
   type Bucket,
   type ClassKind,
@@ -2620,10 +2621,10 @@ function SourcePanel({
     useCallback(async () => {
       const args = { id: doc.id, index: group.index, sample };
       if (typeof request === "string")
-        return call("source_at_byte", { ...args, offset: request });
+        return sourceAtByte({ ...args, offset: request }, doc.bytes);
       const evidence = await call("source_page", { ...args, page: request });
       return { page: request, evidence };
-    }, [doc.id, group.index, sample, request]),
+    }, [doc.id, doc.bytes, group.index, sample, request]),
     invalidate,
   );
   const data = res.data?.evidence;
