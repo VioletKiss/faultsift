@@ -4260,6 +4260,66 @@ describe("desktop investigation", () => {
     }
   });
 
+  it("returns from either CRLF byte to the same rendered line without changing the selected byte", async () => {
+    const start = 9007199254740995n;
+    const tail = "\r\n\r\n\r\n\rZ\n\r";
+    const bytes = [0xe2, 0x82, ...new TextEncoder().encode("🌐界" + tail)];
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      start: String(start),
+      bytes,
+      invalidUtf8: 0,
+      sampleStart: String(start),
+      sampleEnd: String(start + BigInt(bytes.length)),
+      selectedEnd: bytes.length,
+      messageSpan: { start: 2, end: 9 },
+    }));
+    const before = invoke.mock.calls.length;
+    const pane = screen.getByLabelText("日志原文");
+    const mode = screen.getByRole("button", { name: "十六进制" });
+    const create = document.createRange.bind(document);
+    const measured: number[] = [];
+    const ranges = vi.spyOn(document, "createRange").mockImplementation(() => {
+      const range = create();
+      range.getBoundingClientRect = () => {
+        expect(range.startContainer.textContent).toBe(tail);
+        expect(range.endOffset).toBe(range.startOffset + 1);
+        measured.push(range.startOffset);
+        return new DOMRect(0, 200, 0, 15);
+      };
+      return range;
+    });
+    try {
+      // The last CR has no local successor. The CR before Z is content.
+      const destinations = [1, 1, 3, 3, 5, 5, 6, 7, 8, 9];
+      for (const [i, destination] of destinations.entries()) {
+        const node = pane.querySelector("mark")!.lastChild!;
+        const address = start + BigInt(9 + i);
+        pane.focus();
+        window.getSelection()!.setBaseAndExtent(node, i, node, i + 1);
+        fireEvent.keyDown(pane, { key: "Enter", ctrlKey: true });
+        expect(byteField()).toHaveValue(String(address));
+        expect(
+          screen.getByText(`原文选区 [${address}, ${address + 1n}) · 1 字节`),
+        ).toBeVisible();
+        expect(pane.querySelector("[data-byte-target]")).toHaveTextContent(
+          bytes[9 + i].toString(16).padStart(2, "0"),
+        );
+        mode.focus();
+        fireEvent.click(mode);
+        expect(measured.splice(0)).toEqual([destination]);
+        expect(pane.textContent).toBe("�🌐界" + tail);
+        expect(pane.querySelector("[data-message]")).toHaveTextContent("🌐界");
+        expect(mode).toHaveFocus();
+        expect(byteField()).toHaveValue("");
+        expect(pane.querySelector("[data-byte-target]")).toBeNull();
+      }
+      expect(invoke).toHaveBeenCalledTimes(before);
+    } finally {
+      ranges.mockRestore();
+    }
+  });
+
   it("reveals a decoded line below the window only when the mode switch has a byte target", async () => {
     const invoke = await openScopedSample(() => evidence);
     const before = invoke.mock.calls.length;

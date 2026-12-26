@@ -1429,6 +1429,9 @@ function revealTextByte(
   const prefix = bytesText(bytes.slice(0, index + 1));
   const last = prefix.charCodeAt(prefix.length - 1);
   let offset = prefix.length - (last >= 0xdc00 && last <= 0xdfff ? 2 : 1);
+  // WebView2 can give the CR of an empty line the previous line's box.
+  // Measure the LF of a local pair without changing the selected byte.
+  if (last === 0x0d && bytes[index + 1] === 0x0a) offset++;
   const nodes = document.createTreeWalker(source, NodeFilter.SHOW_TEXT);
   for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
     const text = node.nodeValue!;
