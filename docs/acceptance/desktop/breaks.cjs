@@ -50,11 +50,15 @@ function verifyBreakByte(state, address) {
   assert(state.focused && state.visible, "lost focused byte");
   assert.equal(state.feedback.value, values.get(address));
   assert(state.feedback.visible, "clipped byte readout");
+  if (address === blank || address === blank + 1) {
+    const text = `CRLF 行尾 · 第 ${address - blank + 1}/2 字节`;
+    assert.deepEqual(state.lineContexts, [{ text, visible: true }]);
+  } else assert.deepEqual(state.lineContexts, []);
   if (address === direction || address === direction + 1) {
     assert.equal(state.unit, `U+200E · 第 ${address - direction + 1}/3 字节`);
     assert.equal(state.feedback.range, null);
     assert.equal(state.feedback.membership, null);
-  }
+  } else assert.equal(state.unit, undefined);
 }
 
 // Run in WebView2 without moving focus, the selection or either scrollbar.
@@ -129,7 +133,7 @@ function readBlank(beforeIndex) {
     textMode: toggle.getAttribute("aria-pressed") === "false",
     cleared:
       !$(
-        "[data-byte-target], .byte-address, .byte-steps, .byte-jump [role=status], .byte-jump [role=alert], .selection-range",
+        "[data-byte-target], .byte-address, .byte-line, .byte-steps, .byte-jump [role=status], .byte-jump [role=alert], .selection-range",
       ) &&
       $(".byte-jump input").value === "" &&
       getSelection().isCollapsed,
@@ -178,7 +182,7 @@ function readPlainMode() {
     collapsed: getSelection().isCollapsed,
     draft: $(".byte-jump input").value,
     feedback: !!$(
-      "[data-byte-target], .byte-address, .byte-jump [role=status], .byte-jump [role=alert], .selection-range, .byte-steps",
+      "[data-byte-target], .byte-address, .byte-line, .byte-jump [role=status], .byte-jump [role=alert], .selection-range, .byte-steps",
     ),
   };
 }

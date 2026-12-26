@@ -942,6 +942,8 @@ describe("desktop investigation", () => {
   });
 
   const byteField = () => screen.getByLabelText("文件字节偏移");
+  const byteLine = () =>
+    byteField().closest("form")!.querySelector('[role="status"] .byte-line');
   function rejectMultiline(
     field: HTMLElement,
     event: "paste" | "beforeinput",
@@ -4668,6 +4670,8 @@ describe("desktop investigation", () => {
         expect(pane.querySelector("[data-byte-target]")).toHaveTextContent(
           bytes[9 + i].toString(16).padStart(2, "0"),
         );
+        if (i === tail.length - 1)
+          expect(byteLine()).toHaveTextContent("单独 CR · 行内内容");
         mode.focus();
         fireEvent.click(mode);
         expect(measured.splice(0)).toEqual([destination]);
@@ -4676,6 +4680,7 @@ describe("desktop investigation", () => {
         expect(mode).toHaveFocus();
         expect(byteField()).toHaveValue("");
         expect(pane.querySelector("[data-byte-target]")).toBeNull();
+        expect(byteLine()).toBeNull();
       }
       expect(invoke).toHaveBeenCalledTimes(before);
     } finally {
@@ -4752,13 +4757,15 @@ describe("desktop investigation", () => {
     fireEvent.keyDown(source, { key: "ArrowLeft" });
     locateByte("0");
     expect(source.querySelector("[data-byte-target]")).toHaveTextContent("41");
+    expect(seen).toEqual(new Set([0, 1, 2]));
+    seen.clear();
     locateByte("8194");
     expect(source.querySelector("[data-byte-target]")).toHaveTextContent("0a");
+    expect(byteLine()).toHaveTextContent("单独 LF · 行尾");
     expect(source.querySelector("mark")?.textContent).toBe(hex);
     expect(source.textContent).toBe(hex);
-    // Only the current bytes, their UTF-8 boundaries and the first
-    // invalid marker can need raw values during these moves.
-    expect([...seen].filter((i) => i > 2 && i < 8194)).toHaveLength(0);
+    // The LF needs exactly its left neighbor. The invalid marker stays put.
+    expect(seen).toEqual(new Set([1, 8193, 8194]));
     fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
     expect(source.textContent).toBe(original);
     expect(invoke).toHaveBeenCalledTimes(before);
@@ -4840,13 +4847,17 @@ describe("desktop investigation", () => {
     fireEvent.keyDown(source, right);
     expect(byteField()).toHaveValue("1");
     expect(screen.getByText("0x0a · 十进制 10 · LF（换行）")).toBeVisible();
+    fireEvent.change(byteField(), { target: { value: "0" } });
+    expect(byteLine()).toHaveTextContent("CRLF 行尾 · 第 2/2 字节");
     locateByte("01");
+    expect(byteLine()).toHaveTextContent("CRLF 行尾 · 第 2/2 字节");
     expect(fireEvent.keyDown(byteField(), right)).toBe(true);
     fireEvent.click(next());
     expect(byteField()).toHaveValue("2");
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByText("字节 2 · 样本外")).toBeVisible();
     expect(source.querySelector("[data-byte-target]")).toHaveTextContent("00");
+    expect(byteLine()).toBeNull();
     fireEvent.click(previous());
     expect(source).toHaveFocus();
     expect(byteField()).toHaveValue("1");
@@ -5278,6 +5289,44 @@ describe("desktop investigation", () => {
     expect(screen.queryByText(/接续上一段|延续到下一段/)).toBeNull();
   });
 
+  it.each([true, false])(
+    "uses split flags only at the matching page edges (split at start: %s)",
+    async (startsWithSplitCrlf) => {
+      const start = 9007199254740995n;
+      const invoke = await openScopedSample(() => ({
+        ...evidence,
+        start: String(start),
+        sampleStart: String(start),
+        sampleEnd: String(start + 6n),
+        selectedEnd: 6,
+        bytes: [10, 13, 13, 10, 10, 13],
+        previous: true,
+        continuesPreviousLine: true,
+        continuesNextLine: true,
+        startsWithSplitCrlf,
+        endsWithSplitCrlf: !startsWithSplitCrlf,
+      }));
+      const calls = invoke.mock.calls.length;
+      const first = "CRLF 行尾 · 第 1/2 字节";
+      const second = "CRLF 行尾 · 第 2/2 字节";
+      const cr = "单独 CR · 行内内容";
+      const lf = "单独 LF · 行尾";
+      const expected = [
+        startsWithSplitCrlf ? second : lf,
+        cr,
+        first,
+        second,
+        lf,
+        startsWithSplitCrlf ? cr : first,
+      ];
+      for (const [index, label] of expected.entries()) {
+        locateByte(String(start + BigInt(index)));
+        expect(byteLine()?.textContent).toBe(label);
+      }
+      expect(invoke).toHaveBeenCalledTimes(calls);
+    },
+  );
+
   it("identifies both halves of split CRLF on paging and byte jumps without changing the evidence", async () => {
     const first = "首行接续上一段（首字节 LF 与上段 CR 组成 CRLF）";
     const last = "末行延续到下一段（末字节 CR 与下段 LF 组成 CRLF）";
@@ -5333,8 +5382,11 @@ describe("desktop investigation", () => {
     locateByte("4");
     const cr = await check(both, "0a 42 0d");
     expect(cr).toHaveFocus();
+    expect(byteLine()).toHaveTextContent("CRLF 行尾 · 第 1/2 字节");
     expect(cr).toHaveAttribute("aria-description", both);
     expect(cr.querySelector("mark [data-byte-target]")).toHaveTextContent("0d");
+    locateByte("2");
+    expect(byteLine()).toHaveTextContent("CRLF 行尾 · 第 2/2 字节");
     expect(
       invoke.mock.calls
         .filter(([cmd]) => cmd.startsWith("source_"))

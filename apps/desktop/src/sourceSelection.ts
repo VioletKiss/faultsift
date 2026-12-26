@@ -11,6 +11,19 @@ function invalidStart(data: Evidence, index: number) {
 
 export function byteUnit(data: Evidence, index: number) {
   const { bytes } = data;
+  // Only the exact page edge needs the adapter's adjacent-byte probe.
+  if (bytes[index] === 13) {
+    const paired =
+      index + 1 === bytes.length
+        ? data.endsWithSplitCrlf
+        : bytes[index + 1] === 10;
+    return { line: paired ? "crlfStart" : "cr" } as const;
+  }
+  if (bytes[index] === 10) {
+    const paired =
+      index === 0 ? data.startsWithSplitCrlf : bytes[index - 1] === 13;
+    return { line: paired ? "crlfEnd" : "lf" } as const;
+  }
   if (bytes[index] < 0x80) return;
   // Stray continuation bytes start their own invalid chunks. Stop at
   // those boundaries even next to a valid scalar or another stray byte.

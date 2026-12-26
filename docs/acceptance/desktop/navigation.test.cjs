@@ -96,16 +96,19 @@ test("the break sample keeps distinct raw positions and complete visible readout
   assert.equal(breakFixture.indexOf("\r\n\r\n"), 5400);
   assert.equal(breakFixture.toString("utf8", 5399, 5405), "a\r\n\r\nb");
   const page = breakFixture.toString("hex").match(/../g).join(" ");
-  for (const [address, byte, value, unit] of [
+  const cr = { text: "CRLF 行尾 · 第 1/2 字节", visible: true };
+  const lf = { text: "CRLF 行尾 · 第 2/2 字节", visible: true };
+  for (const [address, byte, value, unit, line] of [
     [0, "31", "0x31 · 十进制 49 · ASCII “1”"],
     [69, "e2", "0xe2 · 十进制 226 · 非 ASCII 字节", "U+200E · 第 1/3 字节"],
     [70, "80", "0x80 · 十进制 128 · 非 ASCII 字节", "U+200E · 第 2/3 字节"],
-    [5402, "0d", "0x0d · 十进制 13 · CR（回车）"],
-    [5403, "0a", "0x0a · 十进制 10 · LF（换行）"],
+    [5402, "0d", "0x0d · 十进制 13 · CR（回车）", undefined, cr],
+    [5403, "0a", "0x0a · 十进制 10 · LF（换行）", undefined, lf],
   ]) {
     const feedback = { visible: true, value, range: null, membership: null };
     const state = {
       unit,
+      lineContexts: line ? [line] : [],
       address: String(address),
       draft: String(address),
       sample: "first",
@@ -120,11 +123,6 @@ test("the break sample keeps distinct raw positions and complete visible readout
     };
     verifyBreakByte(state, address);
     if (unit) {
-      assert.throws(
-        () =>
-          verifyBreakByte({ ...state, unit: "U+200E · 第 3/3 字节" }, address),
-        assert.AssertionError,
-      );
       for (const key of ["range", "membership"])
         assert.throws(
           () =>
@@ -136,6 +134,15 @@ test("the break sample keeps distinct raw positions and complete visible readout
         );
     }
     for (const change of [
+      { unit: "U+200E · 第 3/3 字节" },
+      { lineContexts: [line === cr ? lf : cr] },
+      ...(line
+        ? [
+            { lineContexts: [] },
+            { lineContexts: [line, line] },
+            { lineContexts: [{ ...line, visible: false }] },
+          ]
+        : []),
       { feedback: { ...feedback, visible: false } },
       { feedback: { ...feedback, value: "0x00" } },
       { draft: "00" },
@@ -422,6 +429,7 @@ test("preview jumps require the first sample and a visible, focused byte on the 
       selected: true,
       page: `本段字节 [${from}, ${to})`,
       sampleRange: "字节 [0, 8206)",
+      lineContexts: [],
       address,
       draft: address,
       field,
@@ -439,6 +447,7 @@ test("preview jumps require the first sample and a visible, focused byte on the 
       { selected: false },
       { page: `本段字节 [${from}, ${to - 1})` },
       { sampleRange: "字节 [0, 8205)" },
+      { lineContexts: [{ text: "单独 LF · 行尾", visible: true }] },
       { address: String(Number(address) + 1) },
       { draft: "00" },
       { field: field === "logger" ? "message" : "logger" },
@@ -524,6 +533,7 @@ function directionJumpStates() {
     minute: "1970-01-01 00:17",
     selected: true,
     sampleRange: "字节 [0, 8198)",
+    lineContexts: [],
     focused: true,
     visible: true,
   };

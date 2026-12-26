@@ -13,6 +13,13 @@ const special: Partial<Record<number, string>> = {
   127: "DEL（删除）",
 };
 
+const lineLabels = {
+  cr: "单独 CR · 行内内容",
+  lf: "单独 LF · 行尾",
+  crlfStart: "CRLF 行尾 · 第 1/2 字节",
+  crlfEnd: "CRLF 行尾 · 第 2/2 字节",
+};
+
 function describeByte(value: number) {
   // A single high byte may be part of a valid character.
   if (value > 127) return "非 ASCII 字节";
@@ -199,13 +206,17 @@ export function ByteJump({
             字节 {address} · {target.selected ? "样本内" : "样本外"}
           </span>{" "}
           <ByteValue value={target.value} />
-          {unit && (
-            <span className="byte-unit">
-              {unit.codePoint === null
-                ? "无效 UTF-8"
-                : unicodeLabel(unit.codePoint)}{" "}
-              · 第 {unit.position}/{unit.length} 字节
-            </span>
+          {unit?.line ? (
+            <span className="byte-line">{lineLabels[unit.line]}</span>
+          ) : (
+            unit && (
+              <span className="byte-unit">
+                {unit.codePoint === null
+                  ? "无效 UTF-8"
+                  : unicodeLabel(unit.codePoint)}{" "}
+                · 第 {unit.position}/{unit.length} 字节
+              </span>
+            )
           )}
           {range && (
             <>

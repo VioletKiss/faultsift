@@ -107,6 +107,7 @@ function verifyJump(state, field, input, address, split, sampleEnd) {
   assert.equal(state.page, "本段字节 [" + start + ", " + end + ")");
   assert.equal(state.address, String(address));
   assert.equal(state.field, field);
+  assert.deepEqual(state.lineContexts, []);
   assert.equal(state.focused, true);
   assert.equal(state.visible, true);
   assert.deepEqual(state.targets, [
@@ -282,6 +283,10 @@ function readJump() {
     },
     notice: $(".direction-notice > span")?.textContent,
     unit: status.querySelector(".byte-unit")?.textContent,
+    lineContexts: [...status.querySelectorAll(".byte-line")].map((el) => ({
+      text: el.textContent,
+      visible: visible(el) && !el.closest('[aria-hidden="true"]'),
+    })),
     sample:
       $('.segmented[aria-label="全文件样本"] [aria-pressed=true]')
         ?.textContent === "首个样本"
