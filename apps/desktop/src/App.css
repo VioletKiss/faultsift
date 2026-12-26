@@ -747,6 +747,16 @@ html:has(.patterns) {
 .patterns i {
   background: #4676b2;
 }
+.pattern {
+  display: flex;
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.pattern > span {
+  /* Move long counts below the preview before they squeeze out the origins. */
+  min-width: 0;
+  flex: 1 1 50%;
+}
 .pattern strong,
 .pattern small {
   display: block;
@@ -763,10 +773,17 @@ html:has(.patterns) {
   color: var(--muted);
   margin-top: 3px;
 }
+.pattern b {
+  margin-left: auto;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
 .pattern b small {
   display: inline;
+  white-space: normal;
 }
-.pattern .logger-origin {
+.pattern .logger-origin,
+.pattern .message-origin {
   white-space: normal;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;

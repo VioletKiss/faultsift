@@ -1877,6 +1877,107 @@ describe("desktop investigation", () => {
       screen.getByRole("button", { name: "定位首个样本 Logger " + edge }),
     );
 
+  it("distinguishes equal message previews without labeling a literal ellipsis", async () => {
+    // A four-byte scalar at byte 189 can push the cut back to 189.
+    // Appending an ellipsis then looks exactly like a 192-byte message.
+    const message = "x".repeat(189) + "…";
+    const rows = [
+      { start: "80", end: "274", truncated: true },
+      { start: "9007199254740993", end: "9007199254741187", truncated: true },
+      { start: "9007199254742000", end: "9007199254742192", truncated: false },
+      null,
+    ].map((messageRange, index) => ({
+      ...group,
+      index,
+      message: messageRange ? message : "",
+      messageRange,
+      global: "1",
+    }));
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log")
+        return { ...doc, bytes: "9007199254743000", groups: 4 };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return { total: 4, rows };
+    });
+    render(<App />);
+    openFile();
+    const buttons = await screen.findAllByRole("button", {
+      name: /orders.Service/,
+    });
+    expect(buttons).toHaveLength(4);
+    for (const [i, button] of buttons.entries()) {
+      expect(button.textContent).toContain(i === 3 ? "（空消息）" : message);
+      if (i < 2) {
+        const label =
+          "首个样本消息预览已截断 · 起始字节 " + rows[i].messageRange!.start;
+        expect(button).toHaveTextContent(label);
+        expect(button).toHaveAccessibleName(new RegExp(label));
+      } else expect(button).not.toHaveTextContent("已截断");
+    }
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "pattern_page"),
+    ).toHaveLength(1);
+    expect(invoke).not.toHaveBeenCalledWith("source_page", expect.anything());
+  });
+
+  it("keeps both field origins and the first sample message in a different minute", async () => {
+    const logger = group.logger + "L".repeat(85);
+    const prefix = "\u202e" + "x".repeat(186);
+    const message = prefix + "😀B";
+    const header = logger + " - ";
+    const bytes = [...new TextEncoder().encode(header + message)];
+    const invoke = await openScopedSample(
+      () => ({
+        ...evidence,
+        bytes,
+        selectedEnd: bytes.length,
+        sampleEnd: String(bytes.length),
+        sampleMinute: minute(-60),
+        sampleMinuteCount: "1",
+        loggerSpan: { start: 0, end: logger.length },
+        messageSpan: { start: header.length, end: bytes.length },
+        directionControl: { index: header.length, codePoint: 0x202e },
+      }),
+      undefined,
+      {
+        ...group,
+        index: 19,
+        count: "9007199254740993",
+        global: "18446744073709551615",
+        logger: logger.slice(0, 96) + "…",
+        loggerRange: {
+          start: "0",
+          end: String(logger.length),
+          truncated: true,
+        },
+        message: prefix + "…",
+        messageRange: {
+          start: String(header.length),
+          end: String(bytes.length),
+          truncated: true,
+        },
+      },
+    );
+    const [row] = resultRows("故障模式列表");
+    expect(row).toHaveAccessibleName(/消息含方向控制符.*U\+202E/);
+    expect(row).toHaveTextContent("Logger 已截断 · 起始字节 0");
+    expect(row).toHaveTextContent("首个样本消息预览已截断 · 起始字节 102");
+    expect(row).toHaveTextContent(
+      "9,007,199,254,740,993 / 18,446,744,073,709,551,615",
+    );
+    expect(row).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByRole("group", { name: "首个样本消息" }),
+    ).toHaveTextContent("字节 [102, 296)");
+    expect(
+      screen.getByLabelText("日志原文").querySelector("[data-message]")
+        ?.textContent,
+    ).toBe(message);
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === "source_page")).toEqual([
+      ["source_page", { id: doc.id, index: 19, sample: "first", page: 0 }],
+    ]);
+  });
+
   it("distinguishes matching logger previews by original byte and preserves direction warnings", async () => {
     const logger = "orders.\u202e" + "x".repeat(86) + "…";
     const rows = [31, 431].map((start, index) => ({

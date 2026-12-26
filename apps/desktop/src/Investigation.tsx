@@ -1306,6 +1306,11 @@ function PatternPanel({
                       Logger 已截断 · 起始字节 {g.loggerRange.start}
                     </small>
                   )}
+                  {g.messageRange?.truncated && (
+                    <small className="message-origin">
+                      首个样本消息预览已截断 · 起始字节 {g.messageRange.start}
+                    </small>
+                  )}
                   <ExceptionHint row={g} hints={hints} />
                 </span>
                 <b>
