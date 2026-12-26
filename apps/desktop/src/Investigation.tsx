@@ -374,6 +374,17 @@ function Pager({
   );
 }
 const number = (v: string) => BigInt(v).toLocaleString("zh-CN");
+function metricCount(value: string) {
+  const formatted = number(value);
+  if (!formatted.includes(",")) return formatted;
+  return formatted.split(/(?<=,)/).map((part, index) => (
+    <Fragment key={index}>
+      {index > 0 && <wbr />}
+      {part}
+    </Fragment>
+  ));
+}
+
 function LoadState({
   label,
   error,
@@ -759,7 +770,7 @@ function TimelinePanel({
       <i
         style={{ width: `${max ? 100 * (Number(b[k]) / Number(max)) : 0}%` }}
       />
-      {number(b[k])}
+      {metricCount(b[k])}
     </span>
   );
   return (

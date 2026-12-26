@@ -7687,6 +7687,59 @@ describe("desktop investigation", () => {
     expect(screen.getByLabelText("按本页缩放")).not.toBeChecked();
   });
 
+  it("keeps minute totals exact and offers line breaks only between thousands groups", async () => {
+    const rows = [
+      {
+        start: -60,
+        warn: "157331",
+        error: "135948",
+        patterns: "293279",
+        groups: 16384,
+      },
+      {
+        start: 0,
+        warn: "1000000",
+        error: "9007199254740993",
+        patterns: "18446744073709551615",
+        groups: 1,
+      },
+    ];
+    bridge((cmd) => {
+      if (cmd === "open_log") return { ...doc, groups: 16384 };
+      if (cmd === "timeline_page") return { total: rows.length, rows };
+      if (cmd === "pattern_page") return patterns;
+    });
+    render(<App />);
+    openFile();
+    const first = await screen.findByRole("button", {
+      name: "1969-12-31 23:59，WARN 157,331 次，ERROR 135,948 次，模式匹配 293,279 次，共 16,384 种",
+    });
+    const second = screen.getByRole("button", {
+      name: "1970-01-01 00:00，WARN 1,000,000 次，ERROR 9,007,199,254,740,993 次，模式匹配 18,446,744,073,709,551,615 次，共 1 种",
+    });
+    for (const [row, expected] of [
+      [first, ["157,331", "135,948", "293,279", "16,384"]],
+      [
+        second,
+        [
+          "1,000,000",
+          "9,007,199,254,740,993",
+          "18,446,744,073,709,551,615",
+          "1",
+        ],
+      ],
+    ] as const) {
+      const cells = row.querySelectorAll(".metric, .distinct-groups");
+      expect(Array.from(cells, (cell) => cell.textContent)).toEqual(expected);
+      row.querySelectorAll(".metric").forEach((cell, i) => {
+        const breaks = cell.querySelectorAll("wbr");
+        expect(
+          Array.from(breaks, (br) => br.previousSibling?.textContent),
+        ).toEqual(expected[i].match(/\d+,/g));
+      });
+    }
+  });
+
   it("distinguishes matching events from distinct groups without requesting pattern previews per minute", async () => {
     const rows = [
       { start: -60, warn: "1", error: "0", patterns: "0", groups: 0 },

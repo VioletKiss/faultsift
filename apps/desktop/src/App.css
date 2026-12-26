@@ -614,8 +614,9 @@ html:has(.patterns) {
   accent-color: var(--accent);
 }
 .bucket-grid {
+  /* Leave room for three six-digit totals, including the separator. */
   grid-template-columns:
-    minmax(84px, 1.9fr) repeat(3, minmax(44px, 0.8fr))
+    minmax(72px, 1.9fr) repeat(3, minmax(52px, 0.8fr))
     minmax(46px, 0.85fr);
   gap: 5px;
 }
@@ -1288,6 +1289,12 @@ html:has(.patterns) {
   }
   .topbar select {
     font-size: 13px;
+  }
+}
+@media (690px < width <= 840px) {
+  .bucket-grid.column-labels,
+  .rows .bucket {
+    padding-inline: 6px;
   }
 }
 @media (max-width: 690px) {
