@@ -2659,7 +2659,16 @@ describe("desktop investigation", () => {
         { id: doc.id, index: group.index, sample: "first", offset },
       ];
       const calls = invoke.mock.calls.length;
-      fireEvent.click(button);
+      button.focus();
+      const selection = window.getSelection()!;
+      selection.selectAllChildren(screen.getByLabelText("日志原文"));
+      const clear = vi.spyOn(selection, "removeAllRanges");
+      try {
+        fireEvent.click(button);
+        expect(clear).toHaveBeenCalledOnce();
+      } finally {
+        clear.mockRestore();
+      }
       const again = await screen.findByRole("button", { name: "重试读取原文" });
       expect(again).toHaveFocus();
       expect(screen.queryByLabelText("日志原文")).toBeNull();
@@ -4148,6 +4157,97 @@ describe("desktop investigation", () => {
     expect(
       invoke.mock.calls.filter(([cmd]) => cmd.startsWith("source_")),
     ).toHaveLength(3);
+  });
+
+  it("retires selected text before notice jumps without using it as the destination", async () => {
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      bytes: [65, 32, 66, 255, 0xe2, 0x80, 0x8e, 254],
+      invalidUtf8: 3,
+      invalidUtf8Starts: [(1 << 3) | (1 << 7)],
+      directionControl: { index: 4, codePoint: 0x200e },
+      loggerSpan: { start: 0, end: 1 },
+      messageSpan: { start: 2, end: 8 },
+      selectedEnd: 8,
+      sampleEnd: "8",
+    }));
+    const calls = invoke.mock.calls.length;
+    const pane = screen.getByLabelText("日志原文");
+    const mode = screen.getByRole("button", { name: "十六进制" });
+    const selection = window.getSelection()!;
+    const clear = vi.spyOn(selection, "removeAllRanges");
+    try {
+      for (const [name, address] of [
+        ["定位方向控制符", "4"],
+        ["下一处无效 UTF-8", "7"],
+        ["定位原始字节", ""],
+      ] as const) {
+        const button = screen.getByRole("button", { name });
+        button.focus();
+        selection.setBaseAndExtent(
+          pane.querySelector("[data-message]")!.firstChild!,
+          1,
+          pane.querySelector("[data-logger]")!.firstChild!,
+          0,
+        );
+        expect(selection.toString()).toBe("A B");
+        clear.mockClear();
+        fireEvent.click(button);
+        // Focusing the heading alone can collapse this range in jsdom.
+        expect(clear).toHaveBeenCalledOnce();
+        expect(selection.isCollapsed).toBe(true);
+        expect(pane).toHaveFocus();
+        expect(pane.textContent).toBe("41 20 42 ff e2 80 8e fe");
+        expect(pane.querySelector("[data-invalid-byte]")).toHaveTextContent(
+          "ff",
+        );
+        expect(byteField()).toHaveValue(address);
+        expect(screen.queryByText(/原文选区/)).toBeNull();
+        if (address) {
+          expect(fireEvent.keyDown(pane, { key: "ArrowLeft" })).toBe(false);
+          expect(byteField()).toHaveValue(String(Number(address) - 1));
+        } else {
+          expect(pane.querySelector("[data-byte-target]")).toBeNull();
+          expect(fireEvent.keyDown(pane, { key: "Escape" })).toBe(false);
+          expect(resultRows("故障模式列表")[0]).toHaveFocus();
+        }
+        fireEvent.click(mode);
+      }
+      expect(invoke).toHaveBeenCalledTimes(calls);
+    } finally {
+      clear.mockRestore();
+    }
+  });
+
+  it("does not clear unrelated or same-mode selections on byte jumps", async () => {
+    await openScopedSample(() => ({
+      ...evidence,
+      bytes: [255],
+      invalidUtf8: 0,
+    }));
+    const button = screen.getByRole("button", { name: "定位原始字节" });
+    const mode = screen.getByRole("button", { name: "十六进制" });
+    const pane = screen.getByLabelText("日志原文");
+    const selection = window.getSelection()!;
+    const clear = vi.spyOn(selection, "removeAllRanges");
+    try {
+      for (const kind of ["outside", "cross", "caret", "hex"]) {
+        if (kind === "hex") fireEvent.click(mode);
+        button.focus();
+        if (kind === "outside") selection.selectAllChildren(mode);
+        if (kind === "cross") selection.setBaseAndExtent(mode, 0, pane, 1);
+        if (kind === "caret") selection.collapse(pane, 0);
+        if (kind === "hex") selection.selectAllChildren(pane);
+        clear.mockClear();
+        fireEvent.click(button);
+        expect(pane.textContent).toBe("ff");
+        expect(clear).not.toHaveBeenCalled();
+        fireEvent.click(mode);
+      }
+    } finally {
+      clear.mockRestore();
+      selection.removeAllRanges();
+    }
   });
 
   it.each([false, true])(

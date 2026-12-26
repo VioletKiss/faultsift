@@ -2402,7 +2402,21 @@ function SourcePanel({
     const pane = source.current;
     if (data && address !== null && pane) return followByteOnResize(pane);
   }, [data, address]);
+  function changeMode(nextHex: boolean) {
+    if (hex === nextHex) return;
+    // Across annotations a native selection can survive a format change,
+    // select unrelated content and block Escape or the first byte step.
+    const selection = window.getSelection();
+    if (
+      selection?.rangeCount === 1 &&
+      !selection.isCollapsed &&
+      source.current?.contains(selection.getRangeAt(0).commonAncestorContainer)
+    )
+      selection.removeAllRanges();
+    setHex(nextHex);
+  }
   function startJump(target: SourceTarget) {
+    if (target === "byte" || target === "invalid") changeMode(true);
     heading.current?.focus({ preventScroll: true });
     pending.current = { target, ownsFocus: true };
   }
@@ -2416,7 +2430,6 @@ function SourcePanel({
     )
       range = undefined;
     setMarker({ address: offset, range });
-    setHex(true);
     if (!containsByte(data, offset)) navigate({ request: offset });
   }
   function adjacentByte(delta: bigint) {
@@ -2429,30 +2442,15 @@ function SourcePanel({
     if (hex || !data || !source.current) return false;
     const range = selectedSourceRange(source.current, data);
     if (!range) return false;
-    // A range spanning annotations can survive the mode switch and
-    // suppress arrow-key steps as if the user had selected hex text.
-    window.getSelection()?.removeAllRanges();
     locateByte(range.start, range);
     return true;
   }
   function toggleMode() {
-    if (hex) {
-      // A native range across spans can survive the DOM update and
-      // become a different text selection on the next activation.
-      const selection = window.getSelection();
-      if (
-        selection?.rangeCount === 1 &&
-        !selection.isCollapsed &&
-        source.current?.contains(
-          selection.getRangeAt(0).commonAncestorContainer,
-        )
-      )
-        selection.removeAllRanges();
-      if (targetByte !== null && data)
-        textByte.current = { page: data, index: targetByte };
-    } else if (locateSelection()) return;
+    if (locateSelection()) return;
+    if (hex && targetByte !== null && data)
+      textByte.current = { page: data, index: targetByte };
     setMarker(null);
-    setHex(!hex);
+    changeMode(!hex);
   }
   const located =
     data && marker && targetByte !== null
@@ -2476,7 +2474,6 @@ function SourcePanel({
     // after layout, just as when changing mode or fetching a page.
     startJump(target);
     setMarker(null);
-    if (switchMode) setHex(true);
   }
   function jump(
     ...[target, destination]:
@@ -2498,7 +2495,6 @@ function SourcePanel({
     if (samePage && res.error && res.error.kind !== "retryable") return;
     startJump(target);
     setMarker(target === "byte" ? { address: destination } : null);
-    if (target === "byte") setHex(true);
     if (samePage && res.error) res.retry();
     setSample(nextSample);
     navigate({ request: destination });
