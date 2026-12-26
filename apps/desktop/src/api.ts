@@ -28,16 +28,17 @@ export function desktopFailure(reason: unknown): DesktopFailure {
   return { kind: "retryable", message: "未能与桌面应用通信，请重试。" };
 }
 
-function sessionNumber(id: unknown): bigint | null {
-  if (typeof id !== "string" || !/^[1-9][0-9]{0,19}$/.test(id)) return null;
-  const value = BigInt(id);
+export function positiveU64(input: unknown): bigint | null {
+  if (typeof input !== "string" || !/^[1-9][0-9]{0,19}$/.test(input))
+    return null;
+  const value = BigInt(input);
   return value <= 0xffff_ffff_ffff_ffffn ? value : null;
 }
 
 // A recovered publication must advance the host's checked u64 sequence.
 export function isNewerSession(id: unknown, previousId?: string): id is string {
-  const value = sessionNumber(id);
-  const previous = previousId === undefined ? 0n : sessionNumber(previousId);
+  const value = positiveU64(id);
+  const previous = previousId === undefined ? 0n : positiveU64(previousId);
   return value !== null && previous !== null && value > previous;
 }
 

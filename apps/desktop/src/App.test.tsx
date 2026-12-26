@@ -11135,6 +11135,102 @@ describe("desktop investigation", () => {
     await act(async () => result.resolve(null));
   });
 
+  it("discards malformed scan samples and their names while preparing", async () => {
+    vi.useFakeTimers();
+    const result = deferred<null>();
+    let sample: object;
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return result.promise;
+      if (cmd === "open_progress") return sample;
+    });
+    render(<App />);
+    await act(async () => openFile());
+    const status = screen.getByRole("status");
+    for (const counters of [
+      { scanned: "bad", total: "3" },
+      { scanned: "1" },
+      { total: "3" },
+      { scanned: 1, total: "3" },
+      { scanned: "0", total: null },
+      { scanned: "-1", total: "3" },
+      { scanned: "01", total: "3" },
+      { scanned: "0", total: " 3" },
+      { scanned: "1", total: "0x3" },
+      { scanned: "0", total: "18446744073709551616" },
+      { scanned: "0", total: "9".repeat(1000) },
+      { scanned: "4", total: "3" },
+    ]) {
+      sample = { ...counters, name: "rejected.log" };
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      expect(status).toHaveTextContent("正在准备");
+      expect(status).not.toHaveTextContent(/rejected.log|已扫描/);
+    }
+    sample = { scanned: "0", total: "3", name: "accepted.log" };
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(invoke).toHaveBeenLastCalledWith("open_progress", {
+      request: invoke.mock.calls[0][1].request,
+      includeName: true,
+    });
+    expect(status).toHaveTextContent("accepted.log");
+    expect(status).toHaveTextContent("0 / 3 字节0.0%");
+    expect(screen.getByRole("button", { name: "取消" })).toBeEnabled();
+    await act(async () => result.resolve(null));
+  });
+
+  it("keeps exact scan samples monotonic through EOF and resets on replacement", async () => {
+    vi.useFakeTimers();
+    const first = deferred<Summary>();
+    const next = deferred<null>();
+    const total = "18446744073709551615";
+    const scanned = "18446744073709551614";
+    let sample: Progress;
+    let opens = 0;
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log")
+        return ++opens === 1 ? first.promise : next.promise;
+      if (cmd === "open_progress") return sample;
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return patterns;
+    });
+    async function poll(reading: Progress) {
+      sample = reading;
+      await act(() => vi.advanceTimersByTimeAsync(200));
+    }
+    render(<App />);
+    await act(async () => openFile());
+    const status = screen.getByRole("status");
+    await poll({ scanned, total });
+    for (const counters of [
+      { scanned: "18446744073709551613", total },
+      { scanned, total: scanned },
+      { scanned: "18446744073709551616", total },
+    ]) {
+      await poll({ ...counters, name: "rejected.log" });
+      expect(status).toHaveTextContent(
+        "18,446,744,073,709,551,614 / 18,446,744,073,709,551,615 字节99.9%",
+      );
+      expect(status).not.toHaveTextContent("rejected.log");
+    }
+    await poll({ scanned, total, name: "accepted.log" });
+    expect(status).toHaveTextContent("accepted.log");
+    await poll({ scanned: total, total, name: "ignored.log" });
+    expect(invoke).toHaveBeenLastCalledWith("open_progress", {
+      request: invoke.mock.calls[0][1].request,
+      includeName: false,
+    });
+    expect(status).toHaveTextContent("正在整理");
+    await poll({ scanned, total });
+    expect(status).toHaveTextContent("正在整理");
+    expect(status).toHaveTextContent("accepted.log");
+    expect(screen.getByRole("progressbar")).toHaveAttribute("value", "100");
+    await act(async () => first.resolve({ ...doc, bytes: total }));
+    await act(async () => openFile());
+    await poll({ scanned: "1", total: "3", name: "next.log" });
+    expect(screen.getByTitle("next.log")).toBeVisible();
+    expect(screen.getByRole("progressbar")).toHaveAttribute("value", "33.3");
+    await act(async () => next.resolve(null));
+  });
+
   it("only requests the pending basename until a usable sample and retires it on publication", async () => {
     vi.useFakeTimers();
     const result = deferred<Summary>();

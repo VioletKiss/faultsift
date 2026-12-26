@@ -6,11 +6,40 @@ import {
   useRef,
   useState,
 } from "react";
-import { call, desktopFailure, type Progress } from "./api";
+import { call, desktopFailure, positiveU64, type Progress } from "./api";
 import { progressFilename } from "./direction";
 import { preventRepeatedEnter } from "./useNavigationInput";
 
 const pollMs = 200;
+
+type Reading = { scanned: bigint; total: bigint; filename: string };
+
+function byteCount(value: unknown) {
+  return value === "0" ? 0n : positiveU64(value);
+}
+
+function readProgress(
+  previous: Reading | null,
+  next: Progress,
+): Reading | null {
+  const scanned = byteCount(next.scanned);
+  const total = byteCount(next.total);
+  // A single worker advances through one snapshot of fixed length.
+  if (
+    scanned === null ||
+    total === null ||
+    scanned > total ||
+    (previous && (total !== previous.total || scanned < previous.scanned))
+  )
+    return previous;
+
+  const filename =
+    previous?.filename ||
+    (typeof next.name === "string" ? progressFilename(next.name) : "");
+  if (previous?.scanned === scanned && previous.filename === filename)
+    return previous;
+  return { scanned, total, filename };
+}
 
 function localKey(event: KeyboardEvent) {
   return (
@@ -92,8 +121,7 @@ export function OpenProgress({
   replacing: boolean;
   cancelButton: RefObject<HTMLButtonElement | null>;
 }) {
-  const [sample, setSample] = useState<Progress | null>(null);
-  const [filename, setFilename] = useState("");
+  const [sample, setSample] = useState<Reading | null>(null);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState("");
   const cancelPending = useRef(false);
@@ -114,18 +142,21 @@ export function OpenProgress({
 
   useEffect(() => {
     let disposed = false;
-    let includeName = true;
+    let current: Reading | null = null;
     let timer: number;
     async function poll() {
       if (!cancelPending.current) {
         try {
-          const next = await call("open_progress", { request, includeName });
+          const next = await call("open_progress", {
+            request,
+            includeName: !current?.filename,
+          });
           if (next && !disposed && !cancelPending.current) {
-            if (includeName && next.name) {
-              setFilename(progressFilename(next.name));
-              includeName = false;
+            const reading = readProgress(current, next);
+            if (reading !== current) {
+              current = reading;
+              setSample(reading);
             }
-            setSample(next);
           }
         } catch {
           // Sampling is best effort. Only open_log can settle the request.
@@ -169,8 +200,7 @@ export function OpenProgress({
     (event.shiftKey ? label : button).focus({ preventScroll: true });
   }
 
-  const scanned = BigInt(sample?.scanned ?? 0);
-  const total = BigInt(sample?.total ?? 0);
+  const { scanned = 0n, total = 0n, filename } = sample ?? {};
   const percent = total ? Number((scanned * 1000n) / total) / 10 : null;
   const phase = stopping
     ? "正在取消，等待分析停止…"
