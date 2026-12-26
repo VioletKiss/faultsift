@@ -12542,6 +12542,101 @@ describe("desktop investigation", () => {
     );
   });
 
+  async function pendingReplacementFailure() {
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      sampleEndPage: 399,
+    }));
+    locateByte("0");
+    const source = screen.getByLabelText("日志原文");
+    const registration = deferred<void>(),
+      result = deferred<void>();
+    invoke
+      .mockClear()
+      .mockImplementationOnce(() => registration.promise)
+      .mockImplementationOnce(async () => {
+        await result.promise;
+        throw temporary;
+      });
+    source.focus();
+    fireEvent.keyDown(source, { ctrlKey: true, key: "o" });
+    await act(async () => registration.resolve());
+    expect(screen.getByRole("button", { name: "取消" })).toHaveFocus();
+    return { invoke, source, result };
+  }
+
+  it.each([
+    ["文件字节偏移", "307", 1, 2, "backward", "357"],
+    [
+      "定位分钟（日志本地时间）",
+      "1970-01-01 00:7",
+      14,
+      14,
+      "none",
+      "1970-01-01 00:57",
+    ],
+    ["样本段号", "307", 0, 1, "forward", "507"],
+  ] as const)(
+    "keeps the active %s edit when a replacement fails",
+    async (label, value, start, end, direction, edited) => {
+      const { invoke, source, result } = await pendingReplacementFailure();
+      const field = screen.getByLabelText<HTMLInputElement>(label);
+      field.focus();
+      fireEvent.change(field, { target: { value } });
+      field.setSelectionRange(start, end, direction);
+      const blur = vi.fn();
+      field.addEventListener("blur", blur);
+      await act(async () => result.resolve());
+      expect(screen.getByLabelText(label)).toBe(field);
+      expect(field).toHaveFocus();
+      expect(blur).not.toHaveBeenCalled();
+      expect(field).toHaveValue(value);
+      expect(field.selectionStart).toBe(start);
+      expect(field.selectionEnd).toBe(end);
+      expect(field.selectionDirection).toBe(direction);
+      field.setRangeText("5");
+      fireEvent.input(field);
+      expect(field).toHaveValue(edited);
+
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent("打开日志失败，未切换文件");
+      expect(alert).toHaveTextContent(temporary.message);
+      const dismiss = within(alert).getByRole("button", { name: "关闭提示" });
+      const resume = within(alert).getByRole("button", { name: "返回原文" });
+      expect(dismiss).toBeEnabled();
+      expect(resume).toBeEnabled();
+      const returning = label === "样本段号";
+      fireEvent.click(returning ? resume : dismiss);
+      expect(alert).not.toBeInTheDocument();
+      expect(field).toHaveValue(edited);
+      expect(
+        returning
+          ? screen.getByRole("heading", { name: "原文上下文" })
+          : screen.getByRole("button", { name: /打开日志/ }),
+      ).toHaveFocus();
+      expect(screen.getByLabelText("日志原文")).toBe(source);
+      expect(source.querySelector("[data-byte-target]")).toHaveTextContent(
+        "41",
+      );
+      expect(
+        invoke.mock.calls
+          .map(([cmd]) => cmd)
+          .filter((cmd) => cmd !== "open_progress"),
+      ).toEqual(["begin_open", "open_log"]);
+    },
+  );
+
+  it("focuses dismissal when a replacement fails after leaving an edit", async () => {
+    const { result } = await pendingReplacementFailure();
+    const field = byteField();
+    field.focus();
+    fireEvent.change(field, { target: { value: "307" } });
+    screen.getByRole("button", { name: "末个样本" }).focus();
+    await act(async () => result.resolve());
+    expect(screen.getByRole("button", { name: "关闭提示" })).toHaveFocus();
+    expect(field).toHaveValue("307");
+  });
+
   it("returns from a failed replacement to retained evidence after removing the alert", async () => {
     const invoke = await openScopedSample(() => evidence);
     const last = screen.getByRole("button", { name: "末个样本" });

@@ -141,6 +141,7 @@ export default function App() {
   const openButton = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
+  const dismissButton = useRef<HTMLButtonElement>(null);
   const fileStatus = useRef<HTMLDivElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const previousSession = useRef(session);
@@ -148,6 +149,7 @@ export default function App() {
   const opening = useRef<{
     origin: HTMLElement | null;
     initial: Element | null;
+    progressShown?: boolean;
     preserveScroll?: boolean;
     cancelReadout?: ReturnType<typeof replacementReadout>;
   } | null>(null);
@@ -162,6 +164,7 @@ export default function App() {
         if (doc) fileStatus.current?.focus({ preventScroll: true });
         return;
       }
+      if (registered && start) start.progressShown = true;
       if (
         registered &&
         start &&
@@ -186,6 +189,23 @@ export default function App() {
       previousSession.current = session;
       if (error?.operation !== "unconfirmed")
         (doc ? title : session ? closeButton : openButton).current?.focus();
+    } else if (start && doc && error?.operation === "open") {
+      const dismiss = dismissButton.current;
+      const alert = dismiss?.parentElement;
+      // The user can resume editing while a replacement scans. Even a
+      // momentary focus transfer would reselect the whole draft on return.
+      if (
+        start.progressShown &&
+        alert &&
+        focused instanceof HTMLInputElement &&
+        focused.type === "text" &&
+        !focused.readOnly &&
+        !focused.disabled &&
+        alert.parentElement?.contains(focused)
+      ) {
+        alert.dataset.editing = "";
+        focused.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      } else dismiss?.focus();
     } else if (
       start &&
       !error &&
@@ -350,7 +370,8 @@ export default function App() {
             <p>{error.message}</p>
           </div>
           <button
-            autoFocus
+            ref={dismissButton}
+            autoFocus={!doc || error.operation !== "open"}
             onKeyDown={preventRepeatedEnter}
             onClick={() => {
               setError(null);
@@ -425,6 +446,10 @@ export default function App() {
       className="app"
       onFocusCapture={(event) => {
         restored.current = false;
+        // Keep the alert in place through a pointer press on either action.
+        const alert = dismissButton.current?.parentElement;
+        if (alert && !alert.contains(event.target))
+          delete alert.dataset.editing;
         const start = opening.current;
         const cancel = cancelButton.current;
         if (!start || !cancel) return;

@@ -418,6 +418,16 @@ kbd {
 .workbench > .banner.error > div {
   flex: 1;
 }
+/* Keep the replacement error above the live edit until focus moves on.
+   Allow for the title and up to three lines of guidance at compact widths. */
+html:has(.workbench > .banner.error[data-editing]) {
+  scroll-padding-top: calc(8rem + 6px);
+}
+.workbench > .banner.error[data-editing] {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
 html:has(.patterns) {
   scrollbar-gutter: stable;
 }
