@@ -12953,6 +12953,7 @@ describe("desktop investigation", () => {
     expect(screen.getByText("orders.Service")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "关闭提示" }));
     expect(close).toHaveFocus();
+    invoke.mockResolvedValueOnce(null);
     fireEvent.click(close);
     expect(
       await screen.findByRole("heading", { name: "打开日志" }),
@@ -12996,9 +12997,9 @@ describe("desktop investigation", () => {
       }
     },
   );
-  it.each(["request", "reply"])(
-    "confirms a lost close %s once with the original ID and keeps the picker blocked",
-    async (lost) => {
+  it.each(["lost request", "lost reply", "false", "resolved expiry"])(
+    "confirms an uncertain close (%s) once with the original ID and keeps the picker blocked",
+    async (outcome) => {
       const id = "9007199254740993";
       const first = deferred<void>(),
         second = deferred<void>();
@@ -13010,10 +13011,14 @@ describe("desktop investigation", () => {
         if (cmd === "close_log") {
           if (++closes === 1) {
             await first.promise;
+            if (outcome === "false") return false;
+            if (outcome === "resolved expiry") return expired;
             throw Error("private");
           }
           await second.promise;
-          if (lost === "reply") throw expired;
+          if (outcome === "lost reply" || outcome === "resolved expiry")
+            throw expired;
+          if (outcome === "false") return null;
         }
       });
       render(<App />);
@@ -13038,26 +13043,33 @@ describe("desktop investigation", () => {
       expect(invoke.mock.calls).toEqual([close, close]);
     },
   );
-  it.each(["transport", "command"])(
-    "retires evidence on a second close failure (%s) until an explicit retry confirms release",
-    async (failure) => {
+  it.each([
+    { failure: "transport", rejection: Error("private") },
+    { failure: "command", rejection: temporary },
+    { failure: "string then command", first: "private", rejection: temporary },
+    { failure: "transport then number", second: 0 },
+    { failure: "two malformed replies", first: { id: "99" }, second: expired },
+  ])(
+    "retires evidence on a second close failure ($failure) until an explicit retry confirms release",
+    async (scenario) => {
       const invoke = await openScopedSample(() => evidence);
       const manual = deferred<void>();
-      invoke
-        .mockClear()
-        .mockRejectedValueOnce(Error("private"))
-        .mockRejectedValueOnce(
-          failure === "command" ? temporary : Error("private"),
-        )
-        .mockImplementationOnce(async () => {
-          await manual.promise;
-          throw temporary;
-        });
+      invoke.mockClear();
+      if ("first" in scenario) invoke.mockResolvedValueOnce(scenario.first);
+      else invoke.mockRejectedValueOnce(Error("private"));
+      if ("second" in scenario) invoke.mockResolvedValueOnce(scenario.second);
+      else invoke.mockRejectedValueOnce(scenario.rejection);
+      invoke.mockImplementationOnce(async () => {
+        await manual.promise;
+        throw temporary;
+      });
       fireEvent.click(screen.getByRole("button", { name: "关闭文件" }));
       const warning = await screen.findByRole("alert");
       expect(warning).toHaveTextContent("无法确认关闭结果");
       expect(warning).toHaveTextContent("文件可能仍被占用");
-      expect(warning).not.toHaveTextContent(/private|读取日志失败/);
+      expect(warning).not.toHaveTextContent(
+        /private|读取日志失败|文件会话已关闭/,
+      );
       expect(screen.getByRole("heading", { name: "打开日志" })).toBeVisible();
       expect(screen.queryByLabelText("日志原文")).toBeNull();
       expect(screen.queryByText("orders.Service")).toBeNull();
@@ -13077,7 +13089,8 @@ describe("desktop investigation", () => {
       expect(screen.getByRole("alert")).toHaveTextContent("无法确认关闭结果");
       expect(screen.queryByLabelText("日志原文")).toBeNull();
       expect(retry).toHaveFocus();
-      if (failure === "transport") invoke.mockRejectedValueOnce(expired);
+      if (scenario.failure === "transport")
+        invoke.mockRejectedValueOnce(expired);
       fireEvent.click(retry);
       await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
       expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();

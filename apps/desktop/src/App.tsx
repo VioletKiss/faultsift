@@ -80,24 +80,20 @@ type Confirmation = { request: string; previous: Retired | null };
 async function closeSession(
   id: string,
 ): Promise<"closed" | "unknown" | DesktopFailure> {
-  try {
-    await call("close_log", { id });
-  } catch (error) {
-    if (isDesktopFailure(error))
-      return error.kind === "sessionExpired" ? "closed" : error;
-    // The host closes only a matching ID. If the first call took effect,
-    // repeating that same close returns sessionExpired.
+  // Closing the same ID again is safe. If the first call took effect, the
+  // host will reject the confirmation with sessionExpired.
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      await call("close_log", { id });
-    } catch (confirmation) {
-      if (
-        !isDesktopFailure(confirmation) ||
-        confirmation.kind !== "sessionExpired"
-      )
-        return "unknown";
+      const reply: unknown = await call("close_log", { id });
+      if (reply === null || reply === undefined) return "closed";
+    } catch (error) {
+      if (!isDesktopFailure(error)) continue;
+      if (error.kind === "sessionExpired") return "closed";
+      // A refusal on confirmation cannot settle the original request.
+      if (attempt === 0) return error;
     }
   }
-  return "closed";
+  return "unknown";
 }
 
 export default function App() {
