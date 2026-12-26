@@ -1,4 +1,5 @@
-import { type KeyboardEvent, useLayoutEffect, useRef } from "react";
+import { type KeyboardEvent, useLayoutEffect, useReducer, useRef } from "react";
+import { viewportTop } from "./viewport";
 
 // A read can finish and move focus to another control before Enter is released.
 export function preventRepeatedEnter(event: KeyboardEvent) {
@@ -10,6 +11,31 @@ export function preventRepeatedEnter(event: KeyboardEvent) {
 // Inspect only the incoming edit, while its original text is still available.
 export function useNavigationInput(reject: () => void) {
   const input = useRef<HTMLInputElement>(null);
+  // The same invalid draft may be submitted again after a manual scroll.
+  // Measure only on an explicit attempt, once the linked alert has rendered.
+  const [attempt, revealError] = useReducer((n: number) => n + 1, 0);
+  useLayoutEffect(() => {
+    const field = input.current;
+    if (!attempt || !field || document.activeElement !== field) return;
+    const id = field.getAttribute("aria-describedby");
+    const alert = id && document.getElementById(id);
+    if (!alert || alert.getAttribute("role") !== "alert") return;
+    const box = field.getBoundingClientRect();
+    const message = alert.getBoundingClientRect();
+    if (!box.height || !message.height) return;
+
+    // All navigation alerts follow their input. Leave room for the focus
+    // outline and prefer the field if the pair cannot fit below the banner.
+    const top = viewportTop() + 4;
+    const bottom = window.innerHeight - 4;
+    const up = Math.floor(box.top - top);
+    const edge =
+      message.bottom - box.top <= bottom - top ? message.bottom : box.bottom;
+    const down = Math.ceil(edge - bottom);
+    if (up < 0) window.scrollBy(0, up);
+    else if (down > 0 && down <= up) window.scrollBy(0, down);
+  }, [attempt]);
+
   useLayoutEffect(() => {
     const field = input.current;
     if (!field) return;
@@ -27,6 +53,7 @@ export function useNavigationInput(reject: () => void) {
       ) {
         event.preventDefault();
         reject();
+        revealError();
       }
     };
     const insert = (event: InputEvent) => check(event, event.data);
@@ -39,5 +66,5 @@ export function useNavigationInput(reject: () => void) {
       field.removeEventListener("paste", paste);
     };
   }, [reject]);
-  return input;
+  return { input, revealError };
 }

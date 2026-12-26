@@ -172,7 +172,7 @@ function PageJump({
   const [draft, setDraft] = useState(current);
   const [invalid, setInvalid] = useState(false);
   const errorId = useId();
-  const input = useNavigationInput(
+  const { input, revealError } = useNavigationInput(
     useCallback(() => {
       setDraft("");
       setInvalid(true);
@@ -193,6 +193,7 @@ function PageJump({
             setInvalid(true);
             input.current?.focus();
             input.current?.select();
+            revealError();
             return;
           }
           reset();

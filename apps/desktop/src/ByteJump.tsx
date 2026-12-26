@@ -102,7 +102,7 @@ export function ByteJump({
   const current = edit?.marker === marker ? edit : null;
   const draft = current?.value ?? address ?? "";
   const invalid = current?.invalid ?? false;
-  const input = useNavigationInput(
+  const { input, revealError } = useNavigationInput(
     useCallback(() => {
       setEdit({ marker, value: "", invalid: true });
     }, [marker]),
@@ -135,6 +135,7 @@ export function ByteJump({
           setEdit({ marker, value: draft, invalid: true });
           input.current?.focus();
           input.current?.select();
+          revealError();
           return;
         }
         setEdit(null);

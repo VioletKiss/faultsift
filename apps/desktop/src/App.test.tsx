@@ -4564,6 +4564,93 @@ describe("desktop investigation", () => {
     }
   });
 
+  it("reveals navigation errors only on explicit attempts at a window edge", async () => {
+    const invoke = await openScopedSample(() => evidence);
+    locateByte("0");
+    const marker = document.querySelector("[data-byte-target]");
+    expect(marker).toHaveTextContent("41");
+    const before = invoke.mock.calls.length;
+    const field = screen.getByLabelText<HTMLInputElement>("文件字节偏移");
+    const submit = () => fireEvent.submit(field.form!);
+    let y = 490;
+    const scroll = vi.fn((_: number, delta: number) => {
+      y -= delta;
+    });
+    vi.stubGlobal("innerHeight", 520);
+    vi.stubGlobal("scrollBy", scroll);
+    field.getBoundingClientRect = () => new DOMRect(0, y, 160, 24);
+    const alertBox = () => new DOMRect(0, y + 62, 320, 15);
+    const measure = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.getAttribute("role") === "alert"
+          ? alertBox()
+          : new DOMRect();
+      });
+    try {
+      locateByte("00");
+      expect(field).toHaveFocus();
+      expect(field).toHaveValue("00");
+      expect([field.selectionStart, field.selectionEnd]).toEqual([0, 2]);
+      expect(field).toHaveAccessibleDescription(/请输入/);
+      expect(alertBox().bottom).toBe(516);
+      submit();
+      expect(scroll).toHaveBeenCalledTimes(1);
+
+      y = 490;
+      fireEvent.scroll(window);
+      fireEvent.change(screen.getByRole("combobox"), {
+        target: { value: "logback" },
+      });
+      expect(field).toHaveFocus();
+      expect(scroll).toHaveBeenCalledTimes(1);
+      submit();
+      expect(alertBox().bottom).toBe(516);
+      for (const event of ["beforeinput", "paste"] as const) {
+        y = 490;
+        fireEvent.keyDown(field, { key: "Escape" });
+        expect(field).toHaveValue("0");
+        expect(beforeInput(field, "1")).toBe(true);
+        expect(y).toBe(490);
+        rejectEdit(field, event, "2\n");
+        expect(alertBox().bottom).toBe(516);
+      }
+      expect(document.querySelector("[data-byte-target]")).toBe(marker);
+      expect(invoke).toHaveBeenCalledTimes(before);
+    } finally {
+      measure.mockRestore();
+    }
+  });
+
+  it("respects sticky space and current focus when revealing navigation errors", async () => {
+    await openScopedSample(() => evidence);
+    locateByte("00");
+    const field = byteField();
+    const error = screen.getByRole("alert");
+    const submit = () => fireEvent.submit(field.closest("form")!);
+    const scroll = vi.fn();
+    vi.stubGlobal("scrollBy", scroll);
+    const style = document.documentElement.style;
+    const padding = style.scrollPaddingTop;
+    field.getBoundingClientRect = () => new DOMRect(0, 90, 160, 24);
+    error.getBoundingClientRect = () => new DOMRect(0, 150, 320, 30);
+    try {
+      style.scrollPaddingTop = "80px";
+      vi.stubGlobal("innerHeight", 150);
+      submit();
+      expect(scroll).not.toHaveBeenCalled();
+      vi.stubGlobal("innerHeight", 520);
+      style.scrollPaddingTop = "110px";
+      field.blur();
+      expect(beforeInput(field, "2\n")).toBe(false);
+      expect(scroll).not.toHaveBeenCalled();
+      submit();
+      expect(scroll).toHaveBeenCalledExactlyOnceWith(0, -24);
+    } finally {
+      style.scrollPaddingTop = padding;
+    }
+  });
+
   it("validates exact byte offsets and retains a local hex target across reader round trips", async () => {
     const invoke = await openScopedSample(() => evidence);
     expect(

@@ -35,7 +35,7 @@ export function MinuteLocator({
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [blurHeight, setBlurHeight] = useState<number>();
   const pending = useRef<object | null>(null);
-  const input = useNavigationInput(
+  const { input, revealError } = useNavigationInput(
     useCallback(() => {
       pending.current = null;
       setDraft("");
@@ -69,6 +69,7 @@ export function MinuteLocator({
     if (start === null) {
       setFeedback({ kind: "invalid" });
       input.current?.select();
+      revealError();
       return;
     }
     const ticket = {};
