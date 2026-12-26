@@ -2457,6 +2457,107 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(before);
   });
 
+  it.each([
+    // Simulated layout shift and expected window adjustment in CSS pixels.
+    ["last byte", 22, 22],
+    ["wrapped", 86.25, 86],
+    ["failure", 39, 39],
+    ["retry", -14, -14],
+    ["already anchored", 0, 0],
+    ["other focus", 22, 0],
+    ["inner scroll", 22, 0],
+    ["window scroll", 22, 0],
+    ["banner", 22, 0],
+    ["another sample", 22, 0],
+  ] as const)(
+    "anchors a visible reader byte across late activity (%s)",
+    async (scenario, shift, expected) => {
+      const late = deferred<void>();
+      let attempts = 0;
+      const invoke = bridge((cmd) => {
+        if (cmd === "open_log") return doc;
+        if (cmd === "timeline_page") return timeline;
+        if (cmd === "pattern_page") return patterns;
+        if (cmd === "source_page")
+          return {
+            ...evidence,
+            bytes: [65, 66],
+            sampleEnd: "2",
+            selectedEnd: 2,
+          };
+        if (cmd === "pattern_activity") {
+          if (scenario === "retry" && ++attempts === 1) throw temporary;
+          return late.promise.then(() => {
+            if (scenario === "failure") throw temporary;
+            return activity;
+          });
+        }
+      });
+      render(<App />);
+      openFile();
+      fireEvent.click(
+        await screen.findByRole("button", { name: /orders.Service/ }),
+      );
+      if (scenario === "retry")
+        fireEvent.click(
+          await screen.findByRole("button", { name: "重试读取模式活动" }),
+        );
+      const source = await screen.findByLabelText("日志原文");
+      locateByte("0");
+      fireEvent.keyDown(source, { key: "ArrowRight" });
+      const marker = source.querySelector("[data-byte-target]")!;
+      expect(marker).toHaveTextContent("42");
+      expect(source).toHaveFocus();
+      if (scenario === "other focus") byteField().focus();
+      if (scenario === "another sample") {
+        fireEvent.click(screen.getByRole("button", { name: "末个样本" }));
+        (await screen.findByLabelText("日志原文")).focus();
+        expect(
+          screen.getByLabelText("日志原文").querySelector("[data-byte-target]"),
+        ).toBeNull();
+      }
+      const owner = document.activeElement;
+      const root = document.documentElement;
+      const padding = root.style.scrollPaddingTop;
+      const bottom = window.innerHeight;
+      const top =
+        scenario === "banner"
+          ? 62
+          : scenario === "window scroll"
+            ? bottom - 5
+            : bottom - 30;
+      const pending = screen.getByText("正在读取模式活动…");
+      const moved = () => (pending.isConnected ? 0 : shift);
+      const readerBottom =
+        scenario === "inner scroll" ? bottom - 20 : bottom + 40;
+      source.scrollTop = 83;
+      source.getBoundingClientRect = () =>
+        new DOMRect(0, moved(), 500, readerBottom);
+      marker.getBoundingClientRect = () =>
+        new DOMRect(60, top + moved(), 22, 15);
+      const scroll = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+      const before = invoke.mock.calls.length;
+      try {
+        root.style.scrollPaddingTop = "70px";
+        expect(pending).toBeVisible();
+        await act(async () => late.resolve());
+        expect(screen.queryByText("正在读取模式活动…")).toBeNull();
+        if (expected) {
+          expect(scroll).toHaveBeenCalledTimes(1);
+          expect(scroll).toHaveBeenCalledWith(0, expected);
+        } else expect(scroll).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(owner);
+        expect(source.scrollTop).toBe(83);
+        if (scenario !== "another sample")
+          expect(source.querySelector("[data-byte-target]")).toBe(marker);
+        expect(invoke).toHaveBeenCalledTimes(before);
+      } finally {
+        root.style.scrollPaddingTop = padding;
+        scroll.mockRestore();
+      }
+    },
+  );
+
   it("reveals the clipped byte status below a sticky banner only when the marker still fits", async () => {
     const invoke = await openScopedSample(() => ({
       ...evidence,

@@ -1,4 +1,5 @@
 import {
+  Component,
   Fragment,
   type KeyboardEvent,
   type MouseEventHandler,
@@ -1534,18 +1535,97 @@ function Original({
     </pre>
   );
 }
+function readerViewportTop() {
+  return (
+    Number.parseFloat(
+      getComputedStyle(document.documentElement).scrollPaddingTop,
+    ) || 0
+  );
+}
+
+type ActivityRegionProps = {
+  region: Ref<HTMLElement>;
+  source: RefObject<HTMLPreElement | null>;
+  state: "pending" | "error" | "ready";
+  children: ReactNode;
+};
+type ByteAnchor = { marker: Element; top: number };
+
+// Measure immediately before the loading notice changes. An earlier measurement
+// could undo a manual scroll, and a layout effect alone sees only the new bounds.
+class ActivityRegion extends Component<
+  ActivityRegionProps,
+  unknown,
+  ByteAnchor | null
+> {
+  getSnapshotBeforeUpdate(previous: ActivityRegionProps) {
+    if (previous.state !== "pending" || this.props.state === "pending")
+      return null;
+    const source = this.props.source.current;
+    if (!source || document.activeElement !== source) return null;
+    const marker = source.querySelector("[data-byte-target]");
+    if (!marker) return null;
+    const pane = source.getBoundingClientRect();
+    const box = marker.getBoundingClientRect();
+    // Include the marker's two-pixel outline at both edges.
+    if (
+      !box.height ||
+      box.top - 2 < Math.max(pane.top, readerViewportTop()) ||
+      box.bottom + 2 > Math.min(pane.bottom, window.innerHeight)
+    )
+      return null;
+    return { marker, top: box.top };
+  }
+
+  componentDidUpdate(
+    _previous: ActivityRegionProps,
+    _state: unknown,
+    anchor: ByteAnchor | null,
+  ) {
+    if (!anchor) return;
+    const source = this.props.source.current;
+    if (
+      !source ||
+      document.activeElement !== source ||
+      source.querySelector("[data-byte-target]") !== anchor.marker
+    )
+      return;
+    const shift = Math.round(
+      anchor.marker.getBoundingClientRect().top - anchor.top,
+    );
+    if (shift) window.scrollBy(0, shift);
+  }
+
+  render() {
+    const { state, region, children } = this.props;
+    const ready = state === "ready";
+    return (
+      <aside
+        ref={region}
+        tabIndex={-1}
+        className={ready ? "activity" : undefined}
+        aria-label={ready ? "模式活动" : "模式活动状态"}
+      >
+        {children}
+      </aside>
+    );
+  }
+}
+
 function Activity({
   doc,
   index,
   invalidate,
   locate,
+  source,
 }: {
   doc: Summary;
   index: number;
   invalidate: Invalidate;
   locate: Locate;
+  source: RefObject<HTMLPreElement | null>;
 }) {
-  const { data, region, recovery } = useActivityRead(
+  const { data, error, region, recovery } = useActivityRead(
     useCallback(
       () => call("pattern_activity", { id: doc.id, index }),
       [doc.id, index],
@@ -1554,9 +1634,13 @@ function Activity({
   );
   if (!data)
     return (
-      <aside ref={region} tabIndex={-1} aria-label="模式活动状态">
+      <ActivityRegion
+        region={region}
+        source={source}
+        state={error ? "error" : "pending"}
+      >
         <LoadState label="模式活动" {...recovery} />
-      </aside>
+      </ActivityRegion>
     );
   const { range } = data;
   const zone = doc.utc ? "UTC" : "日志本地时间";
@@ -1579,12 +1663,7 @@ function Activity({
     );
   }
   return (
-    <aside
-      className="activity"
-      aria-label="模式活动"
-      ref={region}
-      tabIndex={-1}
-    >
+    <ActivityRegion region={region} source={source} state="ready">
       <div>
         <strong>此模式 · 全文件 · {zone}</strong>
         {range ? (
@@ -1605,7 +1684,7 @@ function Activity({
             action("最晚", range.last, range.lastCount)}
         </div>
       )}
-    </aside>
+    </ActivityRegion>
   );
 }
 type HeaderField = "logger" | "message";
@@ -1666,10 +1745,7 @@ function revealByteStatus(source: HTMLPreElement) {
     '.byte-jump [role="status"]',
   );
   if (!status) return;
-  const top =
-    Number.parseFloat(
-      getComputedStyle(document.documentElement).scrollPaddingTop,
-    ) || 0;
+  const top = readerViewportTop();
   const clipped = Math.ceil(top - status.getBoundingClientRect().top);
   if (clipped <= 0) return;
   const marker = source.querySelector("[data-byte-target]");
@@ -2267,6 +2343,7 @@ function SourcePanel({
         index={group.index}
         invalidate={invalidate}
         locate={locate}
+        source={source}
       />
       <div ref={reader} className={data && !hex ? "text-page" : undefined}>
         {data ? (
