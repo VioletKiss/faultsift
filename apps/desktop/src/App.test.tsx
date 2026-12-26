@@ -2201,6 +2201,108 @@ describe("desktop investigation", () => {
     expect(screen.queryByText(/预览来自其他分钟/)).toBeNull();
   });
 
+  it("distinguishes empty, literal and whitespace previews in visible and accessible rows", async () => {
+    const name = "故障  日志.log";
+    const cases = [
+      ["", "（空消息） · 0 字节"],
+      ["（空消息）", "（空消息）"],
+      ["（空消息） · 0 字节", "字面文本 （空消息） · 0 字节"],
+      ["〔空格〕", "〔空格〕"],
+      ["〔Tab〕", "〔Tab〕"],
+      ["空白标记 〔空格〕", "字面文本 空白标记 〔空格〕"],
+      ["〔空格〕\t", "空白标记 〔〔空格〕〔Tab〕"],
+      [" 〔Tab〕", "空白标记 〔空格〕〔〔Tab〕"],
+      [" ", "空白标记 〔空格〕"],
+      ["  ", "空白标记 〔空格×2〕"],
+      ["\t", "空白标记 〔Tab〕"],
+      [" 失败 ", "空白标记 〔空格〕失败〔空格〕"],
+      ["订单 failed", "订单 failed"],
+      ["x …", "x …"],
+      ["订单  failed", "空白标记 订单〔空格×2〕failed"],
+      ["a \t\t  b", "空白标记 a〔空格〕〔Tab×2〕〔空格×2〕b"],
+    ];
+    const rows = cases.map(([message], index) => ({
+      ...group,
+      index,
+      message,
+    }));
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return { ...doc, name, groups: rows.length };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return { total: rows.length, rows };
+    });
+    render(<App />);
+    openFile();
+    const buttons = await screen.findAllByRole("button", {
+      name: /orders\.Service/,
+    });
+    expect(screen.getByRole("heading", { name: /故障 日志/ }).textContent).toBe(
+      name,
+    );
+    expect(buttons).toHaveLength(cases.length);
+    for (const [i, button] of buttons.entries()) {
+      const expected = cases[i][1];
+      expect(button.querySelector("small")).toHaveTextContent(expected);
+      expect(button).toHaveAccessibleName("orders.Service " + expected + " 1");
+    }
+    expect(invoke).not.toHaveBeenCalledWith("source_page", expect.anything());
+  });
+
+  it.each(["logger", "message"] as const)(
+    "distinguishes spaces around direction controls and literal warnings in the %s",
+    async (field) => {
+      const warning =
+        field === "logger" ? "Logger 含方向控制符" : "消息含方向控制符";
+      const labels = warning + " 空白标记 ";
+      const cases = [
+        ["\t\u202e", labels + "〔Tab〕 U+202E"],
+        [labels + "〔Tab〕 U+202E", "字面文本 " + labels + "〔Tab〕 U+202E"],
+        [
+          "空白标记 〔Tab〕\u202e",
+          warning + " 字面文本 空白标记 〔Tab〕 U+202E",
+        ],
+        [
+          "字面文本 空白标记 〔Tab〕\u202e",
+          warning + " 字面文本 字面文本 空白标记 〔Tab〕 U+202E",
+        ],
+        ["\u202e\t", labels + "U+202E 〔Tab〕"],
+        [
+          "空白标记\u202e〔Tab〕",
+          warning + " 字面文本 空白标记 U+202E 〔Tab〕",
+        ],
+        ["a\tb\u202ef", labels + "a〔Tab〕b U+202E f"],
+        ["a\tb \u202e f", labels + "a〔Tab〕b〔空格〕 U+202E 〔空格〕f"],
+        ["b \u202ef", labels + "b〔空格〕 U+202E f"],
+        ["b\u202e f", labels + "b U+202E 〔空格〕f"],
+        ["b\u202ef", warning + " b U+202E f"],
+      ];
+      const rows = cases.map(([value], index) => ({
+        ...group,
+        index,
+        [field]: value,
+      }));
+      bridge((cmd) => {
+        if (cmd === "open_log") return { ...doc, groups: rows.length };
+        if (cmd === "timeline_page") return timeline;
+        if (cmd === "pattern_page") return { total: rows.length, rows };
+      });
+      render(<App />);
+      openFile();
+      const buttons = await screen.findAllByRole("button", {
+        name: /含方向控制符/,
+      });
+      expect(buttons).toHaveLength(cases.length);
+      for (const [index, button] of buttons.entries()) {
+        const label = cases[index][1];
+        expect(button).toHaveAccessibleName(
+          field === "logger"
+            ? label + " " + group.message + " 1"
+            : group.logger + " " + label + " 1",
+        );
+      }
+    },
+  );
+
   it("distinguishes equal message previews without labeling a literal ellipsis", async () => {
     // A four-byte scalar at byte 189 can push the cut back to 189.
     // Appending an ellipsis then looks exactly like a 192-byte message.
@@ -2291,7 +2393,7 @@ describe("desktop investigation", () => {
   );
 
   it("keeps the invalid preview byte separate from the current sample and page", async () => {
-    const prefix = "\u202e�" + "x".repeat(185);
+    const prefix = "\u202e�\t " + "x".repeat(183);
     const bytes = [...new TextEncoder().encode("L " + prefix), 0xff, 65];
     const invoke = await openScopedSample(
       ({ sample }) => {
@@ -2319,6 +2421,7 @@ describe("desktop investigation", () => {
     );
     const [row] = resultRows("故障模式列表");
     expect(row).toHaveAccessibleName(/消息含方向控制符.*U\+202E/);
+    expect(row).toHaveAccessibleName(/〔Tab〕〔空格〕x/);
     expect(row).toHaveTextContent("首个样本消息预览已截断 · 起始字节 102");
     const label = "首个样本消息预览含无效 UTF-8 · 首个无效字节 293";
     const detail = () => screen.getByRole("group", { name: "首个样本消息" });
@@ -2326,6 +2429,7 @@ describe("desktop investigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "末个样本" }));
     await screen.findByText(/本段首处无效 UTF-8 · 字节 10193/);
     expect(detail()).toHaveTextContent(label);
+    expect(detail()).toHaveTextContent("〔Tab〕〔空格〕x");
     expect(row).toHaveAttribute("aria-pressed", "true");
     expect(
       invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
@@ -2333,8 +2437,8 @@ describe("desktop investigation", () => {
   });
 
   it("keeps both field origins and the first sample message in a different minute", async () => {
-    const logger = group.logger + "L".repeat(85);
-    const prefix = "\u202e" + "x".repeat(186);
+    const logger = group.logger + "  " + "L".repeat(83);
+    const prefix = "\u202e" + "x".repeat(185) + " ";
     const message = prefix + "😀B";
     const header = logger + " - ";
     const bytes = [...new TextEncoder().encode(header + message)];
@@ -2374,25 +2478,30 @@ describe("desktop investigation", () => {
     expect(screen.queryByRole("button", { name: /定位无效字节/ })).toBeNull();
     expect(row).toHaveAccessibleName(/消息含方向控制符.*U\+202E/);
     expect(row).toHaveTextContent("Logger 已截断 · 起始字节 0");
+    expect(row).toHaveAccessibleName(/空白标记 orders\.Service〔空格×2〕L/);
+    expect(row).toHaveAccessibleName(/x〔空格〕…/);
+    expect(row.querySelectorAll(".space-flag")).toHaveLength(2);
+    expect(screen.getByText(/· 全文件样本$/)).toHaveTextContent(
+      "orders.Service〔空格×2〕L",
+    );
+    const detail = screen.getByRole("group", { name: "首个样本消息" });
+    expect(detail).toHaveTextContent("x〔空格〕…");
     expect(row).toHaveTextContent("首个样本消息预览已截断 · 起始字节 102");
     expect(row).toHaveTextContent(
       "9,007,199,254,740,993 / 18,446,744,073,709,551,615",
     );
     expect(row).toHaveAttribute("aria-pressed", "true");
-    expect(
-      screen.getByRole("group", { name: "首个样本消息" }),
-    ).toHaveTextContent("字节 [102, 296)");
-    expect(
-      screen.getByLabelText("日志原文").querySelector("[data-message]")
-        ?.textContent,
-    ).toBe(message);
+    expect(detail).toHaveTextContent("字节 [102, 296)");
+    const source = screen.getByLabelText("日志原文");
+    expect(source.querySelector("[data-logger]")?.textContent).toBe(logger);
+    expect(source.querySelector("[data-message]")?.textContent).toBe(message);
     expect(invoke.mock.calls.filter(([cmd]) => cmd === "source_page")).toEqual([
       ["source_page", { id: doc.id, index: 19, sample: "first", page: 0 }],
     ]);
   });
 
   it("distinguishes matching logger previews by original byte and preserves direction warnings", async () => {
-    const logger = "orders.\u202e" + "x".repeat(86) + "…";
+    const logger = "orders.\u202e\t" + "x".repeat(85) + "…";
     const rows = [31, 431].map((start, index) => ({
       ...group,
       index,
@@ -2416,6 +2525,8 @@ describe("desktop investigation", () => {
     expect(buttons).toHaveLength(2);
     for (const [index, button] of buttons.entries()) {
       const label = "Logger 已截断 · 起始字节 " + rows[index].loggerRange.start;
+      expect(button).toHaveAccessibleName(/〔Tab〕x/);
+      expect(button.querySelector("small")?.textContent).toBe(group.message);
       expect(button).toHaveTextContent(label);
       expect(button).toHaveAccessibleName(new RegExp(label));
       expect(button.textContent).not.toContain("\u202e");
@@ -3032,7 +3143,7 @@ describe("desktop investigation", () => {
     );
     expect(detail).toHaveTextContent("预览中的方向控制符已用 U+ 码位标出");
     for (const region of [row, detail]) {
-      expect(region.textContent).toContain(prefix);
+      expect(region.textContent).toContain(prefix.slice(0, -1) + "〔空格〕");
       expect(region.textContent).not.toMatch(/\p{Bidi_Control}/u);
       const codes = region.querySelectorAll("bdi.direction-code[dir=ltr]");
       expect(Array.from(codes, (code) => code.textContent)).toEqual(

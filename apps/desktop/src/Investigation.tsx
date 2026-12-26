@@ -1130,37 +1130,99 @@ const directionFlags = {
   message: "消息含方向控制符",
   filename: filenameWarning,
 };
+const emptyMessage = "（空消息） · 0 字节";
 
-// Annotations belong only to the basename and bounded previews. Keep the
-// original source intact and never infer file offsets from displayed text.
-function DirectionText({
+// Preserve ordinary word separators. Inside mixed runs, label every part
+// so a space between two tabs cannot disappear in the rendered preview.
+function markSpacing(value: string, truncated: boolean) {
+  // Only the ellipsis added by the adapter lies outside the preview bytes.
+  const end = truncated ? value.length - 1 : value.length;
+  return value.replace(/〔|[ \t]+/g, (run, index: number) => {
+    // Escape literal opening brackets only in annotated fields.
+    if (run === "〔") return "〔〔";
+    if (run === " " && index > 0 && index + 1 < end) return run;
+    return run.replace(/ +|\t+/g, (part) => {
+      const label = part[0] === " " ? "空格" : "Tab";
+      return part.length === 1 ? `〔${label}〕` : `〔${label}×${part.length}〕`;
+    });
+  });
+}
+
+// Keep source and filename spacing intact. Never infer a file offset
+// from the length of a displayed preview.
+function PreviewText({
   value,
   field,
+  truncated = false,
 }: {
+  truncated?: boolean;
   value: string;
   field: keyof typeof directionFlags | "detail";
 }) {
+  if (field === "message" && !value) return emptyMessage;
   const parts = directionParts(value);
-  if (parts.length === 1)
+  const warning =
+    field === "detail"
+      ? "预览中的方向控制符已用 U+ 码位标出"
+      : directionFlags[field];
+  // Assistive technology can insert a separator on either side of a
+  // direction code. Treat those edges like the start/end of the field.
+  const last = parts.length - 1;
+  const spaced =
+    field !== "filename" &&
+    parts.some(
+      (part, i) =>
+        /^ | {2}|\t| $/.test(part) ||
+        (truncated && i === last && part.endsWith(" …")),
+    );
+  // A literal badge can precede an actual direction control, which also
+  // ends the first text fragment in the accessible name.
+  const literal =
+    field !== "filename" &&
+    !spaced &&
+    (value === emptyMessage ||
+      /^(空白标记|字面文本)( |$)/.test(parts[0]) ||
+      value.startsWith(warning + " ") ||
+      (field === "detail" && value.startsWith(directionFlags.message + " ")));
+  if (parts.length === 1 && !spaced && !literal)
     return field === "detail" ? <code dir="auto">{value}</code> : value;
   const annotated = parts.map((part, index) =>
     index % 2 ? (
       <bdi className="direction-code" key={index} dir="ltr">
         {unicodeLabel(part.codePointAt(0)!)}
       </bdi>
+    ) : spaced ? (
+      markSpacing(part, truncated && index === last)
     ) : (
       part
     ),
   );
-  return field !== "detail" ? (
+  return (
     <>
-      <span className="direction-flag">{directionFlags[field]}</span>{" "}
-      <bdi>{annotated}</bdi>
-    </>
-  ) : (
-    <>
-      <span className="direction-flag">预览中的方向控制符已用 U+ 码位标出</span>
-      <code dir="auto">{annotated}</code>
+      {parts.length > 1 && (
+        <>
+          <span className="direction-flag">{warning}</span>{" "}
+        </>
+      )}
+      {(spaced || literal) && (
+        <>
+          <span
+            className="space-flag"
+            title={
+              literal
+                ? undefined
+                : "空格和 Tab 用〔〕标出，原有的左括号〔显示为〔〔"
+            }
+          >
+            {literal ? "字面文本" : "空白标记"}
+          </span>{" "}
+        </>
+      )}
+      {field === "detail" ? (
+        <code dir="auto">{annotated}</code>
+      ) : (
+        <bdi>{annotated}</bdi>
+      )}
     </>
   );
 }
@@ -1375,12 +1437,17 @@ function PatternPanel({
               >
                 <span>
                   <strong>
-                    <DirectionText field="logger" value={g.logger} />
+                    <PreviewText
+                      field="logger"
+                      value={g.logger}
+                      truncated={g.loggerRange?.truncated}
+                    />
                   </strong>
                   <small>
-                    <DirectionText
+                    <PreviewText
                       field="message"
-                      value={g.message || "（空消息）"}
+                      value={g.message}
+                      truncated={g.messageRange?.truncated}
                     />
                   </small>
                   {bucket !== null && g.firstMinute !== bucket && (
@@ -2188,7 +2255,13 @@ function HeaderDetail({
               定位方向控制符 {code}
             </button>
           )}
-          {!logger && <DirectionText field="detail" value={group.message} />}
+          {!logger && (
+            <PreviewText
+              field="detail"
+              value={group.message}
+              truncated={range.truncated}
+            />
+          )}
         </>
       ) : (
         <span>首个样本 · 空消息</span>
@@ -2707,7 +2780,12 @@ function SourcePanel({
             </button>
           </div>
           <p>
-            <DirectionText field="logger" value={group.logger} /> · 全文件样本
+            <PreviewText
+              field="logger"
+              value={group.logger}
+              truncated={group.loggerRange?.truncated}
+            />{" "}
+            · 全文件样本
           </p>
         </div>
         <div className="segmented" aria-label="全文件样本">
@@ -2976,7 +3054,7 @@ export function Investigation({
         <section className={`panel recovery${invalid ? " invalid" : ""}`}>
           <div role={invalid ? "alert" : "status"}>
             <p className="file-kicker">
-              <DirectionText field="filename" value={doc.name} />
+              <PreviewText field="filename" value={doc.name} />
             </p>
             <h1 ref={titleRef} tabIndex={-1}>
               {title}
@@ -3016,7 +3094,7 @@ export function Investigation({
         <div>
           {profileInfo}
           <h1 ref={titleRef} tabIndex={-1}>
-            <DirectionText field="filename" value={doc.name} />
+            <PreviewText field="filename" value={doc.name} />
           </h1>
         </div>
         <div className="file-meta">

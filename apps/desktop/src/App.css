@@ -788,8 +788,8 @@ html:has(.patterns) {
   /* Both class origins can wrap below the header warnings and hints. */
   max-height: calc(var(--rows-limit) + 4rem);
 }
-.pattern > span:has(.direction-flag) {
-  /* Keep the warning, a short field name and the first code point together. */
+.pattern > span:has(.direction-flag, .space-flag) {
+  /* Keep the annotation and a short preview together. */
   flex-basis: max(50%, 18rem);
 }
 .pattern strong,
@@ -840,6 +840,13 @@ html:has(.patterns) {
 .pattern .exception-primary {
   color: #74422c;
   font: 0.8rem var(--mono);
+}
+.space-flag {
+  background: #e7effa;
+  color: #244d7f;
+  border-radius: 3px;
+  padding: 0 4px;
+  font-weight: 600;
 }
 .direction-flag,
 .direction-code {
