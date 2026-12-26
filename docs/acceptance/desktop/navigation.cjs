@@ -4,8 +4,9 @@ const { exerciseReplacement } = require("./replacement.cjs");
 const { exerciseReaderReturn, exerciseSelection } = require("./selection.cjs");
 const { exerciseReaderKeys } = require("./reader.cjs");
 const { exercisePatterns } = require("./patterns.cjs");
-const { checkMinute } = require("./minutes.cjs");
+const { checkActivity, checkMinute } = require("./minutes.cjs");
 
+const compact = { width: 660, height: 520 };
 const pageSize = 8192;
 const primary = "java.lang.IllegalStateException";
 const cause = "java.net.SocketTimeoutException";
@@ -277,7 +278,7 @@ function verifyClass(state, { page, last = false, hex = false, jump = null }) {
 }
 
 // This function runs in the packaged document via Runtime.evaluate.
-function readEvidence(jump, hex) {
+function readEvidence(jump, hex, viewport) {
   const $ = (selector) => document.querySelector(selector);
   const source = $(".source-text");
   const mark = $(".source-text mark");
@@ -403,10 +404,58 @@ function readEvidence(jump, hex) {
     ]),
     count: $(".pattern[aria-pressed=true] b").textContent,
     fits:
-      innerWidth === 660 &&
-      innerHeight === 520 &&
+      innerWidth === viewport.width &&
+      innerHeight === viewport.height &&
       document.documentElement.scrollWidth <= innerWidth,
   };
+}
+
+// Run in WebView2. Wait for a real resize and a frame at the new dimensions.
+// Do not move focus or scroll to restore the byte under test.
+function watchResize({ width, height }) {
+  const source = document.querySelector(".source-text:focus");
+  const marker = source?.querySelector("[data-byte-target]");
+  if (!marker) throw Error("Expected a focused marked page");
+  const initial = source.scrollHeight;
+  const arrived = () => innerWidth === width && innerHeight === height;
+  let painted = false;
+  function resized(event) {
+    if (!event.isTrusted || !arrived()) return;
+    requestAnimationFrame(() => requestAnimationFrame(() => (painted = true)));
+  }
+  window.addEventListener("resize", resized);
+  window.byteResize = {
+    ready: () => painted && arrived(),
+    result() {
+      const box = marker.getBoundingClientRect();
+      const pane = source.getBoundingClientRect();
+      const outline = parseFloat(getComputedStyle(marker).outlineWidth);
+      return {
+        resized: painted && arrived(),
+        reflowed: source.scrollHeight !== initial,
+        retained:
+          source === document.querySelector(".source-text:focus") &&
+          marker === source.querySelector("[data-byte-target]"),
+        outlined:
+          outline > 0 &&
+          box.top - outline >= Math.max(0, pane.top) - 1 &&
+          box.bottom + outline <= Math.min(innerHeight, pane.bottom) + 1 &&
+          box.left - outline >= Math.max(0, pane.left) - 1 &&
+          box.right + outline <=
+            Math.min(innerWidth, pane.left + source.clientWidth) + 1,
+      };
+    },
+    stop() {
+      window.removeEventListener("resize", resized);
+      delete window.byteResize;
+    },
+  };
+}
+
+function verifyResize(state) {
+  assert(state.resized && state.reflowed, "expected a resize with hex reflow");
+  assert(state.retained, "lost focused source or marker during resize");
+  assert(state.outlined, "clipped byte outline after resize");
 }
 
 // These functions run in WebView2. Capture targets before React moves focus.
@@ -697,6 +746,7 @@ async function verifyNavigation(
       disabled = false,
       address = null,
       reveal = true,
+      viewport = compact,
     } = {},
   ) {
     const { start, end, sampleStart, sampleEnd } = expectedPage(page, last);
@@ -718,7 +768,7 @@ async function verifyNavigation(
     `,
     );
     const state = await evaluate(
-      `(${readEvidence})(${JSON.stringify(jump)}, ${hex})`,
+      `(${readEvidence})(${JSON.stringify(jump)}, ${hex}, ${JSON.stringify(viewport)})`,
     );
     assert(state.fits, name);
     if (control) {
@@ -815,12 +865,13 @@ async function verifyNavigation(
     });
   }
 
-  send("Emulation.setDeviceMetricsOverride", {
-    width: 660,
-    height: 520,
-    deviceScaleFactor: 1,
-    mobile: false,
-  });
+  const resize = (viewport) =>
+    send("Emulation.setDeviceMetricsOverride", {
+      ...viewport,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+  resize(compact);
   await wait(
     "compact landing",
     "innerWidth===660 && innerHeight===520 && !!document.querySelector('.landing .primary:enabled')",
@@ -840,6 +891,7 @@ async function verifyNavigation(
   await enter(".pattern", logger);
   await check("global", null);
   const minuteChecks = { evaluate, wait, checks };
+  await checkActivity(minuteChecks);
   await enter(".activity button", "最早");
   await check("earliest", "03");
   await checkMinute(minuteChecks, "earliest preview", "03", "row");
@@ -883,6 +935,21 @@ async function verifyNavigation(
       address,
     );
   const readerTrip = async (name, address, position) => {
+    if (name === "repeated") {
+      for (const viewport of [{ width: 1050, height: 680 }, compact]) {
+        const label = `resize marked range ${viewport.width}x${viewport.height}`;
+        await evaluate(`(${watchResize})(${JSON.stringify(viewport)})`);
+        try {
+          resize(viewport);
+          await wait(label, "window.byteResize.ready()");
+          verifyResize(await evaluate("window.byteResize.result()"));
+          await position(address);
+          await check(label, "17", { address, hex: true, viewport });
+        } finally {
+          await evaluate("window.byteResize.stop()");
+        }
+      }
+    }
     await exerciseReaderReturn(
       { evaluate, wait, send, check },
       recordInput,
@@ -1080,6 +1147,7 @@ module.exports = {
   verifyContinuations,
   verifyNotices,
   verifyRead,
+  verifyResize,
   verifyTransfer,
   verifyNavigation,
 };

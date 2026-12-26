@@ -7,7 +7,7 @@ const { probePort, connect } = require("../v0.1.0/run_desktop.cjs");
 const { runIsolated } = require("./run_navigation.cjs");
 const { patternFixture, verifyRows, verifyPage } = require("./patterns.cjs");
 const { verifyReaderKey } = require("./reader.cjs");
-const { verifyMinute } = require("./minutes.cjs");
+const { checkActivity, verifyMinute } = require("./minutes.cjs");
 const {
   selectionCase,
   verifyPosition,
@@ -29,6 +29,7 @@ const {
   verifyContinuations,
   verifyNotices,
   verifyRead,
+  verifyResize,
   verifyTransfer,
 } = require("./navigation.cjs");
 
@@ -189,6 +190,21 @@ test("the cause end must reveal the last text character or both hex digits in th
         verifyClass({ ...state, tokens: [{ ...token, ...patch }] }, expected),
       );
     assert.throws(() => verifyClass({ ...state, focused: false }, expected));
+  }
+});
+
+test("the marked page must reflow without replacing the focused evidence or clipping the outline", () => {
+  const state = {
+    resized: true,
+    reflowed: true,
+    retained: true,
+    outlined: true,
+  };
+  verifyResize(state);
+  for (const field of Object.keys(state)) {
+    assert.throws(() => verifyResize({ ...state, [field]: false }), {
+      code: "ERR_ASSERTION",
+    });
   }
 });
 
@@ -819,6 +835,45 @@ test("local return must activate once, clear the marker and stay focused at the 
         verifyReaderKey({ ...state, ...change }, mode, "home"),
       );
   }
+});
+
+test("activity combines the earliest peak and checks both visible counts and UTC names", async () => {
+  const first = {
+    text: "最早 · 峰值 1970-01-01 00:03 · 2 次",
+    count: "2 次",
+    name: "定位此模式最早 · 峰值，1970-01-01 00:03 UTC，2 次",
+    available: true,
+  };
+  const last = {
+    text: "最晚 1970-01-01 00:17 · 1 次",
+    count: "1 次",
+    name: "定位此模式最晚，1970-01-01 00:17 UTC，1 次",
+    available: true,
+  };
+  const checks = [];
+  const check = (actions) =>
+    checkActivity({
+      checks,
+      wait: async () => {},
+      evaluate: async () => actions,
+    });
+  await check([first, last]);
+  for (const actions of [
+    [first],
+    [first, first, last],
+    [last, first],
+    [{ ...first, text: first.text.replace(" · 峰值", "") }, last],
+    [{ ...first, name: first.name.replace(" UTC", "") }, last],
+    [{ ...first, count: "1 次" }, last],
+    [first, { ...last, count: null }],
+    [first, { ...last, text: last.text.replace("1 次", "2 次") }],
+    [first, { ...last, name: last.name.replace("1 次", "2 次") }],
+    [first, { ...last, available: false }],
+  ])
+    await assert.rejects(check(actions), /activity counts/);
+  assert.deepEqual(checks, [
+    { name: "activity counts", counts: ["2 次", "1 次"] },
+  ]);
 });
 
 const earlier = {

@@ -1,5 +1,65 @@
 const assert = require("node:assert/strict");
 
+// The activity strip can be below the viewport until the first jump.
+function readActivity() {
+  return Array.from(document.querySelectorAll(".activity button"), (button) => {
+    const box = button.getBoundingClientRect();
+    function rendered(el) {
+      if (!el) return false;
+      const rect = el.getBoundingClientRect();
+      return (
+        el.checkVisibility({
+          visibilityProperty: true,
+          opacityProperty: true,
+        }) &&
+        rect.width > 0 &&
+        rect.height > 0 &&
+        rect.left >= box.left - 1 &&
+        rect.top >= box.top - 1 &&
+        rect.right <= box.right + 1 &&
+        rect.bottom <= box.bottom + 1
+      );
+    }
+    const count = button.querySelector("b");
+    return {
+      text: button.innerText,
+      count: rendered(count) ? count.innerText : null,
+      name: button.hasAttribute("aria-labelledby")
+        ? null
+        : button.getAttribute("aria-label"),
+      available:
+        rendered(button) &&
+        rendered(button.querySelector("time")) &&
+        button.matches(":enabled") &&
+        button.tabIndex === 0 &&
+        !button.closest(
+          '[inert], [aria-hidden="true"], [aria-disabled="true"]',
+        ),
+    };
+  });
+}
+
+async function checkActivity({ evaluate, wait, checks }) {
+  const name = "activity counts";
+  await wait(name, `!!document.querySelector(".activity")`);
+  const actions = await evaluate(`(${readActivity})()`);
+  function action(label, minute, count) {
+    const stamp = "1970-01-01 00:" + minute;
+    return {
+      text: `${label} ${stamp} · ${count}`,
+      count,
+      name: `定位此模式${label}，${stamp} UTC，${count}`,
+      available: true,
+    };
+  }
+  assert.deepEqual(
+    actions,
+    [action("最早 · 峰值", "03", "2 次"), action("最晚", "17", "1 次")],
+    name,
+  );
+  checks.push({ name, counts: actions.map((a) => a.count) });
+}
+
 // Runs in WebView2 after the pattern results and neighbor summary arrive.
 function readMinute() {
   const $ = (selector) => document.querySelector(selector);
@@ -113,4 +173,4 @@ async function checkMinute({ evaluate, wait, checks }, name, minute, focus) {
   });
 }
 
-module.exports = { checkMinute, verifyMinute };
+module.exports = { checkActivity, checkMinute, verifyMinute };
