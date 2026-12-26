@@ -696,10 +696,49 @@ fn peak_summary_uses_sparse_pages_for_severities_and_pattern_occurrences() {
 }
 
 #[test]
+fn evidence_counts_the_sample_pattern_in_its_own_minute_even_in_distant_context() {
+    let mut log = row(30, "other", "failed").repeat(5);
+    log.push_str(&row(30, "target", "failed").repeat(2));
+    // Separate both samples by a timeline page and more than one source page.
+    for minute in 1..=16 {
+        log.push_str(&row(minute, "other", "failed").repeat(8));
+    }
+    log.push_str(&row(0, "target", "failed"));
+    log.push_str(&row(10, "target", "failed").repeat(4));
+    log.push_str(&row(59, "target", "failed"));
+    log.push_str(&row(2, "target", "failed").replace("1970-01-01", "1970-02-30"));
+    log.push_str(&row(2, "target", "failed").repeat(3));
+    let f = Fixture::new(log.as_bytes());
+    let d = f.document();
+    let index = d.groups(None, 0).unwrap().rows[1].index;
+    for (sample, start, page, count, offset) in [
+        (Sample::First, 30 * 60, 1, "2", log.len() - 1),
+        (Sample::Last, 2 * 60, 0, "3", 0),
+    ] {
+        let scoped = tauri::ipc::InvokeError::from(d.groups(Some(start), 0).unwrap()).0;
+        assert_eq!(scoped["rows"][1]["index"], index);
+        assert_eq!(scoped["rows"][1]["count"], count);
+        let evidence = tauri::ipc::InvokeError::from(d.evidence(index, sample, 0).unwrap()).0;
+        assert_eq!(evidence["sampleMinute"]["start"], start);
+        assert_eq!(evidence["sampleMinute"]["timelinePage"], page);
+        assert_eq!(evidence["sampleMinuteCount"], count);
+        let located = d
+            .source_at_byte(index, sample, &offset.to_string())
+            .unwrap();
+        assert_ne!(located.page, 0);
+        let context = tauri::ipc::InvokeError::from(located.evidence).0;
+        assert_eq!(context["sampleMinute"], evidence["sampleMinute"]);
+        assert_eq!(context["sampleMinuteCount"], count);
+    }
+}
+
+#[test]
 fn evidence_uses_the_selected_offset_timestamp_and_keeps_invalid_time_unavailable() {
     let log = [
         "1970-01-01T00:59:59.999+01:00",
+        "1969-12-31T23:59:00.000Z",
         "1970-01-01T01:00:00.000+01:00",
+        "1970-01-01T00:00:59.999Z",
         "1970-02-30T01:00:00.000+01:00",
     ]
     .map(|t| {
@@ -715,25 +754,20 @@ fn evidence_uses_the_selected_offset_timestamp_and_keeps_invalid_time_unavailabl
     assert_eq!(location["exact"]["start"], -60);
     let activity = tauri::ipc::InvokeError::from(d.pattern_activity(0).unwrap()).0;
     assert_eq!(activity["untimed"], "1");
-    assert_eq!(activity["range"]["firstCount"], "1");
-    assert_eq!(activity["range"]["lastCount"], "1");
+    assert_eq!(activity["range"]["firstCount"], "2");
+    assert_eq!(activity["range"]["lastCount"], "2");
     assert_eq!(activity["range"]["peak"]["start"], -60);
     let neighbors = tauri::ipc::InvokeError::from(d.pattern_neighbors(0, -60).unwrap()).0;
     assert_eq!(neighbors["next"]["start"], 0);
-    assert_eq!(neighbors["next"]["count"], "1");
-    let evidence = |sample| tauri::ipc::InvokeError::from(d.evidence(0, sample, 0).unwrap()).0;
-    assert_eq!(evidence(Sample::First)["sampleMinute"]["start"], -60);
-    assert_eq!(
-        evidence(Sample::First)["sampleTime"],
-        "1970-01-01 00:59:59.999 UTC+01:00"
-    );
-    assert!(evidence(Sample::Last).get("sampleTime").unwrap().is_null());
-    assert!(
-        evidence(Sample::Last)
-            .get("sampleMinute")
-            .unwrap()
-            .is_null()
-    );
+    assert_eq!(neighbors["next"]["count"], "2");
+    let first = tauri::ipc::InvokeError::from(d.evidence(0, Sample::First, 0).unwrap()).0;
+    assert_eq!(first["sampleMinute"]["start"], -60);
+    assert_eq!(first["sampleMinuteCount"], "2");
+    assert_eq!(first["sampleTime"], "1970-01-01 00:59:59.999 UTC+01:00");
+    let last = tauri::ipc::InvokeError::from(d.evidence(0, Sample::Last, 0).unwrap()).0;
+    for key in ["sampleTime", "sampleMinute", "sampleMinuteCount"] {
+        assert!(last.get(key).unwrap().is_null());
+    }
 }
 
 #[test]

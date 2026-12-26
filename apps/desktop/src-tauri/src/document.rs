@@ -311,6 +311,7 @@ pub(crate) struct Evidence {
     class_spans: Vec<ClassSpan>,
     pub sample_end_page: u64,
     sample_minute: Option<MinuteTarget>,
+    sample_minute_count: Option<String>,
     sample_time: Option<String>,
     pub first_line: String,
     pub last_line: String,
@@ -641,11 +642,12 @@ impl Document {
     pub fn evidence(&self, index: usize, which: Sample, page: i64) -> Reply<Evidence> {
         let group = self.group(index)?;
         let sample = which.select(group);
-        let sample_minute = sample
+        let (sample_minute, sample_minute_count) = sample
             .timestamp
             .parsed
-            .map(|time| self.minute_target(self.timeline.bucket_start(time)?, index))
-            .transpose()?;
+            .map(|time| self.minute_target_with_count(self.timeline.bucket_start(time)?, index))
+            .transpose()?
+            .unzip();
         let len = self.snapshot.len().get();
         let anchor = sample.bytes.offset().get();
         let sample_end = sample.bytes.end().get();
@@ -698,6 +700,7 @@ impl Document {
             class_spans,
             sample_end_page: sample_end_page(sample.bytes.length().get()),
             sample_minute,
+            sample_minute_count: sample_minute_count.map(|count| count.to_string()),
             sample_time: sample.timestamp.parsed.map(sample_time),
             first_line: (sample.lines.start().get() + 1).to_string(),
             last_line: sample.lines.end().get().to_string(),

@@ -88,6 +88,7 @@ const evidence = {
   selectedEnd: 1,
   sampleEndPage: 0,
   sampleMinute: null,
+  sampleMinuteCount: null,
   sampleTime: null,
   loggerSpan: null,
   messageSpan: null,
@@ -1291,6 +1292,7 @@ describe("desktop investigation", () => {
         return {
           ...evidence,
           sampleMinute: minute(60),
+          sampleMinuteCount: "1",
           sampleTime: "1970-01-01 00:01:00.005",
         };
     });
@@ -1614,17 +1616,19 @@ describe("desktop investigation", () => {
     expect(screen.queryByLabelText("模式异常信息")).toBeNull();
   });
 
-  function expectMinuteComparison(expected: string) {
+  function expectSampleDestination(destination: string, comparison?: string) {
     const cue = screen.getByLabelText("全文件样本时间");
     const jump = within(cue).getByRole("button", { name: "定位样本分钟" });
-    const label = document.getElementById(
-      jump.getAttribute("aria-describedby")!,
-    );
-    expect(label).toBeVisible();
-    expect(label?.textContent).toBe(expected);
+    const labels = jump
+      .getAttribute("aria-describedby")
+      ?.split(" ")
+      .map((id) => document.getElementById(id));
+    const expected = comparison ? [destination, comparison] : [destination];
+    expect(labels?.map((label) => label?.textContent)).toEqual(expected);
+    for (const label of labels!) expect(label).toBeVisible();
     // Accessible text can add spaces between the emphasis, bracket and time.
     expect(jump).toHaveAccessibleDescription(
-      new RegExp("^" + expected.replace("（", "\\s*（\\s*") + "$"),
+      new RegExp("^" + expected.join(" ").replace("（", "\\s*（\\s*") + "$"),
     );
   }
 
@@ -1662,6 +1666,7 @@ describe("desktop investigation", () => {
         return {
           ...evidence,
           sampleMinute: original,
+          sampleMinuteCount: "1",
           sampleTime,
           sampleStart: "1",
           sampleEnd: "2",
@@ -1683,9 +1688,10 @@ describe("desktop investigation", () => {
     await screen.findByText("不在当前分钟");
     const difference =
       "不在当前分钟（1969-12-31 23:00 UTC）· 样本分钟晚 1 小时";
+    const destination = "样本分钟 1970-01-01 00:00 · UTC · 此模式 1 次";
     const sampleJump = () =>
       screen.getByRole("button", { name: "定位样本分钟" });
-    expectMinuteComparison(difference);
+    expectSampleDestination(destination, difference);
     expect(cue()).toHaveTextContent("样本时间 " + sampleTime);
     fireEvent.click(screen.getByRole("button", { name: /上一段/ }));
     fireEvent.click(await screen.findByRole("button", { name: "十六进制" }));
@@ -1703,7 +1709,7 @@ describe("desktop investigation", () => {
     expect(cue()).toHaveTextContent("样本分钟 1970-01-01 00:00 · UTC");
     expect(cue()).toHaveTextContent("样本时间 " + sampleTime);
     expect(cue()).toHaveTextContent("不在当前分钟");
-    expectMinuteComparison(difference);
+    expectSampleDestination(destination, difference);
     fireEvent.click(screen.getByRole("button", { name: "定位样本分钟" }));
     expect(screen.getByRole("heading", { name: "事件时间线" })).toHaveFocus();
     const located = await screen.findByRole("button", {
@@ -1720,7 +1726,7 @@ describe("desktop investigation", () => {
     ).toBeVisible();
     expect(cue()).toHaveTextContent("属于当前分钟");
     expect(cue()).not.toHaveTextContent(difference);
-    expect(sampleJump()).not.toHaveAttribute("aria-describedby");
+    expectSampleDestination(destination, "属于当前分钟");
     expect(cue()).toHaveTextContent("样本时间 " + sampleTime);
     expect(cue()).not.toHaveTextContent("日志本地时间");
     expect(invoke).toHaveBeenCalledWith("pattern_page", {
@@ -1753,11 +1759,11 @@ describe("desktop investigation", () => {
       pressed: true,
     });
     expect(cue()).toHaveTextContent("不在当前分钟");
-    expectMinuteComparison(difference);
+    expectSampleDestination(destination, difference);
     fireEvent.click(screen.getByRole("button", { name: "回到全文件" }));
     await screen.findByText("整个文件");
     expect(cue()).not.toHaveTextContent("当前分钟");
-    expect(sampleJump()).not.toHaveAttribute("aria-describedby");
+    expectSampleDestination(destination);
     expect(screen.getByLabelText("日志原文")).toBe(source);
     expect(
       invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
@@ -1782,6 +1788,7 @@ describe("desktop investigation", () => {
           return {
             ...evidence,
             sampleMinute: minute(-60),
+            sampleMinuteCount: "1",
             sampleTime: "1969-12-31 23:59:59.991",
           };
         if (++attempts === 1) return pending.promise;
@@ -1807,6 +1814,7 @@ describe("desktop investigation", () => {
       pending.resolve({
         ...evidence,
         sampleMinute: minute(0),
+        sampleMinuteCount: "42",
         sampleTime: "1970-01-01 00:00:00.005",
       }),
     );
@@ -1817,7 +1825,8 @@ describe("desktop investigation", () => {
     expect(screen.getByLabelText("全文件样本时间")).toHaveTextContent(
       "1969-12-31 23:59 · 日志本地时间",
     );
-    expectMinuteComparison(
+    expectSampleDestination(
+      "样本分钟 1969-12-31 23:59 · 日志本地时间 · 此模式 1 次",
       "不在当前分钟（1970-01-01 00:00 日志本地时间）· 样本分钟早 1 分钟",
     );
     fireEvent.click(last);
@@ -1826,6 +1835,7 @@ describe("desktop investigation", () => {
     fireEvent.click(retry);
     const cue = await screen.findByLabelText("全文件样本时间");
     expect(cue).toHaveTextContent("样本无有效时间");
+    expect(cue).not.toHaveTextContent("此模式");
     expect(cue).not.toHaveTextContent("样本时间");
     expect(cue).not.toHaveTextContent("当前分钟");
     expect(within(cue).queryByRole("button")).toBeNull();
@@ -3639,6 +3649,7 @@ describe("desktop investigation", () => {
     await openScopedSample(({ sample }) => ({
       ...evidence,
       sampleMinute: minute(60),
+      sampleMinuteCount: "2",
       sampleTime: "1970-01-01 00:01:00." + (sample === "first" ? "999" : "005"),
     }));
     for (const [button, fraction] of [
@@ -3653,11 +3664,42 @@ describe("desktop investigation", () => {
       expect(cue).toHaveTextContent("样本分钟 1970-01-01 00:01 · 日志本地时间");
       expect(cue).toHaveTextContent("属于当前分钟");
       expect(cue).not.toHaveTextContent(/样本分钟[早晚]/);
-      expect(within(cue).getByRole("button")).not.toHaveAttribute(
-        "aria-describedby",
+      expectSampleDestination(
+        "样本分钟 1970-01-01 00:01 · 日志本地时间 · 此模式 2 次",
+        "属于当前分钟",
       );
       expect(cue).not.toHaveTextContent("UTC");
     }
+  });
+
+  it("keeps the exact sample minute count on a byte jump outside the sample", async () => {
+    const timed = {
+      ...evidence,
+      sampleMinute: minute(120),
+      sampleMinuteCount: "9007199254740993",
+      sampleTime: "1970-01-01 00:02:00.003",
+    };
+    const invoke = await openScopedSample(
+      () => timed,
+      () => ({
+        page: 1,
+        evidence: { ...timed, start: "1", selectedEnd: 0, previous: true },
+      }),
+    );
+    const check = () =>
+      expectSampleDestination(
+        "样本分钟 1970-01-01 00:02 · 日志本地时间 · 此模式 9,007,199,254,740,993 次",
+        "不在当前分钟（1970-01-01 00:01 日志本地时间）· 样本分钟晚 1 分钟",
+      );
+    check();
+    const before = invoke.mock.calls.length;
+    locateByte("1");
+    expect(await screen.findByText("样本之后")).toBeVisible();
+    expect(screen.getByLabelText("日志原文")).toHaveFocus();
+    check();
+    expect(invoke.mock.calls.slice(before).map(([cmd]) => cmd)).toEqual([
+      "source_at_byte",
+    ]);
   });
 
   it("labels both physical line continuations outside the original bytes after an absolute jump", async () => {
@@ -3792,6 +3834,7 @@ describe("desktop investigation", () => {
       sampleEndPage: 12,
       continuesNextLine: true,
       sampleMinute: minute(60),
+      sampleMinuteCount: "1",
       sampleTime: "1970-01-01 00:01:01.001",
     };
     let attempts = 0;
@@ -4092,16 +4135,26 @@ describe("desktop investigation", () => {
         sampleMinute: minute(
           Date.parse(time.replace(" ", "T") + ":00Z") / 1000,
         ),
+        sampleMinuteCount: sample === "first" ? "4" : "7",
         sampleTime: time + ":59.999",
       };
     });
-    for (const [sample, interval] of [
-      ["首个样本", "晚 2,932,896 天 23 小时 58 分钟"],
-      ["末个样本", "早 1 天 2 小时 3 分钟"],
+    for (const [sample, destination, interval] of [
+      [
+        "首个样本",
+        "9999-12-31 23:59 · 日志本地时间 · 此模式 4 次",
+        "晚 2,932,896 天 23 小时 58 分钟",
+      ],
+      [
+        "末个样本",
+        "1969-12-30 21:58 · 日志本地时间 · 此模式 7 次",
+        "早 1 天 2 小时 3 分钟",
+      ],
     ]) {
       fireEvent.click(screen.getByRole("button", { name: sample }));
       await screen.findByLabelText("全文件样本时间");
-      expectMinuteComparison(
+      expectSampleDestination(
+        "样本分钟 " + destination,
         "不在当前分钟（1970-01-01 00:01 日志本地时间）· 样本分钟" + interval,
       );
     }
@@ -5193,7 +5246,11 @@ describe("desktop investigation", () => {
         if (cmd === "pattern_page") return patterns;
         if (cmd === "pattern_activity") return activity;
         if (cmd === "source_page")
-          return { ...evidence, sampleMinute: minute(60) };
+          return {
+            ...evidence,
+            sampleMinute: minute(60),
+            sampleMinuteCount: "1",
+          };
         if (cmd === "pattern_neighbors")
           return late.promise.then(() => ({
             ...neighbors,
@@ -5240,7 +5297,8 @@ describe("desktop investigation", () => {
         if (cmd === "pattern_page") return patterns;
         if (cmd === "pattern_activity") return activity;
         if (cmd === "pattern_neighbors") return neighbors;
-        if (cmd === "source_page") return { ...evidence, sampleMinute: target };
+        if (cmd === "source_page")
+          return { ...evidence, sampleMinute: target, sampleMinuteCount: "1" };
         if (cmd === "timeline_page") {
           if (!args.page) return { ...timeline, total: 17 };
           return late.promise.then(() => {
@@ -7574,6 +7632,7 @@ describe("desktop investigation", () => {
             selectedEnd: 1,
             sampleEndPage: 0,
             sampleMinute: minute(-60),
+            sampleMinuteCount: "1",
             sampleTime: "1969-12-31 23:59:59.450",
             classSpans: [],
             firstLine: "21",

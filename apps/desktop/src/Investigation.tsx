@@ -1799,18 +1799,21 @@ function revealByteStatus(source: HTMLPreElement) {
 }
 function SampleMinute({
   target,
+  count,
   sampleTime,
   bucket,
   utc,
   locate,
 }: {
   target: ActivityMinute | null;
+  count: string | null;
   sampleTime: string | null;
   bucket: number | null;
   utc: boolean;
   locate: Locate;
 }) {
-  const description = useId();
+  const destination = useId();
+  const comparison = useId();
   const zone = utc ? "UTC" : "日志本地时间";
   const outside = bucket !== null && target?.start !== bucket;
   return (
@@ -1823,20 +1826,28 @@ function SampleMinute({
               {!utc && " 日志本地时间"}
             </span>
           )}
-          <span>
+          <span id={destination}>
             样本分钟 <time>{stamp(target.start).slice(0, -3)}</time> · {zone}
+            {count && (
+              <>
+                {" "}
+                · <b>此模式 {number(count)} 次</b>
+              </>
+            )}
           </span>
           {outside ? (
-            <span className="sample-spacing" id={description}>
+            <span className="sample-spacing" id={comparison}>
               <strong className="outside">不在当前分钟</strong>（
               <time>{stamp(bucket).slice(0, -3)}</time> {zone}）· 样本分钟
               {minuteSpacing(bucket, target.start)}
             </span>
           ) : (
-            bucket !== null && <strong>属于当前分钟</strong>
+            bucket !== null && <strong id={comparison}>属于当前分钟</strong>
           )}
           <button
-            aria-describedby={outside ? description : undefined}
+            aria-describedby={
+              bucket === null ? destination : `${destination} ${comparison}`
+            }
             onClick={() => locate(target)}
           >
             定位样本分钟
@@ -2396,6 +2407,7 @@ function SourcePanel({
           <>
             <SampleMinute
               target={data.sampleMinute}
+              count={data.sampleMinuteCount}
               sampleTime={data.sampleTime}
               bucket={bucket}
               utc={doc.utc}

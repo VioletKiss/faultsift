@@ -124,6 +124,7 @@ export type Evidence = {
   } | null;
   sampleEndPage: number;
   sampleMinute: ActivityMinute | null;
+  sampleMinuteCount: string | null;
   sampleTime: string | null;
   loggerSpan: { start: number; end: number } | null;
   messageSpan: { start: number; end: number } | null;

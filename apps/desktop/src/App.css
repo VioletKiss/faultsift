@@ -1257,6 +1257,10 @@ html:has(.patterns) {
   .rows {
     max-height: 190px;
   }
+  .sample-minute {
+    column-gap: 7px;
+    padding-inline: 12px;
+  }
   .source-toolbar {
     font-size: 0.75rem;
   }
