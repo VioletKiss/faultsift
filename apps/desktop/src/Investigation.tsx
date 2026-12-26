@@ -1543,13 +1543,68 @@ function readerViewportTop() {
   );
 }
 
+type ByteAnchor = { marker: Element; top: number };
+function visibleByte(source: HTMLPreElement | null): ByteAnchor | null {
+  if (!source || document.activeElement !== source) return null;
+  const marker = source.querySelector("[data-byte-target]");
+  if (!marker) return null;
+  const pane = source.getBoundingClientRect();
+  const box = marker.getBoundingClientRect();
+  // Include the marker's two-pixel outline at both edges.
+  if (
+    !box.height ||
+    box.top - 2 < Math.max(pane.top, readerViewportTop()) ||
+    box.bottom + 2 > Math.min(pane.bottom, window.innerHeight)
+  )
+    return null;
+  return { marker, top: box.top };
+}
+
+function followVisibleByte(source: HTMLPreElement) {
+  let width = window.innerWidth;
+  let height = window.innerHeight;
+  let visible = !!visibleByte(source);
+  const sameSize = () =>
+    width === window.innerWidth && height === window.innerHeight;
+  const remember = () => {
+    // Reflow itself can cause scroll events. Do not mistake those for
+    // browsing away from the byte before the resize was delivered.
+    if (sameSize()) visible = !!visibleByte(source);
+  };
+  const resize = () => {
+    if (sameSize()) return;
+    width = window.innerWidth;
+    height = window.innerHeight;
+    const wasVisible = visible;
+    remember();
+    if (
+      wasVisible &&
+      !visible &&
+      document.activeElement === source &&
+      window.getSelection()?.isCollapsed !== false
+    ) {
+      revealSource(source, "byte", true);
+      remember();
+    }
+  };
+  source.addEventListener("focus", remember);
+  source.addEventListener("scroll", remember);
+  window.addEventListener("scroll", remember);
+  window.addEventListener("resize", resize);
+  return () => {
+    source.removeEventListener("focus", remember);
+    source.removeEventListener("scroll", remember);
+    window.removeEventListener("scroll", remember);
+    window.removeEventListener("resize", resize);
+  };
+}
+
 type ActivityRegionProps = {
   region: Ref<HTMLElement>;
   source: RefObject<HTMLPreElement | null>;
   state: "pending" | "error" | "ready";
   children: ReactNode;
 };
-type ByteAnchor = { marker: Element; top: number };
 
 // Measure immediately before the loading notice changes. An earlier measurement
 // could undo a manual scroll, and a layout effect alone sees only the new bounds.
@@ -1561,20 +1616,7 @@ class ActivityRegion extends Component<
   getSnapshotBeforeUpdate(previous: ActivityRegionProps) {
     if (previous.state !== "pending" || this.props.state === "pending")
       return null;
-    const source = this.props.source.current;
-    if (!source || document.activeElement !== source) return null;
-    const marker = source.querySelector("[data-byte-target]");
-    if (!marker) return null;
-    const pane = source.getBoundingClientRect();
-    const box = marker.getBoundingClientRect();
-    // Include the marker's two-pixel outline at both edges.
-    if (
-      !box.height ||
-      box.top - 2 < Math.max(pane.top, readerViewportTop()) ||
-      box.bottom + 2 > Math.min(pane.bottom, window.innerHeight)
-    )
-      return null;
-    return { marker, top: box.top };
+    return visibleByte(this.props.source.current);
   }
 
   componentDidUpdate(
@@ -2142,6 +2184,10 @@ function SourcePanel({
       revealSource(source.current, target, focused);
     }
   }, [data, res.error, hex, heading, address]);
+  useLayoutEffect(() => {
+    if (data && address !== null && source.current)
+      return followVisibleByte(source.current);
+  }, [data, address]);
   function startJump(target: SourceTarget) {
     heading.current?.focus({ preventScroll: true });
     pending.current = { target, ownsFocus: true };

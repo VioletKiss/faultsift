@@ -2558,6 +2558,82 @@ describe("desktop investigation", () => {
     },
   );
 
+  it.each([
+    "narrower",
+    "wider",
+    "shorter",
+    "still fits",
+    "reader scroll",
+    "window scroll",
+    "other focus",
+    "selection",
+    "text",
+  ])("keeps a visible byte through window resize (%s)", async (scenario) => {
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      bytes: [65, 66, 67],
+      sampleEnd: "3",
+      selectedEnd: 3,
+    }));
+    locateByte("0");
+    const source = screen.getByLabelText("日志原文");
+    fireEvent.keyDown(source, { key: "ArrowRight" });
+    const marker = source.querySelector("[data-byte-target]")!;
+    expect(marker).toHaveTextContent("42");
+    const reveal = vi.fn();
+    source.scrollIntoView = reveal;
+    let pane = 220,
+      row = 124;
+    source.scrollTop = 90;
+    source.getBoundingClientRect = () => new DOMRect(0, pane, 500, 300);
+    marker.getBoundingClientRect = () =>
+      new DOMRect(45, pane + row - source.scrollTop, 18, 15);
+    fireEvent.scroll(source);
+    if (scenario === "reader scroll") {
+      source.scrollTop = 200;
+      fireEvent.scroll(source);
+    }
+    if (scenario === "window scroll") {
+      pane = window.innerHeight;
+      fireEvent.scroll(window);
+    }
+    if (scenario === "other focus") byteField().focus();
+    if (scenario === "text") {
+      fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+      source.focus();
+      expect(source.querySelector("[data-byte-target]")).toBeNull();
+    }
+    const selection = window.getSelection()!;
+    if (scenario === "selection") selection.selectAllChildren(source);
+    const owner = document.activeElement;
+    const before = invoke.mock.calls.length;
+    const scrollTop = source.scrollTop;
+    if (scenario === "shorter") {
+      vi.stubGlobal("innerHeight", 240);
+    } else {
+      vi.stubGlobal("innerWidth", scenario === "wider" ? 1360 : 660);
+      if (scenario !== "still fits") row = scenario === "wider" ? 10 : 1820;
+    }
+    fireEvent.resize(window);
+    if (["narrower", "wider", "shorter"].includes(scenario)) {
+      expect(reveal).toHaveBeenCalledTimes(1);
+      const rect = marker.getBoundingClientRect();
+      expect(rect.top).toBeGreaterThanOrEqual(pane);
+      expect(rect.bottom).toBeLessThanOrEqual(pane + 300);
+    } else {
+      expect(reveal).not.toHaveBeenCalled();
+      expect(source.scrollTop).toBe(scrollTop);
+    }
+    if (scenario === "selection") {
+      expect(selection.toString()).toBe("41 42 43");
+      selection.removeAllRanges();
+    }
+    if (scenario !== "text")
+      expect(source.querySelector("[data-byte-target]")).toBe(marker);
+    expect(document.activeElement).toBe(owner);
+    expect(invoke).toHaveBeenCalledTimes(before);
+  });
+
   it("reveals the clipped byte status below a sticky banner only when the marker still fits", async () => {
     const invoke = await openScopedSample(() => ({
       ...evidence,
