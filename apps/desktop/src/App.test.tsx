@@ -1877,6 +1877,14 @@ describe("desktop investigation", () => {
       screen.getByRole("button", { name: "定位首个样本 Logger " + edge }),
     );
 
+  const inspectPreview = (field: "logger" | "message") =>
+    screen.getByRole("button", {
+      name:
+        field === "logger"
+          ? "定位无效字节 · 首个样本 Logger 预览"
+          : "定位无效字节 · 首个样本消息预览",
+    });
+
   it("distinguishes equal message previews without labeling a literal ellipsis", async () => {
     // A four-byte scalar at byte 189 can push the cut back to 189.
     // Appending an ellipsis then looks exactly like a 192-byte message.
@@ -2047,6 +2055,7 @@ describe("desktop investigation", () => {
       },
     );
     const [row] = resultRows("故障模式列表");
+    expect(screen.queryByRole("button", { name: /定位无效字节/ })).toBeNull();
     expect(row).toHaveAccessibleName(/消息含方向控制符.*U\+202E/);
     expect(row).toHaveTextContent("Logger 已截断 · 起始字节 0");
     expect(row).toHaveTextContent("首个样本消息预览已截断 · 起始字节 102");
@@ -2144,6 +2153,185 @@ describe("desktop investigation", () => {
     expect(name).not.toHaveTextContent(message);
     expect(detail).toHaveTextContent(message);
     expect(detail).not.toHaveTextContent(logger);
+  });
+
+  it("inspects invalid preview bytes on the loaded page without confusing the two fields", async () => {
+    const invoke = await openScopedSample(
+      () => ({
+        ...evidence,
+        bytes: [
+          ...new TextEncoder().encode(group.logger + "�"),
+          255,
+          32,
+          45,
+          32,
+          254,
+        ],
+        selectedEnd: 22,
+        sampleEnd: "22",
+        invalidUtf8: 17,
+        invalidUtf8Starts: [(1 << 17) | (1 << 21)],
+        loggerSpan: { start: 0, end: 18 },
+        messageSpan: { start: 21, end: 22 },
+      }),
+      undefined,
+      {
+        ...group,
+        logger: group.logger + "��",
+        loggerRange: { start: "0", end: "18", truncated: false },
+        loggerInvalidByte: "17",
+        message: "�",
+        messageRange: { start: "21", end: "22", truncated: false },
+        messageInvalidByte: "21",
+      },
+    );
+    const calls = invoke.mock.calls.length;
+    const source = screen.getByLabelText("日志原文");
+    const message = inspectPreview("message");
+    expectFreshEnter(message);
+    for (let i = 0; i < 2; i++) {
+      message.focus();
+      fireEvent.click(message);
+      expect(source).toHaveFocus();
+      expect(byteField()).toHaveValue("21");
+      expect(
+        source.querySelector("[data-message] [data-byte-target]"),
+      ).toHaveTextContent("fe");
+      expect(
+        source.querySelector("[data-logger] [data-invalid-byte]"),
+      ).toHaveTextContent("ff");
+    }
+    fireEvent.click(inspectPreview("logger"));
+    expect(byteField()).toHaveValue("17");
+    expect(
+      source.querySelector(
+        "[data-logger] [data-invalid-byte][data-byte-target]",
+      ),
+    ).toHaveTextContent("ff");
+    fireEvent.keyDown(source, { key: "ArrowRight" });
+    expect(byteField()).toHaveValue("18");
+    jumpMessage("开头");
+    expect(source.querySelector("[data-byte-target]")).toBeNull();
+    expect(invoke).toHaveBeenCalledTimes(calls);
+  });
+
+  it("retries an invalid preview byte on First and ignores a superseded lookup", async () => {
+    const offset = "9007199254740993";
+    const first = {
+      ...evidence,
+      start: "9007199254740992",
+      sampleStart: "9007199254740992",
+      sampleEnd: "9007199254740994",
+      selectedEnd: 2,
+      bytes: [65, 255],
+      invalidUtf8: 1,
+      messageSpan: { start: 1, end: 2 },
+    };
+    const later = {
+      ...first,
+      start: "9007199254750992",
+      sampleStart: "9007199254750992",
+      sampleEnd: "9007199254750994",
+      messageSpan: null,
+    };
+    const retry = deferred<unknown>();
+    const retired = deferred<unknown>();
+    let attempts = 0;
+    const invoke = await openScopedSample(
+      ({ sample }) => (sample === "first" ? first : later),
+      () => {
+        if (++attempts === 1) throw temporary;
+        return attempts === 2 ? retry.promise : retired.promise;
+      },
+      {
+        ...group,
+        message: "�",
+        messageRange: { start: offset, end: first.sampleEnd, truncated: false },
+        messageInvalidByte: offset,
+      },
+    );
+    const last = screen.getByRole("button", { name: "末个样本" });
+    fireEvent.click(last);
+    await screen.findByLabelText("日志原文");
+    const button = inspectPreview("message");
+    const expected = [
+      "source_at_byte",
+      { id: doc.id, index: group.index, sample: "first", offset },
+    ];
+    const calls = invoke.mock.calls.length;
+    fireEvent.click(button);
+    const again = await screen.findByRole("button", { name: "重试读取原文" });
+    expect(again).toHaveFocus();
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+    fireEvent.click(again);
+    last.focus();
+    await act(async () => retry.resolve({ page: 0, evidence: first }));
+    const source = await screen.findByLabelText("日志原文");
+    expect(last).toHaveFocus();
+    expect(last).toHaveAttribute("aria-pressed", "false");
+    expect(byteField()).toHaveValue(offset);
+    expect(
+      source.querySelector("[data-message] [data-byte-target]"),
+    ).toHaveTextContent("ff");
+    expect(invoke.mock.calls.slice(calls)).toEqual([expected, expected]);
+    fireEvent.click(last);
+    await screen.findByLabelText("日志原文");
+    const before = invoke.mock.calls.length;
+    fireEvent.click(button);
+    expect(invoke.mock.calls.slice(before)).toEqual([expected]);
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+    fireEvent.click(last);
+    const restored = await screen.findByLabelText("日志原文");
+    await act(async () => retired.resolve({ page: 0, evidence: first }));
+    expect(last).toHaveAttribute("aria-pressed", "true");
+    expect(restored).toBe(screen.getByLabelText("日志原文"));
+    expect(restored.querySelector("[data-byte-target]")).toBeNull();
+    expect(resultRows("故障模式列表")[0]).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("coalesces pending invalid preview jumps and retires changed evidence", async () => {
+    const read = deferred<void>();
+    const invoke = await openScopedSample(
+      () => ({
+        ...evidence,
+        bytes: Array(8192).fill(65),
+        selectedEnd: 8192,
+        sampleEnd: "8220",
+        sampleEndPage: 1,
+      }),
+      async () => {
+        await read.promise;
+        throw changed;
+      },
+      {
+        ...group,
+        logger: group.logger + "�",
+        loggerRange: { start: "8192", end: "8207", truncated: false },
+        loggerInvalidByte: "8206",
+      },
+    );
+    const before = invoke.mock.calls.length;
+    const button = inspectPreview("logger");
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+    expect(invoke.mock.calls.slice(before)).toEqual([
+      [
+        "source_at_byte",
+        { id: doc.id, index: group.index, sample: "first", offset: "8206" },
+      ],
+    ]);
+    await act(async () => read.resolve());
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "无法继续使用当前日志" }),
+      ).toHaveFocus(),
+    );
+    expect(button).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
   });
 
   it("keeps a literal logger ellipsis, malformed bytes, selection and adjacent fields exact", async () => {

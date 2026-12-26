@@ -1124,18 +1124,32 @@ function DirectionText({
 function PreviewEncoding({
   group,
   field,
+  locate,
 }: {
   group: Group;
   field: HeaderField;
+  locate?: (offset: string) => void;
 }) {
   const logger = field === "logger";
   const offset = logger ? group.loggerInvalidByte : group.messageInvalidByte;
   if (offset === undefined) return null;
+  const label = logger ? "首个样本 Logger 预览" : "首个样本消息预览";
   return (
-    <small className={`${field}-invalid`}>
-      首个样本{logger ? " Logger " : "消息"}预览含无效 UTF-8 · 首个无效字节{" "}
-      {offset}
-    </small>
+    <>
+      <small className={`${field}-invalid`}>
+        {label}含无效 UTF-8 · 首个无效字节 {offset}
+      </small>
+      {locate && (
+        <button
+          aria-label={`定位无效字节 · ${label}`}
+          title={`在十六进制中查看字节 ${offset}`}
+          onKeyDown={preventRepeatedEnter}
+          onClick={() => locate(offset)}
+        >
+          定位无效字节
+        </button>
+      )}
+    </>
   );
 }
 function PatternPanel({
@@ -1894,7 +1908,7 @@ function HeaderDetail({
 }: {
   field: HeaderField;
   group: Group;
-  jump: (target: HeaderEdge, offset: string) => void;
+  jump: (target: HeaderEdge | "byte", offset: string) => void;
 }) {
   const logger = field === "logger";
   const range = logger ? group.loggerRange : group.messageRange;
@@ -1927,7 +1941,11 @@ function HeaderDetail({
           >
             {action}末尾
           </button>
-          <PreviewEncoding group={group} field={field} />
+          <PreviewEncoding
+            group={group}
+            field={field}
+            locate={(offset) => jump("byte", offset)}
+          />
           {!logger && <DirectionText field="detail" value={group.message} />}
         </>
       ) : (
@@ -2294,8 +2312,9 @@ function SourcePanel({
     setHex(true);
   }
   function jump(
-    target: ClassEdge | HeaderEdge | "tail" | "segment",
-    destination: number | string,
+    ...[target, destination]:
+      | [ClassEdge | "tail" | "segment", number]
+      | [HeaderEdge | "byte", string]
   ) {
     // Only the first sample owns the representative's header and class ranges.
     const nextSample =
@@ -2305,13 +2324,16 @@ function SourcePanel({
       (data && typeof destination === "string"
         ? containsByte(data, destination)
         : (res.data?.page ?? request) === destination);
-    setMarker(null);
     if (samePage && data) {
+      if (target === "byte") return locateByte(destination);
+      setMarker(null);
       revealSource(source.current, target, true);
       return;
     }
     if (samePage && res.error && res.error.kind !== "retryable") return;
     startJump(target);
+    setMarker(target === "byte" ? { address: destination } : null);
+    if (target === "byte") setHex(true);
     if (samePage && res.error) res.retry();
     setSample(nextSample);
     navigate({ request: destination });
