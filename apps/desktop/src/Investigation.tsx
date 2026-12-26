@@ -1650,6 +1650,8 @@ function Original({
   );
 }
 type ByteAnchor = { marker: Element; top: number };
+type InspectedEdge = { token: Element; end: boolean; release: () => void };
+type ActivityAnchor = ByteAnchor | { edge: InspectedEdge; top: number };
 function visibleByte(source: HTMLPreElement | null): ByteAnchor | null {
   if (!source || document.activeElement !== source) return null;
   const marker = source.querySelector("[data-byte-target]");
@@ -1669,6 +1671,7 @@ function visibleByte(source: HTMLPreElement | null): ByteAnchor | null {
 type ActivityRegionProps = {
   region: Ref<HTMLElement>;
   source: RefObject<HTMLPreElement | null>;
+  inspected: RefObject<InspectedEdge | null>;
   state: "pending" | "error" | "ready";
   children: ReactNode;
 };
@@ -1678,30 +1681,48 @@ type ActivityRegionProps = {
 class ActivityRegion extends Component<
   ActivityRegionProps,
   unknown,
-  ByteAnchor | null
+  ActivityAnchor | null
 > {
   getSnapshotBeforeUpdate(previous: ActivityRegionProps) {
     if (previous.state !== "pending" || this.props.state === "pending")
       return null;
-    return visibleByte(this.props.source.current);
+    const source = this.props.source.current;
+    const edge = this.props.inspected.current;
+    if (!edge) return visibleByte(source);
+    if (
+      !source ||
+      document.activeElement !== source ||
+      window.getSelection()?.isCollapsed === false
+    )
+      return null;
+    const box = visibleEdge(source, edge);
+    return box ? { edge, top: box.top } : null;
   }
 
   componentDidUpdate(
     _previous: ActivityRegionProps,
     _state: unknown,
-    anchor: ByteAnchor | null,
+    anchor: ActivityAnchor | null,
   ) {
     if (!anchor) return;
     const source = this.props.source.current;
-    if (
-      !source ||
-      document.activeElement !== source ||
-      source.querySelector("[data-byte-target]") !== anchor.marker
-    )
-      return;
-    const shift = Math.round(
-      anchor.marker.getBoundingClientRect().top - anchor.top,
-    );
+    if (!source || document.activeElement !== source) return;
+    let top: number;
+    if ("edge" in anchor) {
+      if (
+        this.props.inspected.current !== anchor.edge ||
+        !source.contains(anchor.edge.token)
+      )
+        return;
+      // The activity update may already have pushed the fragment out of view.
+      const box = edgeFragment(anchor.edge);
+      if (!box?.height) return;
+      top = box.top;
+    } else {
+      if (source.querySelector("[data-byte-target]") !== anchor.marker) return;
+      top = anchor.marker.getBoundingClientRect().top;
+    }
+    const shift = Math.round(top - anchor.top);
     if (shift) window.scrollBy(0, shift);
   }
 
@@ -1727,12 +1748,14 @@ function Activity({
   invalidate,
   locate,
   source,
+  inspected,
 }: {
   doc: Summary;
   index: number;
   invalidate: Invalidate;
   locate: Locate;
   source: RefObject<HTMLPreElement | null>;
+  inspected: RefObject<InspectedEdge | null>;
 }) {
   const { data, error, region, recovery } = useActivityRead(
     useCallback(
@@ -1746,6 +1769,7 @@ function Activity({
       <ActivityRegion
         region={region}
         source={source}
+        inspected={inspected}
         state={error ? "error" : "pending"}
       >
         <LoadState label="模式活动" {...recovery} />
@@ -1772,7 +1796,12 @@ function Activity({
     );
   }
   return (
-    <ActivityRegion region={region} source={source} state="ready">
+    <ActivityRegion
+      region={region}
+      source={source}
+      inspected={inspected}
+      state="ready"
+    >
       <div>
         <strong>此模式 · 全文件 · {zone}</strong>
         {range ? (
@@ -1863,17 +1892,22 @@ function revealSource(
   }
   return mark;
 }
-function edgeInView(pane: HTMLPreElement, token: Element, end: boolean) {
+function edgeFragment({ token, end }: InspectedEdge) {
   // A wrapped class or header can be taller than the reader. Only the
-  // fragment at the requested edge has to fit before the resize.
+  // fragment at the requested edge has to fit.
   const fragments = token.getClientRects();
-  const edge = fragments[end ? fragments.length - 1 : 0];
-  if (!edge?.height) return false;
+  return fragments[end ? fragments.length - 1 : 0];
+}
+function visibleEdge(pane: HTMLPreElement, inspected: InspectedEdge) {
+  const edge = edgeFragment(inspected);
+  if (!edge?.height) return null;
   const box = pane.getBoundingClientRect();
-  return (
-    edge.top >= Math.max(box.top, viewportTop()) &&
-    edge.bottom <= Math.min(box.bottom, window.innerHeight)
-  );
+  if (
+    edge.top < Math.max(box.top, viewportTop()) ||
+    edge.bottom > Math.min(box.bottom, window.innerHeight)
+  )
+    return null;
+  return edge;
 }
 function revealByteStatus(
   source: HTMLPreElement,
@@ -2255,7 +2289,7 @@ function SourcePanel({
     ownsFocus: boolean;
   } | null>(null);
   const textByte = useRef<{ page: Evidence; index: number } | null>(null);
-  const releaseEdge = useRef<(() => void) | null>(null);
+  const inspected = useRef<InspectedEdge | null>(null);
   const res = useRead(
     useCallback(async () => {
       const args = { id: doc.id, index: group.index, sample };
@@ -2293,9 +2327,12 @@ function SourcePanel({
   }, [data, res.error, alignEnd]);
   // A jump owns the edge only while this view keeps uninterrupted focus.
   // Re-entering the reader later is ordinary browsing.
-  useLayoutEffect(() => () => releaseEdge.current?.(), [data, hex, marker]);
+  useLayoutEffect(
+    () => () => inspected.current?.release(),
+    [data, hex, marker],
+  );
   const revealJump = useCallback((target: SourceTarget, focus: boolean) => {
-    releaseEdge.current?.();
+    inspected.current?.release();
     const pane = source.current;
     const token = revealSource(pane, target, focus);
     if (
@@ -2305,19 +2342,20 @@ function SourcePanel({
       !token?.matches("[data-class], [data-logger], [data-message]")
     )
       return;
-    const stop = followVisibleOnResize(
-      pane,
-      pane,
-      () => edgeInView(pane, token, target.endsWith("End")),
-      () => revealSource(pane, target, true),
-    );
     const release = () => {
       stop();
       pane.removeEventListener("blur", release);
-      releaseEdge.current = null;
+      inspected.current = null;
     };
+    const edge = { token, end: target.endsWith("End"), release };
+    const stop = followVisibleOnResize(
+      pane,
+      pane,
+      () => !!visibleEdge(pane, edge),
+      () => revealSource(pane, target, true),
+    );
     pane.addEventListener("blur", release);
-    releaseEdge.current = release;
+    inspected.current = edge;
   }, []);
   useLayoutEffect(() => {
     if (!pending.current) return;
@@ -2546,6 +2584,7 @@ function SourcePanel({
         invalidate={invalidate}
         locate={locate}
         source={source}
+        inspected={inspected}
       />
       <div ref={reader} className={data && !hex ? "text-page" : undefined}>
         {data ? (

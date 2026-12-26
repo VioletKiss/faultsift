@@ -3318,6 +3318,114 @@ describe("desktop investigation", () => {
   });
 
   it.each([
+    ["wrapped cause", 22],
+    ["message start", 22],
+    ["retryable error", 22],
+    ["already anchored", 0],
+    ["partly clipped", 0],
+    ["behind banner", 0],
+    ["selection", 0],
+    ["refocus", 0],
+    ["changed mode", 0],
+  ] as const)(
+    "keeps an inspected edge through late activity (%s)",
+    async (scenario, expected) => {
+      const late = deferred<void>();
+      const row = {
+        ...group,
+        messageRange: { start: "0", end: "1", truncated: false },
+        exception: {
+          partial: false,
+          primary: { name: "A", page: 0 },
+          cause: { name: "BC", page: 0, endPage: 1 },
+        },
+      };
+      const invoke = bridge(async (cmd, args) => {
+        if (cmd === "open_log") return doc;
+        if (cmd === "timeline_page") return timeline;
+        if (cmd === "pattern_page") return { total: 1, rows: [row] };
+        if (cmd === "source_at_byte" || cmd === "source_page") {
+          const end = args.page === 1;
+          return {
+            ...evidence,
+            start: end ? "8192" : "0",
+            bytes: [end ? 67 : 77],
+            sampleEnd: "8193",
+            sampleEndPage: 1,
+            messageSpan: end ? null : { start: 0, end: 1 },
+            classSpans: end ? [{ kind: "cause", start: 0, end: 1 }] : [],
+          };
+        }
+        if (cmd === "pattern_activity") {
+          await late.promise;
+          if (scenario === "retryable error") throw temporary;
+          return activity;
+        }
+      });
+      render(<App />);
+      openFile();
+      fireEvent.click(
+        await screen.findByRole("button", { name: /orders.Service/ }),
+      );
+      await screen.findByLabelText("日志原文");
+      const start =
+        scenario === "message start" || scenario === "behind banner";
+      if (start) jumpMessage("开头");
+      else
+        fireEvent.click(
+          screen.getByRole("button", {
+            name: "定位首个样本主链最深原因类名末尾",
+          }),
+        );
+      const pane = await screen.findByLabelText("日志原文");
+      expect(pane).toHaveFocus();
+      const token = pane.querySelector(
+        start ? "[data-message]" : "[data-class=cause]",
+      )!;
+      const pending = screen.getByText("正在读取模式活动…");
+      const shift = () =>
+        pending.isConnected || scenario === "already anchored" ? 0 : 22;
+      pane.scrollTop = 125;
+      pane.getBoundingClientRect = () => new DOMRect(0, 50 + shift(), 500, 300);
+      token.getClientRects = () => {
+        const top = scenario === "behind banner" ? 65 : 85;
+        const end = scenario === "partly clipped" ? 336 : 330;
+        const lines = (start ? [top, 600] : [-100, end]).map(
+          (y) => new DOMRect(0, y + shift(), 100, 15),
+        );
+        return Object.assign(lines, { item: (i: number) => lines[i] ?? null });
+      };
+      const selection = window.getSelection()!;
+      if (scenario === "selection") selection.selectAllChildren(token);
+      if (scenario === "refocus") {
+        byteField().focus();
+        pane.focus();
+      }
+      if (scenario === "changed mode")
+        fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+      const before = invoke.mock.calls.length;
+      const root = document.documentElement;
+      const padding = root.style.scrollPaddingTop;
+      const scroll = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+      try {
+        root.style.scrollPaddingTop = "70px";
+        await act(async () => late.resolve());
+        expect(pending).not.toBeInTheDocument();
+        if (expected) expect(scroll.mock.calls).toEqual([[0, expected]]);
+        else expect(scroll).not.toHaveBeenCalled();
+        expect(pane).toHaveFocus();
+        expect(pane.scrollTop).toBe(125);
+        if (scenario === "selection") expect(selection.toString()).toBe("C");
+        expect(invoke).toHaveBeenCalledTimes(before);
+      } finally {
+        selection.removeAllRanges();
+        root.style.scrollPaddingTop = padding;
+        scroll.mockRestore();
+      }
+    },
+  );
+
+  it.each([
     // Simulated layout shift and expected window adjustment in CSS pixels.
     ["last byte", 22, 22],
     ["wrapped", 86.25, 86],
