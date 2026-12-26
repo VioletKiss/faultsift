@@ -41,10 +41,7 @@ export function byteUnit(data: Evidence, index: number) {
   return { codePoint, position: index - start + 1, length: end - start };
 }
 
-export function selectedSourceRange(
-  source: HTMLPreElement,
-  data: Evidence,
-): SourceRange | null {
+export function selectionOffsets(source: HTMLPreElement) {
   const selection = window.getSelection();
   if (!selection || selection.rangeCount !== 1 || selection.isCollapsed)
     return null;
@@ -58,7 +55,43 @@ export function selectedSourceRange(
   prefix.selectNodeContents(source);
   prefix.setEnd(range.startContainer, range.startOffset);
   const from = prefix.toString().length;
-  const to = from + length;
+  const backward =
+    selection.anchorNode === range.endContainer &&
+    selection.anchorOffset === range.endOffset;
+  return { from, to: from + length, backward };
+}
+
+// Marker spans may split or replace the selected nodes. Map both positions
+// back to the unchanged hex characters, including spaces and single digits.
+export function restoreHexSelection(
+  source: HTMLPreElement,
+  offsets: NonNullable<ReturnType<typeof selectionOffsets>>,
+) {
+  const selection = window.getSelection();
+  if (!selection) return;
+  const { from, to, backward } = offsets;
+  const nodes = document.createTreeWalker(source, NodeFilter.SHOW_TEXT);
+  let start: [Node, number] | undefined;
+  let index = 0;
+  for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+    const next = index + node.nodeValue!.length;
+    if (!start && from < next) start = [node, from - index];
+    if (start && to <= next) {
+      if (backward) selection.setBaseAndExtent(node, to - index, ...start);
+      else selection.setBaseAndExtent(...start, node, to - index);
+      return;
+    }
+    index = next;
+  }
+}
+
+export function selectedSourceRange(
+  source: HTMLPreElement,
+  data: Evidence,
+): SourceRange | null {
+  const offsets = selectionOffsets(source);
+  if (!offsets) return null;
+  const { from, to } = offsets;
   // Each invalid chunk renders as one replacement, even if its first byte
   // looks like a continuation or the lead of a supplementary character.
   const { bytes } = data;

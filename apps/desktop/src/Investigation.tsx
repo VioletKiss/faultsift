@@ -45,7 +45,12 @@ import {
   hiddenCharacters,
   unicodeLabel,
 } from "./direction";
-import { byteUnit, selectedSourceRange } from "./sourceSelection";
+import {
+  byteUnit,
+  restoreHexSelection,
+  selectedSourceRange,
+  selectionOffsets,
+} from "./sourceSelection";
 
 type Invalidate = (failure: DesktopFailure) => void;
 type Locate = (minute: ActivityMinute) => void;
@@ -1688,21 +1693,54 @@ function SourceRanges({ data }: { data: Evidence }) {
 }
 const selectionHint =
   "选中原文后，点击十六进制或按 Ctrl+Enter 定位选区首字节并查看字节范围";
-function Original({
+type OriginalProps = {
+  data: Evidence;
+  hex: boolean;
+  source: RefObject<HTMLPreElement | null>;
+  target: number | null;
+  located: ByteTarget | null;
+  locateSelection: () => boolean;
+};
+
+// Read the live selection just before React repartitions the page. A layout
+// effect alone would see the shortened range left by the removed text nodes.
+type SelectionSnapshot = ReturnType<typeof selectionOffsets>;
+class Original extends Component<OriginalProps, unknown, SelectionSnapshot> {
+  getSnapshotBeforeUpdate(previous: OriginalProps) {
+    const { data, hex, source, target } = this.props;
+    if (
+      !hex ||
+      !previous.hex ||
+      previous.data !== data ||
+      previous.target === target ||
+      !source.current
+    )
+      return null;
+    return selectionOffsets(source.current);
+  }
+
+  componentDidUpdate(
+    _previous: OriginalProps,
+    _state: unknown,
+    snapshot: SelectionSnapshot,
+  ) {
+    const pane = this.props.source.current;
+    if (pane && snapshot) restoreHexSelection(pane, snapshot);
+  }
+
+  render() {
+    return <OriginalPage {...this.props} />;
+  }
+}
+
+function OriginalPage({
   data,
   hex,
   source,
   target,
   located,
   locateSelection,
-}: {
-  data: Evidence;
-  hex: boolean;
-  source: Ref<HTMLPreElement>;
-  target: number | null;
-  located: ByteTarget | null;
-  locateSelection: () => boolean;
-}) {
+}: OriginalProps) {
   const { bytes, selectedStart: a, selectedEnd: b } = data;
   // Moving a marker changes the spans, not the immutable page bytes.
   const hexPage = useMemo(

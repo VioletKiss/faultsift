@@ -4935,6 +4935,84 @@ describe("desktop investigation", () => {
     }
   });
 
+  it("keeps directed hex selections through local marker changes", async () => {
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      bytes: [65, 66, 67, 68],
+      sampleEnd: "4",
+      selectedEnd: 4,
+      loggerSpan: { start: 0, end: 1 },
+      messageSpan: { start: 1, end: 4 },
+    }));
+    const calls = invoke.mock.calls.length;
+    const pane = screen.getByLabelText("日志原文");
+    const selection = window.getSelection()!;
+    const marker = () =>
+      pane.querySelector("[data-message] [data-byte-target]")!;
+    const hex = "41 42 43 44";
+    const check = (anchor: number, focus: number) => {
+      expect(pane.textContent).toBe(hex);
+      const prefix = document.createRange();
+      prefix.selectNodeContents(pane);
+      prefix.setEnd(selection.anchorNode!, selection.anchorOffset);
+      expect(prefix.toString()).toBe(hex.slice(0, anchor));
+      prefix.setEnd(selection.focusNode!, selection.focusOffset);
+      expect(prefix.toString()).toBe(hex.slice(0, focus));
+      expect(selection.toString()).toBe(
+        hex.slice(Math.min(anchor, focus), Math.max(anchor, focus)),
+      );
+    };
+    locateByte("1");
+    // jsdom collapses a selection on every focus change. Keep focus in the
+    // reader as the heading round trip would otherwise mask DOM mutations.
+    const heading = screen.getByRole("heading", { name: "原文上下文" });
+    const focus = vi
+      .spyOn(heading, "focus")
+      .mockImplementation(() => undefined);
+    try {
+      const logger = pane.querySelector("[data-logger]")!;
+      const next = () => screen.getByRole("button", { name: "下一字节" });
+      selection.setBaseAndExtent(marker().firstChild!, 1, logger, 0);
+      check(4, 0);
+      fireEvent.click(next());
+      check(4, 0);
+      expect(marker()).toHaveTextContent("43");
+      expect(byteField()).toHaveValue("2");
+      expect(pane).toHaveFocus();
+      expect(fireEvent.keyDown(pane, { key: "ArrowRight" })).toBe(true);
+      expect(fireEvent.keyDown(pane, { key: "Escape" })).toBe(true);
+      check(4, 0);
+
+      const home = screen.getByRole("button", { name: "回到样本" });
+      home.focus();
+      selection.setBaseAndExtent(marker(), 0, pane, pane.childNodes.length);
+      fireEvent.click(home);
+      check(6, hex.length);
+      expect(home).toHaveFocus();
+      expect(pane.querySelector("[data-byte-target]")).toBeNull();
+
+      pane.focus();
+      fireEvent.change(byteField(), { target: { value: "2" } });
+      const message = pane.querySelector("[data-message]")!.firstChild!;
+      selection.setBaseAndExtent(message, 2, message, 3);
+      fireEvent.click(screen.getByRole("button", { name: "定位字节" }));
+      check(5, 6); // Just the separator before 43.
+      const digits = marker().firstChild!;
+      selection.setBaseAndExtent(digits, 2, digits, 1);
+      fireEvent.click(screen.getByRole("button", { name: "上一字节" }));
+      check(8, 7);
+      expect(marker()).toHaveTextContent("42");
+      selection.selectAllChildren(logger);
+      fireEvent.click(next());
+      check(0, 2);
+      expect(marker()).toHaveTextContent("43");
+    } finally {
+      focus.mockRestore();
+      selection.removeAllRanges();
+    }
+    expect(invoke).toHaveBeenCalledTimes(calls);
+  });
+
   it.each([false, true])(
     "retires a hex selection across annotations on text return (marked %s)",
     async (marked) => {
@@ -4988,29 +5066,46 @@ describe("desktop investigation", () => {
     },
   );
 
-  it("leaves unrelated selections and collapsed carets alone on text return", async () => {
+  it("leaves unrelated, collapsed and multiple ranges alone on marker removal and text return", async () => {
     await openScopedSample(() => evidence);
     const pane = screen.getByLabelText("日志原文");
     const mode = screen.getByRole("button", { name: "十六进制" });
+    const home = screen.getByRole("button", { name: "回到样本" });
     const selection = window.getSelection()!;
     const clear = vi.spyOn(selection, "removeAllRanges");
+    const set = vi.spyOn(selection, "setBaseAndExtent");
+    const count = vi.spyOn(selection, "rangeCount", "get");
     try {
-      for (const kind of ["outside", "cross", "caret"]) {
-        fireEvent.click(mode);
-        if (kind === "outside") selection.selectAllChildren(mode);
-        if (kind === "cross") selection.setBaseAndExtent(mode, 0, pane, 1);
-        if (kind === "caret") selection.collapse(pane, 0);
+      for (const kind of ["outside", "cross", "caret", "multiple"]) {
+        locateByte("0");
+        const select = () => {
+          if (kind === "outside") selection.selectAllChildren(mode);
+          if (kind === "cross") selection.setBaseAndExtent(mode, 0, pane, 1);
+          if (kind === "caret") selection.collapse(pane, 0);
+          if (kind === "multiple") {
+            selection.selectAllChildren(pane);
+            count.mockReturnValue(2); // jsdom supports only one range.
+          }
+        };
+        select();
+        set.mockClear();
+        fireEvent.click(home);
+        expect(pane.querySelector("[data-byte-target]")).toBeNull();
+        expect(set).not.toHaveBeenCalled();
+        select();
         fireEvent.click(mode);
         expect(pane.textContent).toBe("A");
         expect(clear).not.toHaveBeenCalled();
       }
     } finally {
+      count.mockRestore();
+      set.mockRestore();
       clear.mockRestore();
       selection.removeAllRanges();
     }
   });
 
-  it("ignores empty and cross-boundary selections and retires a selection with its page", async () => {
+  it("ignores empty and cross-boundary selections and retires selections with their page or sample", async () => {
     const invoke = await openScopedSample(({ page }) => ({
       ...evidence,
       bytes: [page ? 66 : 65],
@@ -5040,6 +5135,12 @@ describe("desktop investigation", () => {
     expect(
       invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
     ).toHaveLength(2);
+    locateByte("0");
+    selection.selectAllChildren(next.querySelector("[data-byte-target]")!);
+    fireEvent.click(screen.getByRole("button", { name: "末个样本" }));
+    expect((await screen.findByLabelText("日志原文")).textContent).toBe("41");
+    expect(selection.isCollapsed).toBe(true);
+    expect(byteField()).toHaveValue("");
   });
 
   it("reveals the confirmed byte in decoded text across annotations, malformed input and surrogate pairs", async () => {
