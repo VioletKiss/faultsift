@@ -34,14 +34,18 @@ function sessionNumber(id: unknown): bigint | null {
   return value <= 0xffff_ffff_ffff_ffffn ? value : null;
 }
 
+// A recovered publication must advance the host's checked u64 sequence.
+export function isNewerSession(id: unknown, previousId?: string): id is string {
+  const value = sessionNumber(id);
+  const previous = previousId === undefined ? 0n : sessionNumber(previousId);
+  return value !== null && previous !== null && value > previous;
+}
+
 // Only recover_open may identify a published but unusable document.
 export function stalePublicationId(error: DesktopFailure, previousId?: string) {
   if (error.kind !== "fileChanged" || !("closeId" in error)) return null;
   const id = error.closeId;
-  if (typeof id !== "string") return null;
-  const value = sessionNumber(id);
-  const previous = previousId === undefined ? 0n : sessionNumber(previousId);
-  return value !== null && previous !== null && value > previous ? id : null;
+  return isNewerSession(id, previousId) ? id : null;
 }
 
 export type Peak = { start: number; page: number; count: string };

@@ -11,6 +11,7 @@ import {
   type DesktopFailure,
   desktopFailure,
   isDesktopFailure,
+  isNewerSession,
   type Profile,
   stalePublicationId,
   type Summary,
@@ -189,11 +190,7 @@ export default function App() {
         previousId: previous?.id ?? null,
       });
       if (next === null) return "unchanged";
-      if (
-        typeof next?.id === "string" &&
-        /^[1-9][0-9]*$/.test(next.id) &&
-        next.id !== previous?.id
-      ) {
+      if (isNewerSession(next?.id, previous?.id)) {
         setSession(next);
         return "opened";
       }

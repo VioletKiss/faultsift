@@ -10357,24 +10357,86 @@ describe("desktop investigation", () => {
     },
   );
 
-  it.each([undefined, doc])(
-    "rejects a missing or repeated session in the recovery reply (%#)",
-    async (reply) => {
-      const invoke = await openScopedSample(() => evidence);
-      invoke
-        .mockClear()
-        .mockResolvedValueOnce(undefined)
-        .mockRejectedValueOnce(Error("lost"))
-        .mockResolvedValueOnce(reply);
-      openFile();
-      expect(await screen.findByRole("alert")).toHaveTextContent(
-        "无法确认打开结果",
-      );
-      expect(screen.queryByRole("button", { name: "重新确认" })).toBeNull();
-      expect(screen.queryByLabelText("日志原文")).toBeNull();
-      expect(invoke).toHaveBeenCalledTimes(3);
-    },
-  );
+  it.each([
+    undefined,
+    doc,
+    ...[
+      13,
+      "0",
+      "013",
+      "13\n",
+      "9",
+      "18446744073709551616",
+      "1".repeat(21),
+    ].map((id) => ({ ...doc, id, name: "unverified.log" })),
+  ])("rejects an invalid session in the recovery reply (%#)", async (reply) => {
+    const invoke = await openScopedSample(() => evidence);
+    invoke
+      .mockClear()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(Error("lost"))
+      .mockResolvedValueOnce(reply);
+    await act(async () => openFile());
+    expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+      "begin_open",
+      "open_log",
+      "recover_open",
+    ]);
+    expect(screen.getByRole("alert")).toHaveTextContent("无法确认打开结果");
+    expect(screen.getByRole("button", { name: "关闭提示" })).toHaveFocus();
+    expect(
+      screen.queryByRole("button", { name: /重新确认|关闭.*文件|重试关闭/ }),
+    ).toBeNull();
+    expect(screen.queryByText("unverified.log")).toBeNull();
+    expect(screen.queryByText(doc.name)).toBeNull();
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+
+    invoke
+      .mockClear()
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({
+        ...doc,
+        id: "14",
+        name: "fresh.log",
+        bytes: "0",
+        events: "0",
+      });
+    await act(async () => openFile());
+    expect(screen.getByText("fresh.log")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+      "begin_open",
+      "open_log",
+    ]);
+  });
+
+  it("recovers adjacent session IDs at the u64 limit after a stale publication", async () => {
+    const previousId = "18446744073709551614";
+    const id = "18446744073709551615";
+    const invoke = bridge(() => {});
+    render(<App />);
+    invoke
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(Error("lost"))
+      .mockRejectedValueOnce({ ...changed, closeId: previousId });
+    await act(async () => openFile());
+    expect(screen.getByRole("button", { name: "关闭失效文件" })).toHaveFocus();
+
+    const { button, recovery } = await loseConfirmation(invoke, previousId);
+    invoke
+      .mockResolvedValueOnce({ ...doc, id })
+      .mockResolvedValueOnce(timeline)
+      .mockResolvedValueOnce(patterns);
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(screen.getByText(doc.name)).toHaveFocus();
+    expect(invoke.mock.calls).toEqual([
+      recovery,
+      ["timeline_page", expect.objectContaining({ id })],
+      ["pattern_page", expect.objectContaining({ id })],
+    ]);
+  });
 
   async function loseConfirmation(
     invoke: ReturnType<typeof bridge>,
@@ -10474,7 +10536,14 @@ describe("desktop investigation", () => {
     },
   );
 
-  it.each([temporary, expired, { ...doc, id: undefined }, doc])(
+  it.each([
+    temporary,
+    expired,
+    { ...doc, id: undefined },
+    doc,
+    { ...doc, id: "9" },
+    { ...doc, id: "18446744073709551616" },
+  ])(
     "keeps manual confirmation through transport loss but retires it on a terminal response (%#)",
     async (reply) => {
       const invoke = await openScopedSample(() => evidence);
@@ -10494,7 +10563,10 @@ describe("desktop investigation", () => {
       expect(alert).not.toHaveTextContent(
         /private|读取日志失败|文件会话已关闭/,
       );
-      expect(screen.queryByRole("button", { name: "重新确认" })).toBeNull();
+      expect(screen.getByRole("button", { name: "关闭提示" })).toHaveFocus();
+      expect(
+        screen.queryByRole("button", { name: /重新确认|关闭.*文件|重试关闭/ }),
+      ).toBeNull();
       expect(screen.queryByText(doc.name)).toBeNull();
       expect(invoke.mock.calls).toEqual([recovery, recovery]);
     },
