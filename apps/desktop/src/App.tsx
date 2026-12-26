@@ -91,12 +91,14 @@ export default function App() {
   const release =
     session && "release" in session ? releaseLabels[session.release] : null;
   const busy = operation !== null;
+  const confirming = operation === "confirm";
   const active = useRef(false);
   const [owner] = useState(() => crypto.randomUUID());
   const attempt = useRef(0n);
   const openButton = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
+  const confirmation = useRef<HTMLDivElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const previousSession = useRef(session);
   const restored = useRef(false);
@@ -109,6 +111,10 @@ export default function App() {
     const start = opening.current;
     const focused = document.activeElement;
     if (busy) {
+      if (confirming) {
+        if (doc) confirmation.current?.focus({ preventScroll: true });
+        return;
+      }
       if (
         registered &&
         start &&
@@ -143,7 +149,7 @@ export default function App() {
       if (document.activeElement === document.body) openButton.current?.focus();
       restored.current = document.activeElement !== focused;
     }
-  }, [busy, registered, doc, session, error]);
+  }, [busy, confirming, registered, doc, session, error]);
   const confirmOpen = useCallback(async (pending: Confirmation) => {
     setOperation("confirm");
     const { request, previous } = pending;
@@ -395,10 +401,16 @@ export default function App() {
           <span className="workspace-name">本地日志工作台</span>
         )}
       </header>
-      {operation === "confirm" ? (
+      {confirming ? (
         <div className={doc ? "replacement-progress" : undefined}>
-          <div role="status" className="banner open-progress">
+          <div
+            ref={confirmation}
+            role="status"
+            tabIndex={doc ? -1 : undefined}
+            className="banner open-progress"
+          >
             <strong>正在确认打开结果…</strong>
+            {doc && <span>确认期间已暂时隐藏原日志。</span>}
           </div>
         </div>
       ) : (
@@ -436,6 +448,7 @@ export default function App() {
           title={title}
           open={open}
           busy={busy}
+          confirming={confirming}
           fileError={fileError}
           profileInfo={
             <p className="profile-info" aria-live="polite" aria-atomic="true">

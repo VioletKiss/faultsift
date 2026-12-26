@@ -8957,6 +8957,110 @@ describe("desktop investigation", () => {
     },
   );
 
+  function expectPaused(workbench: HTMLElement) {
+    expect(workbench).toBeInTheDocument();
+    expect(workbench).toHaveAttribute("inert");
+    const status = screen
+      .getByText("正在确认打开结果…")
+      .closest<HTMLElement>('[role="status"]');
+    expect(status).toBeVisible();
+    expect(workbench).not.toContainElement(status);
+    expect(status).toHaveAttribute("tabindex", "-1");
+    expect(status).toHaveFocus();
+  }
+
+  it("pauses only during confirmation and resumes the same reader without a read", async () => {
+    const invoke = await openScopedSample(() => evidence);
+    const workbench = screen.getByRole("main");
+    const lost = deferred<void>();
+    const recovered = deferred<null>();
+    invoke
+      .mockClear()
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async () => {
+        await lost.promise;
+        throw Error("lost");
+      });
+    vi.useFakeTimers();
+    await act(async () => openFile());
+    expect(screen.getByRole("button", { name: "取消" })).toBeEnabled();
+    expect(workbench).not.toHaveAttribute("inert");
+    const last = screen.getByRole("button", { name: "末个样本" });
+    await act(async () => fireEvent.click(last));
+    const source = screen.getByLabelText("日志原文");
+    locateByte("0");
+    fireEvent.change(byteField(), { target: { value: "123" } });
+    source.scrollTop = 87;
+    invoke.mockReturnValueOnce(recovered.promise);
+    await act(async () => lost.resolve());
+    expectPaused(workbench);
+    expect(workbench).toContainElement(source);
+    await act(async () => recovered.resolve(null));
+    expect(workbench).not.toHaveAttribute("inert");
+    expect(screen.getByRole("button", { name: "关闭提示" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "返回原文" }));
+    expect(screen.getByRole("heading", { name: "原文上下文" })).toHaveFocus();
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    expect(source.scrollTop).toBe(87);
+    expect(source.querySelector("[data-byte-target]")).toHaveTextContent("41");
+    expect(byteField()).toHaveValue("123");
+    expect(last).toHaveAttribute("aria-pressed", "true");
+    expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+      "begin_open",
+      "open_log",
+      "source_page",
+      "recover_open",
+    ]);
+  });
+
+  it.each(["empty", "expired", "expires during confirmation"])(
+    "keeps the previous recovery screen paused until non-publication (%s)",
+    async (state) => {
+      const read = deferred<void>();
+      const recovered = deferred<null>();
+      let invoke: ReturnType<typeof bridge>;
+      if (state === "empty") {
+        invoke = bridge(() => ({ ...doc, bytes: "0", events: "0" }));
+        render(<App />);
+        await act(async () => openFile());
+      } else {
+        invoke = await openScopedSample(async ({ page }) => {
+          if (!page) return evidence;
+          await read.promise;
+          throw expired;
+        });
+        fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+        if (state === "expired") await act(async () => read.resolve());
+      }
+      const workbench = screen.getByRole("main");
+      invoke
+        .mockClear()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(Error("lost"))
+        .mockReturnValueOnce(recovered.promise);
+      await act(async () => openFile());
+      expectPaused(workbench);
+      if (state === "expires during confirmation") {
+        await act(async () => read.resolve());
+        expectPaused(workbench);
+      }
+      const heading = screen.getByText(
+        state === "empty" ? "日志文件为空" : "文件会话已失效",
+      );
+      expect(workbench).toContainElement(heading);
+      await act(async () => recovered.resolve(null));
+      expect(workbench).not.toHaveAttribute("inert");
+      expect(heading).toBeVisible();
+      expect(screen.getByRole("button", { name: "关闭提示" })).toHaveFocus();
+      expect(
+        screen.getByRole("button", { name: "重新选择文件" }),
+      ).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "返回原文" })).toBeNull();
+      expect(screen.queryByLabelText("日志原文")).toBeNull();
+      expect(invoke).toHaveBeenCalledTimes(3);
+    },
+  );
+
   it.each(["first open", "replacement"])(
     "recovers the published %s without reopening or resuming late progress",
     async (operation) => {
@@ -8987,7 +9091,9 @@ describe("desktop investigation", () => {
       await act(async () => openFile());
       await act(() => vi.advanceTimersByTimeAsync(200));
       fireEvent.click(screen.getByRole("button", { name: "取消" }));
+      const main = screen.getByRole("main");
       await act(async () => start.resolve());
+      if (replacing) expectPaused(main);
       expect(screen.getByText("正在确认打开结果…")).toBeVisible();
       expect(screen.queryByRole("button", { name: /取消/ })).toBeNull();
       expect(screen.getByRole("button", { name: /打开日志/ })).toBeDisabled();
@@ -9018,6 +9124,7 @@ describe("desktop investigation", () => {
         recovered.resolve({ ...doc, id: "13", name: "published.log" }),
       );
       expect(screen.getByText("published.log")).toHaveFocus();
+      expect(screen.getByRole("main")).not.toHaveAttribute("inert");
       expect(screen.queryByText("正在确认打开结果…")).toBeNull();
       expect(screen.queryByRole("alert")).toBeNull();
       expect(screen.queryByLabelText("日志原文")).toBeNull();

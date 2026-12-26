@@ -183,6 +183,10 @@ html:has(.replacement-progress [role="alert"]) {
   padding: 8px 16px;
   gap: 12px;
 }
+.replacement-progress .open-progress:focus-visible {
+  outline: 3px solid #4183db;
+  outline-offset: -4px;
+}
 .replacement-progress button {
   min-width: 6rem;
 }
@@ -344,6 +348,10 @@ kbd {
   max-width: 1600px;
   margin: auto;
   padding: 20px 24px 28px;
+}
+/* Keep reader geometry for a confirmed non-publication. */
+.workbench[inert] {
+  visibility: hidden;
 }
 .workbench > .banner.error {
   margin-bottom: 14px;

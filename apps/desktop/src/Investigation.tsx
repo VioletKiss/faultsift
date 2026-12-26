@@ -2850,6 +2850,7 @@ export function Investigation({
   doc,
   open,
   busy,
+  confirming,
   fileError,
   title: titleRef,
   profileInfo,
@@ -2858,6 +2859,7 @@ export function Investigation({
   open: MouseEventHandler<HTMLButtonElement>;
   title: RefObject<HTMLHeadingElement | null>;
   busy: boolean;
+  confirming: boolean;
   fileError?: (resume?: () => void) => ReactNode;
   profileInfo: ReactNode;
 }) {
@@ -2931,7 +2933,7 @@ export function Investigation({
         ? "文件会话已失效"
         : "无法继续使用当前日志";
     return (
-      <main className="workbench">
+      <main className="workbench" inert={confirming}>
         {fileError?.()}
         <section className={`panel recovery${invalid ? " invalid" : ""}`}>
           <div role={invalid ? "alert" : "status"}>
@@ -2960,7 +2962,11 @@ export function Investigation({
     );
   }
   return (
-    <main className="workbench" style={{ minHeight: layout?.height }}>
+    <main
+      className="workbench"
+      inert={confirming}
+      style={{ minHeight: layout?.height }}
+    >
       {fileError?.(
         group
           ? () => {
