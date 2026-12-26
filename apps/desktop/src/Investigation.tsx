@@ -2435,6 +2435,25 @@ function SourcePanel({
     locateByte(range.start, range);
     return true;
   }
+  function toggleMode() {
+    if (hex) {
+      // A native range across spans can survive the DOM update and
+      // become a different text selection on the next activation.
+      const selection = window.getSelection();
+      if (
+        selection?.rangeCount === 1 &&
+        !selection.isCollapsed &&
+        source.current?.contains(
+          selection.getRangeAt(0).commonAncestorContainer,
+        )
+      )
+        selection.removeAllRanges();
+      if (targetByte !== null && data)
+        textByte.current = { page: data, index: targetByte };
+    } else if (locateSelection()) return;
+    setMarker(null);
+    setHex(!hex);
+  }
   const located =
     data && marker && targetByte !== null
       ? {
@@ -2633,13 +2652,7 @@ function SourcePanel({
                 aria-keyshortcuts={hex ? undefined : "Control+Enter"}
                 title={hex ? "返回文本" : selectionHint}
                 onKeyDown={preventRepeatedEnter}
-                onClick={() => {
-                  if (locateSelection()) return;
-                  if (hex && targetByte !== null)
-                    textByte.current = { page: data, index: targetByte };
-                  setMarker(null);
-                  setHex(!hex);
-                }}
+                onClick={toggleMode}
               >
                 十六进制
               </button>

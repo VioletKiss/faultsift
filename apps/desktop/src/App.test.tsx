@@ -4150,6 +4150,81 @@ describe("desktop investigation", () => {
     ).toHaveLength(3);
   });
 
+  it.each([false, true])(
+    "retires a hex selection across annotations on text return (marked %s)",
+    async (marked) => {
+      const invoke = await openScopedSample(() => ({
+        ...evidence,
+        bytes: [32, 65, 32, 66],
+        sampleEnd: "4",
+        selectedEnd: 4,
+        loggerSpan: { start: 1, end: 2 },
+        messageSpan: { start: 3, end: 4 },
+      }));
+      const calls = invoke.mock.calls.length;
+      const pane = screen.getByLabelText("日志原文");
+      const mode = screen.getByRole("button", { name: "十六进制" });
+      if (marked) locateByte("0");
+      else fireEvent.click(mode);
+      pane.focus();
+      const selection = window.getSelection()!;
+      const logger = pane.querySelector("[data-logger]")!;
+      const message = pane.querySelector("[data-message]")!;
+      const select = () =>
+        selection.setBaseAndExtent(
+          marked ? message : logger,
+          marked ? 1 : 0,
+          marked ? logger : message,
+          marked ? 0 : 1,
+        );
+      select();
+      expect(fireEvent.copy(pane)).toBe(true);
+      expect(fireEvent.keyDown(pane, { key: "ArrowRight" })).toBe(true);
+      expect(fireEvent.keyDown(pane, { key: "Escape" })).toBe(true);
+      expect(selection.toString()).toBe("41 20 42");
+      mode.focus();
+      // WebView2 retains the selection on the way to the mode button.
+      select();
+      fireEvent.click(mode);
+      expect(selection.isCollapsed).toBe(true);
+      expect(mode).toHaveFocus();
+      expect(pane.textContent).toBe(" A B");
+      expect(byteField()).toHaveValue("");
+      expect(fireEvent.keyDown(mode, { key: "Escape" })).toBe(false);
+      expect(resultRows("故障模式列表")[0]).toHaveFocus();
+      fireEvent.click(mode);
+      expect(pane.textContent).toBe("20 41 20 42");
+      expect(pane.querySelector("[data-byte-target]")).toBeNull();
+      fireEvent.click(mode);
+      selection.selectAllChildren(pane.querySelector("[data-message]")!);
+      fireEvent.click(mode);
+      expect(byteField()).toHaveValue("3");
+      expect(invoke).toHaveBeenCalledTimes(calls);
+    },
+  );
+
+  it("leaves unrelated selections and collapsed carets alone on text return", async () => {
+    await openScopedSample(() => evidence);
+    const pane = screen.getByLabelText("日志原文");
+    const mode = screen.getByRole("button", { name: "十六进制" });
+    const selection = window.getSelection()!;
+    const clear = vi.spyOn(selection, "removeAllRanges");
+    try {
+      for (const kind of ["outside", "cross", "caret"]) {
+        fireEvent.click(mode);
+        if (kind === "outside") selection.selectAllChildren(mode);
+        if (kind === "cross") selection.setBaseAndExtent(mode, 0, pane, 1);
+        if (kind === "caret") selection.collapse(pane, 0);
+        fireEvent.click(mode);
+        expect(pane.textContent).toBe("A");
+        expect(clear).not.toHaveBeenCalled();
+      }
+    } finally {
+      clear.mockRestore();
+      selection.removeAllRanges();
+    }
+  });
+
   it("ignores empty and cross-boundary selections and retires a selection with its page", async () => {
     const invoke = await openScopedSample(({ page }) => ({
       ...evidence,
