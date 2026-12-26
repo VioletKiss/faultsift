@@ -7,6 +7,27 @@ export function preventRepeatedEnter(event: KeyboardEvent) {
     event.preventDefault();
 }
 
+export function revealNavigationFeedback(
+  field: HTMLInputElement,
+  feedback: HTMLElement,
+) {
+  if (document.activeElement !== field) return;
+  const box = field.getBoundingClientRect();
+  const message = feedback.getBoundingClientRect();
+  if (!box.height || !message.height) return;
+
+  // Feedback follows its input. Leave room for the focus
+  // outline and prefer the field if the pair cannot fit below the banner.
+  const top = viewportTop() + 4;
+  const bottom = window.innerHeight - 4;
+  const up = Math.floor(box.top - top);
+  const edge =
+    message.bottom - box.top <= bottom - top ? message.bottom : box.bottom;
+  const down = Math.ceil(edge - bottom);
+  if (up < 0) window.scrollBy(0, up);
+  else if (down > 0 && down <= up) window.scrollBy(0, down);
+}
+
 // Single-line fields can remove or replace line breaks before onChange.
 // Inspect only the incoming edit, while its original text is still available.
 export function useNavigationInput(reject: () => void) {
@@ -16,24 +37,11 @@ export function useNavigationInput(reject: () => void) {
   const [attempt, revealError] = useReducer((n: number) => n + 1, 0);
   useLayoutEffect(() => {
     const field = input.current;
-    if (!attempt || !field || document.activeElement !== field) return;
+    if (!attempt || !field) return;
     const id = field.getAttribute("aria-describedby");
     const alert = id && document.getElementById(id);
-    if (!alert || alert.getAttribute("role") !== "alert") return;
-    const box = field.getBoundingClientRect();
-    const message = alert.getBoundingClientRect();
-    if (!box.height || !message.height) return;
-
-    // All navigation alerts follow their input. Leave room for the focus
-    // outline and prefer the field if the pair cannot fit below the banner.
-    const top = viewportTop() + 4;
-    const bottom = window.innerHeight - 4;
-    const up = Math.floor(box.top - top);
-    const edge =
-      message.bottom - box.top <= bottom - top ? message.bottom : box.bottom;
-    const down = Math.ceil(edge - bottom);
-    if (up < 0) window.scrollBy(0, up);
-    else if (down > 0 && down <= up) window.scrollBy(0, down);
+    if (alert && alert.getAttribute("role") === "alert")
+      revealNavigationFeedback(field, alert);
   }, [attempt]);
 
   useLayoutEffect(() => {

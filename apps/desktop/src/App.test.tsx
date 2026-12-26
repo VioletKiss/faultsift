@@ -7,7 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import App from "./App";
 import type { Group, Progress, Summary } from "./api";
 import profileLines from "./test/profile-examples.txt?raw";
@@ -8297,6 +8297,100 @@ describe("desktop investigation", () => {
         .map(([, args]) => args);
     return { field, submit, requests, invoke };
   }
+
+  function minuteViewport(field: HTMLElement) {
+    vi.stubGlobal("innerHeight", 520);
+    vi.stubGlobal("scrollY", 0);
+    const scroll = vi.fn((_: number, delta: number) => {
+      vi.stubGlobal("scrollY", window.scrollY + delta);
+    });
+    vi.stubGlobal("scrollBy", scroll);
+    field.getBoundingClientRect = () =>
+      new DOMRect(0, 486 - window.scrollY, 160, 28);
+    const measure = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (!this.closest(".minute-locator")) return new DOMRect();
+        const top = 520 - window.scrollY;
+        if (this.matches(".minute-options"))
+          return new DOMRect(0, top, 320, 85);
+        if (this.matches('[role="alert"]')) return new DOMRect(0, top, 320, 54);
+        if (this.matches('[role="status"]'))
+          return new DOMRect(0, top, 320, 20);
+        return new DOMRect();
+      });
+    onTestFinished(() => measure.mockRestore());
+    return scroll;
+  }
+
+  it("reveals minute lookup progress and then both choices at the bottom edge", async () => {
+    const reply = deferred<unknown>();
+    const { field, submit, requests } = await openLocator(() => reply.promise);
+    const scroll = minuteViewport(field());
+    submit("1970-01-01 00:00");
+    const loading = screen.getByText("正在定位分钟…");
+    expect.soft(loading.getBoundingClientRect().bottom).toBe(516);
+    await act(async () =>
+      reply.resolve({ exact: null, previous: earlier, next: later }),
+    );
+    const options = screen
+      .getByText("该分钟没有时间线记录")
+      .closest(".minute-options")!;
+    expect(options.querySelectorAll("button")).toHaveLength(2);
+    expect(options.getBoundingClientRect().bottom).toBe(516);
+    expect(scroll).toHaveBeenCalledTimes(2);
+    expect(field()).toHaveFocus();
+    expect(requests("locate_minute")).toHaveLength(1);
+    expect(requests("timeline_page")).toHaveLength(1);
+  });
+
+  it("reveals the minute lookup failure and restores visible focus while retrying", async () => {
+    const retry = deferred<unknown>();
+    const lookup = vi.fn(() => retry.promise).mockRejectedValueOnce(temporary);
+    const { field, submit, requests } = await openLocator(lookup);
+    const scroll = minuteViewport(field());
+    submit("1970-01-01 00:00");
+    const button = await screen.findByText("重试定位分钟");
+    expect
+      .soft(screen.getByRole("alert").getBoundingClientRect().bottom)
+      .toBe(516);
+    act(() => button.focus());
+    vi.stubGlobal("scrollY", 516);
+    fireEvent.click(button);
+    expect(screen.getByText("正在定位分钟…")).toBeVisible();
+    expect(field()).toHaveFocus();
+    expect(field()).toHaveValue("1970-01-01 00:00");
+    expect(field().getBoundingClientRect().top).toBe(4);
+    expect(requests("locate_minute").map(({ start }) => start)).toEqual([0, 0]);
+    scroll.mockClear();
+    await act(async () =>
+      retry.resolve({ exact: null, previous: earlier, next: later }),
+    );
+    expect(screen.getByText("该分钟没有时间线记录")).toBeVisible();
+    expect(scroll).not.toHaveBeenCalled();
+  });
+
+  it.each(["scroll", "focus"])(
+    "respects a change of %s during a delayed minute lookup",
+    async (change) => {
+      const reply = deferred<unknown>();
+      const { field, submit } = await openLocator(() => reply.promise);
+      const scroll = minuteViewport(field());
+      submit("1970-01-01 00:00");
+      const button = screen.getByRole("button", { name: "定位" });
+      if (change === "scroll") {
+        vi.stubGlobal("scrollY", window.scrollY + 8);
+        fireEvent.scroll(window);
+      } else act(() => button.focus());
+      scroll.mockClear();
+      await act(async () =>
+        reply.resolve({ exact: null, previous: earlier, next: later }),
+      );
+      expect(screen.getByText("该分钟没有时间线记录")).toBeVisible();
+      expect(scroll).not.toHaveBeenCalled();
+      expect(change === "scroll" ? field() : button).toHaveFocus();
+    },
+  );
 
   it.each(["invalid", "gap", "pending", "retry"])(
     "keeps the clicked minute in place when retiring locator feedback (%s)",

@@ -7,7 +7,11 @@ import {
   type MinutePosition,
 } from "./api";
 import { parseMinute, stamp } from "./minute";
-import { preventRepeatedEnter, useNavigationInput } from "./useNavigationInput";
+import {
+  preventRepeatedEnter,
+  revealNavigationFeedback,
+  useNavigationInput,
+} from "./useNavigationInput";
 
 type Feedback =
   | { kind: "invalid" | "loading" }
@@ -43,6 +47,21 @@ export function MinuteLocator({
     }, []),
   );
   const errorId = useId();
+  const response = useRef<HTMLDivElement>(null);
+  const lookupScroll = useRef(0);
+  useLayoutEffect(() => {
+    // A lookup may reveal its loading state first. Respect scrolling
+    // since that adjustment when the taller result arrives.
+    if (
+      !input.current ||
+      !response.current ||
+      window.scrollY !== lookupScroll.current
+    )
+      return;
+    revealNavigationFeedback(input.current, response.current);
+    lookupScroll.current = window.scrollY;
+  }, [feedback, input]);
+
   // The parent remounts this form whenever the timeline scope changes.
   useLayoutEffect(
     () => () => {
@@ -74,6 +93,7 @@ export function MinuteLocator({
     }
     const ticket = {};
     pending.current = ticket;
+    lookupScroll.current = window.scrollY;
     setFeedback({ kind: "loading" });
     try {
       const result = await call("locate_minute", { id, start });
@@ -153,9 +173,13 @@ export function MinuteLocator({
           请输入有效的分钟，格式为 YYYY-MM-DD HH:mm
         </p>
       )}
-      {feedback?.kind === "loading" && <p role="status">正在定位分钟…</p>}
+      {feedback?.kind === "loading" && (
+        <div ref={response} role="status">
+          正在定位分钟…
+        </div>
+      )}
       {feedback?.kind === "failed" && (
-        <div role="alert">
+        <div ref={response} role="alert">
           {feedback.error.message}
           {feedback.error.kind === "retryable" && (
             <button type="button" onClick={() => void submit()}>
@@ -165,7 +189,7 @@ export function MinuteLocator({
         </div>
       )}
       {feedback?.kind === "gap" && (
-        <div className="minute-options">
+        <div className="minute-options" ref={response}>
           <p role="status">该分钟没有时间线记录</p>
           {option("前一个", feedback.options.previous)}
           {option("后一个", feedback.options.next)}
