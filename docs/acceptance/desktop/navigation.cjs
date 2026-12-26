@@ -1292,7 +1292,15 @@ async function verifyNavigation(
     "innerWidth===660 && innerHeight===520",
   );
   await pickFrequency();
-  await exerciseFrequency({ evaluate, wait, enter, submitByte, checks });
+  await exerciseFrequency({
+    evaluate,
+    wait,
+    enter,
+    send,
+    pressEnter,
+    submitByte,
+    checks,
+  });
 }
 
 module.exports = {

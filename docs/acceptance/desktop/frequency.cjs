@@ -1,4 +1,6 @@
 const assert = require("node:assert/strict");
+const { holdActivity } = require("./activity.cjs");
+const { installInvoke } = require("./replacement.cjs");
 
 // Group numbers below are one-based. Only groups 1, 2 and 40 occur at 00:03.
 // Group 1 wins that minute. Groups 40 and 43 tie globally on separate pages.
@@ -36,6 +38,7 @@ assert(frequencyFixture.length < 128 * 1024);
 const local = "定位最高频 · 2 次";
 const globalTie = "定位全文件并列最高频 · 5 次";
 const minute = "1970-01-01 00:03";
+const later = "1970-01-01 00:17";
 
 function readScope() {
   const $ = (s) => document.querySelector(s);
@@ -44,8 +47,8 @@ function readScope() {
   const selected = all(".pattern[aria-pressed=true]");
   const row = selected[0];
   const active = $(".frequent-pattern");
-  const pane = $(".patterns .rows").getBoundingClientRect();
   function visible(el) {
+    const pane = el.closest(".rows").getBoundingClientRect();
     const r = el.getBoundingClientRect();
     return (
       el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
@@ -70,6 +73,8 @@ function readScope() {
     );
   }
   const source = $(".source-text");
+  const bucket = $(".bucket[aria-pressed=true]");
+  const focused = (el) => !!el && el === document.activeElement && visible(el);
   return {
     compact: innerWidth === 660 && innerHeight === 520,
     minute: all(".bucket[aria-pressed=true] time").map((t) => t.textContent),
@@ -89,7 +94,9 @@ function readScope() {
       ),
     ),
     selected: selected.map((r) => rows.indexOf(r)),
-    focused: !!row && row === document.activeElement && visible(row),
+    focused: focused(row),
+    minuteFocus: focused(bucket),
+    entryFocus: focused(rows[0]),
     sample: $(".segmented button[aria-pressed=true]")?.textContent,
     hex: $(".source-toolbar button")?.ariaPressed,
     sampleRange: $(".sample-range")?.textContent,
@@ -198,10 +205,54 @@ function verifyGlobal(s, phase) {
   );
 }
 
+function verifyActivityReturn(s, calls) {
+  assert(s.compact && s.focused, "Escape must focus the recovered pattern");
+  assert.deepEqual(s.minute, []);
+  assert.equal(s.page, "21–40 / 43");
+  assert.deepEqual(s.selected, [18]);
+  assert.deepEqual(s.rows[18], ["orders.Other39", "orderId=30", "1"]);
+  assert.equal(s.sample, "首个样本");
+  assert.equal(s.sampleRange, "样本行 40–40 · 字节 [10591, 10656)");
+  const sample = Buffer.from(line("Other39", 30));
+  verifyEvidence(
+    s,
+    prefix.length - sample.length,
+    frequencyFixture.length,
+    sample,
+    false,
+  );
+
+  const id = calls[0]?.id;
+  assert(typeof id === "string" && id.length);
+  const activity = { cmd: "pattern_activity", id, index: 38 };
+  const page = { cmd: "source_page", id, index: 38, sample: "first", page: 0 };
+  // Only the retry must be last. The initial reads are independent.
+  assert.deepEqual(
+    calls,
+    calls[0].cmd === "source_page"
+      ? [page, activity, activity]
+      : [activity, page, activity],
+  );
+}
+
+function verifyLocated(s, atMinute) {
+  assert(s.compact);
+  assert.deepEqual(s.minute, [later]);
+  assert.equal(s.page, "1–20 / 40");
+  assert.equal(s.rows.length, 20);
+  assert.deepEqual(s.rows[0], ["orders.Minute", "orderId=11", "1 / 3"]);
+  assert.deepEqual(s.selected, []);
+  assert.equal(s.text, undefined);
+  assert.equal(s.minuteFocus, atMinute, "located minute focus or visibility");
+  assert.equal(s.entryFocus, !atMinute, "scoped entry focus or visibility");
+}
+
 async function exerciseFrequency({
   evaluate,
   wait,
   enter,
+  send,
+  pressEnter,
   submitByte,
   checks,
 }) {
@@ -263,6 +314,81 @@ async function exerciseFrequency({
   );
   verifyGlobal(await read(), "repeat");
   done("repeat");
+
+  await enter(".sample-minute button", "定位样本分钟");
+  await wait(
+    "scoped leader",
+    "document.querySelectorAll('.pattern').length===3",
+  );
+  const scoped = await read();
+  assert.deepEqual(scoped.minute, [minute]);
+  assert.deepEqual(scoped.selected, [2]);
+  assert.deepEqual(scoped.rows[2], ["orders.Global", "orderId=71", "1 / 5"]);
+  await enter(".neighbors button", "回到全文件");
+  await wait(
+    "returned page",
+    "document.querySelector('.patterns .pager > span')?.textContent==='21–40 / 43'",
+  );
+  verifyGlobal(await read(), "repeat");
+  done("keyboard return");
+
+  function key(key, windowsVirtualKeyCode) {
+    for (const type of ["rawKeyDown", "keyUp"])
+      send("Input.dispatchKeyEvent", {
+        type,
+        key,
+        code: key,
+        windowsVirtualKeyCode,
+      });
+  }
+  assert(
+    await evaluate(
+      `!!(window.frequencyActivity = (${holdActivity})(window, ${installInvoke}))`,
+    ),
+  );
+  try {
+    await enter(".pattern", "orders.Other39");
+    await wait(
+      "new evidence",
+      "frequencyActivity.ready() && !!document.querySelector('.source-text mark')",
+    );
+    assert(await evaluate("frequencyActivity.release(true)"));
+    await enter(".evidence aside .read-failure button", "重试");
+    await wait(
+      "recovered activity",
+      "!!document.querySelector('.activity:focus')",
+    );
+    key("Escape", 27);
+    await wait(
+      "return from activity",
+      "!document.querySelector('.activity:focus')",
+    );
+    verifyActivityReturn(
+      await read(),
+      await evaluate("frequencyActivity.calls"),
+    );
+  } finally {
+    assert(
+      await evaluate("frequencyActivity.restore()"),
+      "restore activity bridge",
+    );
+  }
+  done("keyboard activity");
+
+  const field = "document.querySelector('.minute-locator input')";
+  await evaluate(`${field}.focus(); ${field}.select()`);
+  send("Input.insertText", { text: later });
+  await wait("minute draft", `${field}.value === '${later}'`);
+  pressEnter();
+  await wait(
+    "located page",
+    "document.querySelector('.patterns .pager > span')?.textContent==='1–20 / 40'",
+  );
+  verifyLocated(await read(), true);
+  key("ArrowRight", 39);
+  await wait("scoped entry", "!!document.querySelector('.pattern:focus')");
+  verifyLocated(await read(), false);
+  done("keyboard lookup");
 }
 
 module.exports = {
@@ -271,4 +397,6 @@ module.exports = {
   verifyPreview,
   verifySplit,
   verifyGlobal,
+  verifyActivityReturn,
+  verifyLocated,
 };

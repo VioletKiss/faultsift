@@ -10,6 +10,8 @@ const {
   verifyPreview,
   verifySplit,
   verifyGlobal,
+  verifyActivityReturn,
+  verifyLocated,
 } = require("./frequency.cjs");
 const {
   breakFixture,
@@ -2764,6 +2766,31 @@ test("only the first real activity result waits, with source reads and duplicate
   assert.equal(win.__TAURI__, host);
 });
 
+test("only the first completed activity read can be replaced with a temporary failure", async () => {
+  const first = Promise.withResolvers();
+  const retry = Promise.resolve({ activeMinutes: 1 });
+  const forwarded = [];
+  const invoke = (...args) => {
+    forwarded.push(args);
+    return forwarded.length === 1 ? first.promise : retry;
+  };
+  const core = { invoke };
+  const hold = installActivity({ __TAURI__: { core } });
+  const args = ["pattern_activity", { id: "5", index: 38 }];
+  const pending = core.invoke(...args);
+  assert(!hold.release(true));
+  first.resolve({ activeMinutes: 1 });
+  await first.promise;
+  assert(hold.ready());
+  assert(hold.release(true));
+  await assert.rejects(pending, { kind: "retryable", message: /\S/ });
+  assert(!hold.release(true));
+  assert.equal(core.invoke(...args), retry);
+  assert.deepEqual(forwarded, [args, args]);
+  assert(hold.restore());
+  assert.equal(core.invoke, invoke);
+});
+
 test("cleanup releases activity even if the driver fails before the native reply", async () => {
   for (const early of [true, false]) {
     const { promise, resolve } = Promise.withResolvers();
@@ -3000,6 +3027,7 @@ test("frequency input has two distinct leaders and a CRLF on the first cut", () 
   }
   assert.deepEqual(scoped, ["Current", "Minute", "Minute", "Global"]);
   assert.equal(counts.size, 43);
+  assert.equal([...counts.keys()][38], "Other39");
   assert.equal([...counts.keys()][39], "Global");
   assert.equal([...counts.keys()][42], "Peer");
   assert.deepEqual(
@@ -3154,12 +3182,109 @@ test("whole-file jump verifies tied group, focused row and retained last sample"
     });
   for (const change of [
     { focused: false },
+    { minute: ["1970-01-01 00:03"] },
+    { selected: [18] },
     { hex: "false" },
     { sample: first.sample },
     { sampleRange: first.sampleRange },
     { text: first.text },
+    { mark: last.mark.slice(3) },
   ])
     assert.throws(() => verifyGlobal({ ...last, ...change }, "repeat"), {
       code: "ERR_ASSERTION",
     });
+});
+
+test("return after retry requires the same group, exact evidence and no extra reads", () => {
+  const rows = Array(20)
+    .fill(null)
+    .with(18, ["orders.Other39", "orderId=30", "1"]);
+  const state = {
+    compact: true,
+    minute: [],
+    page: "21–40 / 43",
+    selected: [18],
+    rows,
+    focused: true,
+    sample: "首个样本",
+    sampleRange: "样本行 40–40 · 字节 [10591, 10656)",
+    hex: "false",
+    range: "本段字节 [10591, 11544)",
+    text: frequencyFixture.toString("utf8", 10591),
+    mark: frequencyFixture.toString("utf8", 10591, 10656),
+  };
+  const group = { id: "5", index: 38 };
+  const activity = { cmd: "pattern_activity", ...group };
+  const page = { cmd: "source_page", ...group, sample: "first", page: 0 };
+  const calls = [activity, page, activity];
+  verifyActivityReturn(state, calls);
+  verifyActivityReturn(state, [page, activity, activity]);
+  for (const change of [
+    { compact: false },
+    { minute: ["1970-01-01 00:17"] },
+    { page: "1–20 / 43" },
+    { selected: [19] },
+    { rows: rows.with(18, ["orders.Other38", "orderId=30", "1"]) },
+    { focused: false },
+    { sample: "末个样本" },
+    { sampleRange: "样本行 41–41 · 字节 [10656, 10720)" },
+    { hex: "true" },
+    { range: "本段字节 [10656, 11544)" },
+    { text: state.text.slice(0, -1) },
+    { mark: state.mark.slice(0, -1) },
+  ])
+    assert.throws(
+      () => verifyActivityReturn({ ...state, ...change }, calls),
+      assert.AssertionError,
+    );
+  for (const wrong of [
+    [activity, page],
+    [activity, activity, page],
+    [...calls, page],
+    [...calls, activity],
+    calls.map((c) => ({ ...c, id: "" })),
+    calls.map((c) => ({ ...c, id: 5 })),
+    calls.map((c) => ({ ...c, index: 39 })),
+    calls.with(2, { ...activity, id: "6" }),
+    calls.with(1, { ...page, id: "6" }),
+    calls.with(1, { ...page, sample: "last" }),
+    calls.with(1, { ...page, page: 1 }),
+  ])
+    assert.throws(
+      () => verifyActivityReturn(state, wrong),
+      assert.AssertionError,
+    );
+});
+
+test("lookup and Right move focus from the located minute to its first scoped row", () => {
+  const rows = Array(20)
+    .fill(null)
+    .with(0, ["orders.Minute", "orderId=11", "1 / 3"]);
+  for (const atMinute of [true, false]) {
+    const state = {
+      compact: true,
+      minute: ["1970-01-01 00:17"],
+      page: "1–20 / 40",
+      selected: [],
+      rows,
+      minuteFocus: atMinute,
+      entryFocus: !atMinute,
+    };
+    verifyLocated(state, atMinute);
+    for (const change of [
+      { compact: false },
+      { minute: ["1970-01-01 00:03"] },
+      { page: "1–20 / 43" },
+      { selected: [0] },
+      { rows: rows.slice(0, -1) },
+      { rows: rows.with(0, ["orders.Minute", "orderId=11", "2 / 3"]) },
+      { text: "" },
+      { minuteFocus: !atMinute },
+      { entryFocus: atMinute },
+    ])
+      assert.throws(
+        () => verifyLocated({ ...state, ...change }, atMinute),
+        assert.AssertionError,
+      );
+  }
 });

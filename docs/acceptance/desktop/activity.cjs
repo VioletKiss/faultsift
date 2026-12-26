@@ -20,15 +20,18 @@ function holdActivity(win, installInvoke) {
     return result.then((value) => {
       // The driver may have already left the scenario after a failed check.
       if (restored) return value;
-      return new Promise((resolve) => {
-        resume = () => resolve(value);
+      return new Promise((resolve, reject) => {
+        resume = (fail) => {
+          if (fail) reject({ kind: "retryable", message: "测试临时读取失败" });
+          else resolve(value);
+        };
       });
     });
   });
 
-  function release() {
+  function release(fail = false) {
     if (!resume) return false;
-    resume();
+    resume(fail);
     resume = undefined;
     return true;
   }
