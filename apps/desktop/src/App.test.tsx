@@ -10855,6 +10855,102 @@ describe("desktop investigation", () => {
     expect(screen.getByRole("heading", { name })).toHaveFocus();
   });
 
+  function observePendingName() {
+    let resize: () => void;
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+    vi.stubGlobal("ResizeObserver", function (callback: () => void) {
+      resize = callback;
+      return { observe, disconnect };
+    });
+    function fit(label: HTMLElement, width: number) {
+      Object.defineProperties(label, {
+        clientWidth: { configurable: true, value: width },
+        scrollWidth: { configurable: true, value: 720 },
+      });
+      act(() => resize?.());
+    }
+    return { observe, disconnect, fit };
+  }
+
+  it.each(["ltr", "rtl"])(
+    "inspects the clipped pending name locally across samples and resizes (%s)",
+    async (direction) => {
+      vi.useFakeTimers();
+      const { observe, disconnect, fit } = observePendingName();
+      const result = deferred<null>();
+      const rtl = direction === "rtl";
+      const name = (rtl ? "ملف" : "订单").repeat(32) + "-2.log";
+      bridge((cmd, args) => {
+        if (cmd === "open_log") return result.promise;
+        if (cmd === "open_progress")
+          return args.includeName
+            ? { scanned: "1", total: "2", name }
+            : { scanned: "2", total: "2" };
+      });
+      render(<App />);
+      await act(async () => openFile());
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      const label = within(screen.getByRole("status")).getByTitle(name);
+      const cancel = screen.getByRole("button", { name: "取消" });
+      label.style.direction = direction;
+      fit(label, 720);
+      expect(label.tabIndex).toBe(-1);
+      fit(label, 120);
+      expect(label.tabIndex).toBe(0);
+      expect(observe).toHaveBeenCalledWith(label);
+      expect(label).toHaveAccessibleName(name);
+      expect(label.getAttribute("aria-keyshortcuts")?.split(" ")).toEqual(
+        expect.arrayContaining(["ArrowLeft", "ArrowRight", "Home", "End"]),
+      );
+      expect(cancel).toHaveFocus();
+      label.focus();
+      const press = (key: string, options?: KeyboardEventInit) =>
+        fireEvent.keyDown(label, { key, ...options });
+      const offset = () => label.scrollLeft * (rtl ? -1 : 1);
+      expect(press(rtl ? "ArrowLeft" : "ArrowRight")).toBe(false);
+      const step = offset();
+      expect(step).toBeGreaterThan(0);
+      expect(step).toBeLessThan(label.clientWidth);
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      expect(screen.getByRole("status")).toHaveTextContent("正在整理");
+      expect(label).toHaveFocus();
+      expect(offset()).toBe(step);
+      for (const flag of [
+        "ctrlKey",
+        "altKey",
+        "shiftKey",
+        "metaKey",
+        "isComposing",
+      ]) {
+        expect(press("End", { [flag]: true })).toBe(true);
+      }
+      expect(press("Tab")).toBe(true);
+      expect(offset()).toBe(step);
+      expect(press(rtl ? "ArrowRight" : "ArrowLeft")).toBe(false);
+      expect(offset()).toBeLessThan(step);
+      expect(press("End")).toBe(false);
+      expect(offset()).toBeGreaterThanOrEqual(
+        label.scrollWidth - label.clientWidth,
+      );
+      expect(press("Home")).toBe(false);
+      expect(label.scrollLeft).toBe(0);
+      press("End");
+      cancel.focus();
+      expect(label.scrollLeft).toBe(0);
+      label.focus();
+      fit(label, 720);
+      expect(label.tabIndex).toBe(-1);
+      expect(label).toHaveFocus();
+      expect(press("End")).toBe(true);
+      expect(disconnect).not.toHaveBeenCalled();
+      await act(async () => result.resolve(null));
+      expect(label).not.toBeInTheDocument();
+      expect(disconnect).toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
+    },
+  );
+
   async function checkBasename(
     name: string,
     visible: string,
@@ -11147,6 +11243,53 @@ describe("desktop investigation", () => {
       fireEvent.keyDown(document.activeElement!, { ctrlKey: true, key: "o" });
     return { pane, marker, status, sticky, shift, result, open, invoke };
   }
+
+  it("protects the retained byte while inspecting a clipped pending name during cancellation", async () => {
+    const { pane, open, invoke, result, status, sticky } =
+      await replacementByte(95);
+    const { fit } = observePendingName();
+    const suffix = "a".repeat(160) + "-1.log";
+    const name = "日志  " + suffix;
+    await act(async () => open());
+    invoke.mockResolvedValueOnce({ scanned: "1", total: "2", name });
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    const label = screen.getByTitle("空白标记 日志〔空格×2〕" + suffix);
+    fit(label, 120);
+    const cancel = screen.getByRole("button", { name: "取消" });
+    const tab = { key: "Tab" };
+    const back = { ...tab, shiftKey: true };
+    const inspect = vi.spyOn(label, "focus");
+    expect(fireEvent.keyDown(cancel, tab)).toBe(true);
+    expect(fireEvent.keyDown(cancel, { ...back, ctrlKey: true })).toBe(true);
+    expect(fireEvent.keyDown(cancel, back)).toBe(false);
+    expect(inspect).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+    inspect.mockRestore();
+    expect(label).toHaveFocus();
+    expect(fireEvent.keyDown(label, back)).toBe(true);
+    expect(fireEvent.keyDown(label, tab)).toBe(false);
+    expect(cancel).toHaveFocus();
+    fireEvent.click(cancel);
+    expect(cancel).toBeDisabled();
+    label.focus();
+    expect(fireEvent.keyDown(label, tab)).toBe(true);
+    await act(async () => fireEvent.keyDown(label, { key: "End" }));
+    expect(cancel).toBeEnabled();
+    expect(label).toHaveFocus();
+    expect(label.scrollLeft).toBeGreaterThan(0);
+    expect(status.getBoundingClientRect().top).toBeGreaterThanOrEqual(sticky());
+    expect(fireEvent.keyDown(label, tab)).toBe(false);
+    expect(cancel).toHaveFocus();
+    expect(label.scrollLeft).toBe(0);
+    invoke.mockResolvedValueOnce(undefined);
+    await act(async () => fireEvent.click(cancel));
+    label.focus();
+    const focus = vi.spyOn(pane, "focus");
+    await act(async () => result.resolve(null));
+    expect(pane).toHaveFocus();
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    focus.mockRestore();
+    expect(status.getBoundingClientRect().top).toBe(95);
+  });
 
   it.each(["registration", "failure only", "last row"])(
     "keeps the byte readout clear of replacement feedback (%s)",

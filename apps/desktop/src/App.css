@@ -223,6 +223,13 @@ html:has(.replacement-progress [role="alert"]) {
   text-overflow: ellipsis;
   font-size: 0.9rem;
 }
+.pending-name:focus {
+  text-overflow: clip;
+}
+.pending-name:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 .scan-label span {
   overflow-wrap: anywhere;
   font-size: 0.9rem;

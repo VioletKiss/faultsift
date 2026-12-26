@@ -150,12 +150,13 @@ export default function App() {
       ) {
         const { readout } = registered;
         const button = cancelButton.current;
+        const banner = button?.parentElement;
         readout?.fit();
         button?.focus({ preventScroll: doc !== null });
         return () => {
           const active = document.activeElement;
           start.preserveScroll = readout?.restore(
-            active === button || active === document.body,
+            active === document.body || !!banner?.contains(active),
           );
         };
       }

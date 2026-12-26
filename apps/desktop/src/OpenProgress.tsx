@@ -1,4 +1,5 @@
 import {
+  type KeyboardEvent,
   type RefObject,
   useEffect,
   useLayoutEffect,
@@ -10,6 +11,74 @@ import { progressFilename } from "./direction";
 import { preventRepeatedEnter } from "./useNavigationInput";
 
 const pollMs = 200;
+
+function localKey(event: KeyboardEvent) {
+  return (
+    !event.defaultPrevented &&
+    !event.nativeEvent.isComposing &&
+    !event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey
+  );
+}
+
+function PendingName({ name }: { name: string }) {
+  const label = useRef<HTMLElement>(null);
+  const [clipped, setClipped] = useState(false);
+
+  // The available width changes with the phase and exact byte counts.
+  // Observe the label itself so unchanged samples do not force layout.
+  useLayoutEffect(() => {
+    const el = label.current!;
+    const measure = () => setClipped(el.scrollWidth > el.clientWidth);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [name]);
+
+  return (
+    <bdi
+      ref={label}
+      className="pending-name"
+      title={name}
+      tabIndex={clipped ? 0 : -1}
+      role={clipped ? "group" : undefined}
+      aria-label={clipped ? name : undefined}
+      aria-keyshortcuts={clipped ? "ArrowLeft ArrowRight Home End" : undefined}
+      onBlur={(event) => {
+        event.currentTarget.scrollLeft = 0;
+      }}
+      onKeyDown={(event) => {
+        if (!clipped || event.shiftKey || !localKey(event)) return;
+        const el = event.currentTarget;
+        switch (event.key) {
+          case "Home":
+            el.scrollLeft = 0;
+            break;
+          case "End":
+            el.scrollLeft =
+              getComputedStyle(el).direction === "rtl"
+                ? -el.scrollWidth
+                : el.scrollWidth;
+            break;
+          case "ArrowLeft":
+          case "ArrowRight":
+            el.scrollLeft +=
+              (event.key === "ArrowLeft" ? -1 : 1) *
+              Math.ceil(el.clientWidth / 2);
+            break;
+          default:
+            return;
+        }
+        event.preventDefault();
+      }}
+    >
+      {name}
+    </bdi>
+  );
+}
 
 // A keyed instance lives exactly as long as its registered open request.
 export function OpenProgress({
@@ -34,7 +103,10 @@ export function OpenProgress({
     // would move the retained evidence when cancellation fails.
     if (!error) return;
     const focused = document.activeElement;
-    if (focused === cancelButton.current || focused === document.body)
+    if (
+      focused === document.body ||
+      cancelButton.current?.parentElement?.contains(focused)
+    )
       onCancelFailure?.();
     if (focused === document.body)
       cancelButton.current?.focus({ preventScroll: replacing });
@@ -82,6 +154,21 @@ export function OpenProgress({
     }
   }
 
+  // Native Tab can scroll the document behind a sticky banner. Only
+  // handle movement between its two controls, never Tab out of it.
+  function tabWithinBanner(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key !== "Tab" || !localKey(event)) return;
+    const label =
+      event.currentTarget.querySelector<HTMLElement>(".pending-name");
+    const button = cancelButton.current;
+    if (!label || !button || button.disabled) return;
+    if (event.shiftKey) {
+      if (event.target !== button || label.tabIndex < 0) return;
+    } else if (event.target !== label) return;
+    event.preventDefault();
+    (event.shiftKey ? label : button).focus({ preventScroll: true });
+  }
+
   const scanned = BigInt(sample?.scanned ?? 0);
   const total = BigInt(sample?.total ?? 0);
   const percent = total ? Number((scanned * 1000n) / total) / 10 : null;
@@ -94,7 +181,11 @@ export function OpenProgress({
         : "正在扫描日志";
   const feedback = (
     <>
-      <div className="banner open-progress" role="status">
+      <div
+        className="banner open-progress"
+        role="status"
+        onKeyDown={replacing ? tabWithinBanner : undefined}
+      >
         <div className="scan">
           <div className="scan-label">
             <div className="scan-heading">
@@ -102,11 +193,7 @@ export function OpenProgress({
                 {replacing && "新文件 · "}
                 {phase}
               </strong>
-              {filename && (
-                <bdi className="pending-name" title={filename}>
-                  {filename}
-                </bdi>
-              )}
+              {filename && <PendingName name={filename} />}
             </div>
             {sample && (
               <span aria-live="off">
