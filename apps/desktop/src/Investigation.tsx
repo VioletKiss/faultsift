@@ -233,6 +233,10 @@ function PageJump({
     </>
   );
 }
+function headingVisible(heading?: Element | null) {
+  const box = heading?.getBoundingClientRect();
+  return box && box.bottom >= 0 && box.top < window.innerHeight;
+}
 function usePageTurn(
   heading: RefObject<HTMLHeadingElement | null>,
   page: number,
@@ -246,7 +250,7 @@ function usePageTurn(
   const retryButton = useRef<HTMLButtonElement>(null);
   const pending = useRef<
     | (TimelinePosition & {
-        destination: -1 | 1 | "entry" | "frequent" | "jump";
+        destination: -1 | 1 | "entry" | "minute" | "frequent" | "jump";
       })
     | null
   >(null);
@@ -262,7 +266,10 @@ function usePageTurn(
     if (current && !data && !error) return;
     const panel = heading.current?.closest("section");
     if (panel) panel.style.minHeight = "";
-    if (!current) {
+    if (
+      !current ||
+      (target.destination === "minute" && !headingVisible(heading.current))
+    ) {
       pending.current = null;
       return;
     }
@@ -279,7 +286,7 @@ function usePageTurn(
     // its own row once the page arrives.
     if (target.destination === "jump" || target.destination === "frequent")
       return;
-    if (target.destination === "entry") {
+    if (target.destination === "entry" || target.destination === "minute") {
       // ResultRows has exactly one tab stop, preferring the selected row.
       const entry = panel?.querySelector<HTMLButtonElement>(
         '.rows button[tabindex="0"]',
@@ -297,8 +304,14 @@ function usePageTurn(
     range,
     retryButton,
     leaveHeading() {
-      // Escape from the reader can return to this heading during a read.
-      if (pending.current?.destination === "entry") pending.current = null;
+      // Re-entering a heading is a new action, even during the same read.
+      const destination = pending.current?.destination;
+      if (destination === "entry" || destination === "minute")
+        pending.current = null;
+    },
+    locateMinute(page: number, bucket: number) {
+      pending.current = { page, bucket, destination: "minute" };
+      focusAndReveal(heading.current);
     },
     jump(page: number, bucket: number | null) {
       pending.current = { page, bucket, destination: "jump" };
@@ -610,13 +623,11 @@ function revealRow(row: HTMLButtonElement | null, origin?: MinuteOrigin) {
   if (origin === "reader") {
     // The heading and row can be more than a window apart. Scroll only
     // as far as needed to keep the scoped pattern alongside the minute.
-    const heading = panel?.querySelector("h2:focus")?.getBoundingClientRect();
-    if (heading && heading.bottom >= 0 && heading.top < window.innerHeight)
-      focusAndReveal(row);
+    if (headingVisible(panel?.querySelector("h2:focus"))) focusAndReveal(row);
   } else if (
     origin
       ? revealStepControl(origin)
-      : panel?.querySelector(".peaks button:focus, h2:focus")
+      : panel?.querySelector(".peaks button:focus, .patterns h2:focus")
   ) {
     row.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }
@@ -791,7 +802,7 @@ function TimelinePanel({
     >
       <header>
         <div>
-          <h2 tabIndex={-1} ref={heading}>
+          <h2 tabIndex={-1} ref={heading} onBlur={turn.leaveHeading}>
             事件时间线
           </h2>
           <p>每分钟 · {doc.utc ? "UTC" : "日志本地时间"}</p>
@@ -829,9 +840,12 @@ function TimelinePanel({
           selected={selected}
           invalidate={invalidate}
           locate={(target) => {
-            heading.current?.focus({ preventScroll: true });
-            if (target.start === selected) revealRow(selectedRow.current);
-            else select(target.start, target.page);
+            if (target.start === selected) {
+              focusAndReveal(selectedRow.current);
+              return;
+            }
+            turn.locateMinute(target.page, target.start);
+            select(target.start, target.page);
           }}
         />
       )}

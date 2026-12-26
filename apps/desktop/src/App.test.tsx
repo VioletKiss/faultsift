@@ -7290,12 +7290,23 @@ describe("desktop investigation", () => {
     previous: null,
     next: null,
   });
-  async function openLocator(lookup: (start: number) => unknown, utc = false) {
-    const invoke = bridge((cmd, args) => {
+  async function openLocator(
+    lookup: (start: number) => unknown,
+    utc = false,
+    beforeLastPage?: () => Promise<void>,
+  ) {
+    const invoke = bridge(async (cmd, args) => {
       if (cmd === "open_log") return { ...doc, utc };
       if (cmd === "timeline_page") {
-        const { start } = [earlier, later, distant][Number(args.page)];
-        return { total: 33, rows: [{ ...timeline.rows[0], start }] };
+        if (args.page === distant.page) await beforeLastPage?.();
+        const starts = [[earlier.start], [later.start], [1740, distant.start]];
+        return {
+          total: 34,
+          rows: starts[Number(args.page)].map((start) => ({
+            ...timeline.rows[0],
+            start,
+          })),
+        };
       }
       if (cmd === "locate_minute") return lookup(Number(args.start));
       if (cmd === "pattern_page") return patterns;
@@ -7414,18 +7425,24 @@ describe("desktop investigation", () => {
           : { exact: null, previous: earlier, next: later },
       true,
     );
-    const heading = screen.getByRole("heading", { name: "事件时间线" });
     submit("1969-12-31T23:59");
-    await screen.findByRole("button", {
+    const selected = await screen.findByRole("button", {
       name: /^1969-12-31 23:59/,
       pressed: true,
     });
-    expect(heading).toHaveFocus();
+    expect(selected).toHaveFocus();
+    expectFreshEnter(selected);
     expect(requests("locate_minute")).toEqual([{ id: doc.id, start: -60 }]);
-    fireEvent.click(
-      await screen.findByRole("button", { name: /orders.Service/ }),
-    );
+    const scoped = await screen.findByRole("button", {
+      name: /orders.Service/,
+    });
+    fireEvent.keyDown(selected, { key: "ArrowRight" });
+    expect(scoped).toHaveFocus();
+    fireEvent.keyDown(scoped, { key: "ArrowLeft" });
+    expect(selected).toHaveFocus();
+    fireEvent.click(scoped);
     const source = await screen.findByLabelText("日志原文");
+    fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
     submit("2025-02-29 00:00");
     expect(screen.getByRole("alert")).toBeVisible();
     expect(requests("locate_minute")).toHaveLength(1);
@@ -7433,7 +7450,9 @@ describe("desktop investigation", () => {
     expect(field()).toHaveValue("1969-12-31 23:59");
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "定位" }));
-    await waitFor(() => expect(heading).toHaveFocus());
+    await waitFor(() => expect(selected).toHaveFocus());
+    expect(scoped).toHaveAttribute("aria-pressed", "true");
+    expect(source).toHaveTextContent("41");
     submit("1970-01-01 00:00");
     expect(await screen.findByText("该分钟没有时间线记录")).toBeVisible();
     expect(
@@ -7446,11 +7465,11 @@ describe("desktop investigation", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "后一个 1970-01-01 00:01" }),
     );
-    await screen.findByRole("button", {
+    const next = await screen.findByRole("button", {
       name: /^1970-01-01 00:01/,
       pressed: true,
     });
-    expect(heading).toHaveFocus();
+    expect(next).toHaveFocus();
     expect(screen.queryByLabelText("日志原文")).toBeNull();
     expect(requests("pattern_page")[2]).toEqual({
       id: doc.id,
@@ -7472,12 +7491,59 @@ describe("desktop investigation", () => {
     expect(screen.queryByRole("button", { name: /^后一个/ })).toBeNull();
     expect(requests("timeline_page")).toHaveLength(1);
     fireEvent.click(previous);
-    await screen.findByRole("button", {
+    expect(screen.getByRole("heading", { name: "事件时间线" })).toHaveFocus();
+    const row = await screen.findByRole("button", {
       name: /^1970-01-01 00:30/,
       pressed: true,
     });
-    expect(screen.getByRole("heading", { name: "事件时间线" })).toHaveFocus();
+    expect(row).toHaveFocus();
   });
+
+  it.each(["stay", "retry", "leave", "return", "scroll"])(
+    "respects focus while loading a located minute beyond the first row (%s)",
+    async (action) => {
+      const page = deferred<void>();
+      let attempts = 0;
+      const { submit, requests } = await openLocator(
+        () => hit(distant),
+        false,
+        async () => {
+          await page.promise;
+          if (++attempts === 1 && action === "retry") throw temporary;
+        },
+      );
+      submit("1970-01-01 00:30");
+      const heading = screen.getByRole("heading", { name: "事件时间线" });
+      await waitFor(() => expect(heading).toHaveFocus());
+      const close = screen.getByRole("button", { name: "关闭文件" });
+      if (action === "leave" || action === "return") act(() => close.focus());
+      if (action === "return") act(() => heading.focus());
+      if (action === "scroll")
+        heading.getBoundingClientRect = () => new DOMRect(0, -100, 200, 20);
+      await act(async () => page.resolve());
+      if (action === "retry") {
+        const retry = await screen.findByRole("button", {
+          name: "重试读取时间线",
+        });
+        expect(retry).toHaveFocus();
+        expectFreshEnter(retry);
+        fireEvent.click(retry);
+        expect(heading).toHaveFocus();
+      }
+      const row = await screen.findByRole("button", {
+        name: /^1970-01-01 00:30/,
+        pressed: true,
+      });
+      if (action === "leave") expect(close).toHaveFocus();
+      else if (action === "return" || action === "scroll")
+        expect(heading).toHaveFocus();
+      else expect(row).toHaveFocus();
+      expect(requests("timeline_page").map((a) => a.page)).toEqual(
+        action === "retry" ? [0, 2, 2] : [0, 2],
+      );
+      expect(requests("locate_minute")).toHaveLength(1);
+    },
+  );
 
   it("guards a completed minute lookup and its gap options against held Enter", async () => {
     const { field, submit, requests } = await openLocator(() => ({
