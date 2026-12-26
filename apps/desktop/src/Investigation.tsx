@@ -1215,7 +1215,9 @@ function PatternPanel({
   const data = res.data;
   const hints = useMemo(() => exceptionHints(data?.rows ?? []), [data]);
   const turn = usePageTurn(heading, page, bucket, res);
-  const frequent = data?.mostFrequent;
+  const frequent =
+    data && (bucket === null ? doc.globalMostFrequent : data.mostFrequent);
+  const scope = bucket === null ? "全文件" : "本分钟";
   const pending = useRef<{
     position: TimelinePosition;
     page: number;
@@ -1284,18 +1286,18 @@ function PatternPanel({
             <span aria-hidden="true">←</span> 返回分钟
           </button>
         )}
-        {bucket !== null && frequent && (
+        {frequent && (
           <button
             className="frequent-pattern"
             onClick={locateFrequent}
             title={
               frequent.tied
-                ? "本分钟有多个模式并列出现最多，按列表顺序定位第一个"
-                : "定位本分钟出现次数最多的故障模式"
+                ? `${scope}有多个模式并列出现最多，按列表顺序定位第一个`
+                : `定位${scope}出现次数最多的故障模式`
             }
           >
-            {frequent.tied ? "定位并列最高频" : "定位最高频"} ·{" "}
-            {number(frequent.count)} 次
+            定位{bucket === null && "全文件"}
+            {frequent.tied && "并列"}最高频 · {number(frequent.count)} 次
           </button>
         )}
       </header>

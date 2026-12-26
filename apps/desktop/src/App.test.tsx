@@ -37,6 +37,7 @@ const doc: Summary = {
   errorPeak: null,
   warnPeak: null,
   patternPeak: null,
+  globalMostFrequent: null,
 };
 const group = {
   index: 0,
@@ -7670,7 +7671,10 @@ describe("desktop investigation", () => {
     ]);
   });
 
-  async function openFrequencyFixture(readTarget?: () => Promise<void>) {
+  async function openFrequencyFixture(
+    readTarget?: () => Promise<void>,
+    globalMostFrequent: Summary["globalMostFrequent"] = null,
+  ) {
     const huge = "9007199254740993";
     const common = { ...group, global: "9007199254740999" };
     const leader = {
@@ -7681,8 +7685,9 @@ describe("desktop investigation", () => {
     };
     const tied = { ...group, index: 80, logger: "other.Worker", count: "3" };
     const first = { ...group, index: 75, logger: "events.Queue" };
+    const groups = globalMostFrequent ? 82 : 81;
     const invoke = bridge(async (cmd, args) => {
-      if (cmd === "open_log") return { ...doc, groups: 81 };
+      if (cmd === "open_log") return { ...doc, groups, globalMostFrequent };
       if (cmd === "timeline_page")
         return {
           total: 2,
@@ -7697,8 +7702,21 @@ describe("desktop investigation", () => {
           ],
         };
       if (cmd === "pattern_page") {
+        if (args.bucket === null && args.page === 4 && globalMostFrequent) {
+          await readTarget?.();
+          const count = globalMostFrequent.count;
+          const row = {
+            ...group,
+            index: 81,
+            logger: "untimed.Worker",
+            firstMinute: null,
+            count,
+            global: count,
+          };
+          return { total: groups, rows: [tied, row], mostFrequent: null };
+        }
         if (args.bucket === null)
-          return { rows: [common], total: 81, mostFrequent: null };
+          return { rows: [common], total: groups, mostFrequent: null };
         if (args.bucket === 60)
           return {
             total: 3,
@@ -7713,6 +7731,12 @@ describe("desktop investigation", () => {
           mostFrequent: { index: 79, count: huge, page: 2, tied: false },
         };
       }
+      if (cmd === "pattern_activity" && args.index === 81 && globalMostFrequent)
+        return {
+          activeMinutes: 0,
+          untimed: globalMostFrequent.count,
+          range: null,
+        };
       if (cmd === "pattern_activity") return activity;
       if (cmd === "pattern_neighbors") return neighbors;
       if (cmd === "source_page")
@@ -7721,7 +7745,8 @@ describe("desktop investigation", () => {
     render(<App />);
     openFile();
     await screen.findByRole("button", { name: /orders.Service/ });
-    expect(screen.queryByRole("button", { name: /最高频/ })).toBeNull();
+    if (!globalMostFrequent)
+      expect(screen.queryByRole("button", { name: /最高频/ })).toBeNull();
     return invoke;
   }
 
@@ -8301,22 +8326,28 @@ describe("desktop investigation", () => {
     ]);
   });
 
-  it("focuses the first tied minute leader and preserves its last sample on a repeated jump", async () => {
-    const invoke = await openFrequencyFixture();
-    fireEvent.click(screen.getByRole("button", { name: /^1970-01-01 00:01/ }));
-    const jump = await screen.findByRole("button", {
-      name: "定位并列最高频 · 3 次",
-    });
+  async function checkTiedJump(
+    invoke: ReturnType<typeof bridge>,
+    name: string,
+    pages: number,
+  ) {
+    const jump = await screen.findByRole("button", { name });
     expect(jump.title).toContain("按列表顺序定位第一个");
     const row = screen.getByRole("button", { name: /payments.Worker/ });
+    const reveal = vi.fn();
+    row.scrollIntoView = reveal;
     jump.focus();
     fireEvent.click(jump);
     await screen.findByLabelText("日志原文");
     expect(row).toHaveFocus();
+    expect(reveal).toHaveBeenCalledWith({
+      block: "nearest",
+      inline: "nearest",
+    });
     expect(row).toHaveAttribute("aria-pressed", "true");
     expect(
       invoke.mock.calls.filter(([cmd]) => cmd === "pattern_page"),
-    ).toHaveLength(2);
+    ).toHaveLength(pages);
     fireEvent.click(screen.getByRole("button", { name: "末个样本" }));
     fireEvent.click(await screen.findByRole("button", { name: "十六进制" }));
     const source = screen.getByLabelText("日志原文");
@@ -8329,6 +8360,99 @@ describe("desktop investigation", () => {
     expect(screen.getByLabelText("日志原文")).toBe(source);
     expect(source.textContent).toBe("4c");
     expect(invoke).toHaveBeenCalledTimes(calls);
+  }
+
+  it("focuses the first tied minute leader and preserves its last sample on a repeated jump", async () => {
+    const invoke = await openFrequencyFixture();
+    fireEvent.click(screen.getByRole("button", { name: /^1970-01-01 00:01/ }));
+    await checkTiedJump(invoke, "定位并列最高频 · 3 次", 2);
+  });
+
+  it("focuses the first tied whole-file leader and preserves its last hex sample without paging", async () => {
+    const rows = [
+      { ...group, global: "1" },
+      { ...group, index: 1, logger: "payments.Worker", count: "3" },
+      { ...group, index: 2, logger: "other.Worker", count: "3" },
+    ];
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log")
+        return {
+          ...doc,
+          groups: 3,
+          globalMostFrequent: { index: 1, count: "3", page: 0, tied: true },
+        };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page")
+        return args.bucket === null
+          ? { total: 3, rows, mostFrequent: null }
+          : { total: 1, rows: [rows[0]], mostFrequent: null };
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page")
+        return { ...evidence, bytes: [args.sample === "last" ? 76 : 65] };
+    });
+    render(<App />);
+    openFile();
+    await checkTiedJump(invoke, "定位全文件并列最高频 · 3 次", 1);
+    fireEvent.click(resultRows("时间线分钟")[0]);
+    await screen.findByText("orders.Service");
+    expect(screen.queryByRole("button", { name: /最高频/ })).toBeNull();
+  });
+
+  it("isolates whole-file retries from a different minute leader and jumps directly to the untimed winner", async () => {
+    const late = deferred<void>();
+    let attempts = 0;
+    const invoke = await openFrequencyFixture(
+      async () => {
+        if (++attempts === 1) await late.promise;
+        else if (attempts === 2) throw temporary;
+      },
+      { index: 81, page: 4, count: "9007199254741001", tied: false },
+    );
+    const name = "定位全文件最高频 · 9,007,199,254,741,001 次";
+    const [minute] = resultRows("时间线分钟");
+    fireEvent.click(screen.getByRole("button", { name }));
+    expect(screen.queryByRole("button", { name })).toBeNull();
+    fireEvent.click(minute);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "定位并列最高频 · 3 次" }),
+    );
+    const source = await screen.findByLabelText("日志原文");
+    await act(async () => late.resolve());
+    expect(screen.queryByRole("button", { name })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /payments.Worker/, pressed: true }),
+    ).toHaveFocus();
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    fireEvent.click(minute);
+    fireEvent.click(await screen.findByRole("button", { name }));
+    const retry = await screen.findByRole("button", {
+      name: "重试读取故障模式",
+    });
+    expect(retry).toHaveFocus();
+    expect(screen.queryByRole("button", { name })).toBeNull();
+    fireEvent.click(retry);
+    await screen.findByLabelText("日志原文");
+    expect(
+      screen.getByRole("button", { name: /untimed.Worker/, pressed: true }),
+    ).toHaveFocus();
+    const reads = (command: string) =>
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === command)
+        .map(([, args]) => args);
+    expect(
+      reads("pattern_page").map(({ bucket, page }) => [bucket, page]),
+    ).toEqual([
+      [null, 0],
+      [null, 4],
+      [60, 0],
+      [null, 0],
+      [null, 4],
+      [null, 4],
+    ]);
+    expect(reads("source_page").map((args) => args.index)).toEqual([79, 81]);
+    expect(reads("pattern_activity").map((args) => args.index)).toEqual([
+      79, 81,
+    ]);
   });
 
   it.each(["leader", "number", "superseded"])(

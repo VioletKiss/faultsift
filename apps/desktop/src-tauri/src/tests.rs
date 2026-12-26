@@ -325,6 +325,56 @@ fn adjacent_minutes_distinguish_pattern_occurrences_from_distinct_groups() {
 }
 
 #[test]
+fn global_pattern_target_is_absent_without_competing_groups_and_a_repeat() {
+    for log in [
+        String::new(),
+        row(0, "a", "same").repeat(3),
+        row(0, "a", "one") + &row(0, "b", "two"),
+    ] {
+        let file = Fixture::new(log.as_bytes());
+        let summary = tauri::ipc::InvokeError::from(file.document().summary("1".into())).0;
+        assert!(summary.get("globalMostFrequent").unwrap().is_null());
+    }
+}
+
+#[test]
+fn global_pattern_target_includes_untimed_ties_and_survives_recovery() {
+    let mut log = row(1, "minute", "failed").repeat(2);
+    for n in 1..=40 {
+        let line = row(1, &format!("other{n}"), "failed");
+        if n == 20 {
+            log.push_str(&line.replace("1970-01-01", "1970-02-30").repeat(3));
+        } else {
+            log.push_str(&line);
+        }
+    }
+    log.push_str(&row(2, "other40", "failed").repeat(2));
+    let file = Fixture::new(log.as_bytes());
+    let sessions = Sessions::default();
+    sessions.begin("ui:1").unwrap();
+    sessions.start("ui:1").unwrap();
+    let summary = sessions.finish(Ok(Some(file.document()))).unwrap().unwrap();
+    let recovered = sessions.recover("ui:1", None).unwrap().unwrap();
+    for value in [summary, recovered] {
+        let summary = tauri::ipc::InvokeError::from(value).0;
+        let target = &summary["globalMostFrequent"];
+        assert_eq!(target["index"], 20);
+        assert_eq!(target["page"], 1);
+        assert_eq!(target["count"], "3");
+        assert_eq!(target["tied"], true);
+    }
+    let d = sessions.current("1").unwrap();
+    let page = tauri::ipc::InvokeError::from(d.groups(None, 1).unwrap()).0;
+    assert_eq!(page["rows"][0]["logger"], "other20");
+    assert_eq!(page["rows"][0]["count"], "3");
+    assert!(page["mostFrequent"].is_null());
+    let minute = tauri::ipc::InvokeError::from(d.groups(Some(60), 0).unwrap()).0;
+    assert_eq!(minute["mostFrequent"]["index"], 0);
+    assert_eq!(minute["mostFrequent"]["count"], "2");
+    assert_eq!(minute["mostFrequent"]["tied"], false);
+}
+
+#[test]
 fn most_frequent_uses_minute_counts_and_keeps_the_first_of_a_cross_page_tie() {
     let mut log = row(1, "global", "failed").repeat(5);
     log.push_str(&row(0, "global", "failed"));

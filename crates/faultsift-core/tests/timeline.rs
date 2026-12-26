@@ -293,6 +293,31 @@ fn frequent_pattern_keeps_the_first_exact_maximum_and_resets_an_earlier_tie() {
 }
 
 #[test]
+fn whole_file_maximum_includes_untimed_groups_and_keeps_file_order() {
+    let winner = |raw: &str| {
+        let file = Fixture::bytes(raw.as_bytes());
+        let t = build_timeline(file.snapshot(), CLASSIC, options(64, 1, 2), &|| false).unwrap();
+        FrequentPattern::in_file(t.patterns())
+    };
+    let expected = |group_index, occurrences, tied| {
+        Some(FrequentPattern {
+            group_index,
+            position: group_index,
+            occurrences,
+            tied,
+        })
+    };
+    let a = classic("1970-01-01 00:00:00.000", "WARN", "A", "failed");
+    let b = classic("1970-02-30 00:00:00.000", "ERROR", "B", "failed");
+    let c = classic("1970-01-01 00:00:00.000", "ERROR", "C", "failed");
+    assert_eq!(winner(""), None);
+    assert_eq!(winner(&a.repeat(2)), expected(0, 2, false));
+    assert_eq!(winner(&format!("{a}{c}")), expected(0, 1, true));
+    assert_eq!(winner(&format!("{a}{c}{b}{b}")), expected(2, 2, false));
+    assert_eq!(winner(&format!("{a}{b}{c}{c}{b}")), expected(1, 2, true));
+}
+
+#[test]
 fn pattern_neighbors_require_an_exact_pair_and_skip_other_groups_and_gaps() {
     let raw = [
         classic("1970-01-01 00:01:00.000", "WARN", "other", "x"),

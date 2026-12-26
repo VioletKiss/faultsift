@@ -108,36 +108,48 @@ pub struct PatternBucket {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrequentPattern {
     pub group_index: usize,
-    /// Zero-based position within the bucket's group order.
+    /// Zero-based position in scope. For the whole file this equals `group_index`.
     pub position: usize,
     pub occurrences: u64,
     pub tied: bool,
 }
 impl FrequentPattern {
+    /// First maximum in file order, including untimed occurrences. Empty sets return None.
+    pub fn in_file(patterns: &PatternSet) -> Option<Self> {
+        let mut best = None;
+        for (index, group) in patterns.groups(0..patterns.len())?.enumerate() {
+            Self::consider(&mut best, index, index, group.count);
+        }
+        best
+    }
+
     /// First maximum in a single bucket from [`Timeline::pattern_buckets`].
     /// Returns None for empty input or rows spanning multiple buckets.
     pub fn in_bucket(rows: &[PatternBucket]) -> Option<Self> {
-        let mut best = rows.first()?;
-        let mut position = 0;
-        let mut tied = false;
-        for (i, row) in rows.iter().enumerate().skip(1) {
-            if row.start_second != best.start_second {
+        let start = rows.first()?.start_second;
+        let mut best = None;
+        for (position, row) in rows.iter().enumerate() {
+            if row.start_second != start {
                 return None;
             }
-            if row.occurrences > best.occurrences {
-                best = row;
-                position = i;
-                tied = false;
-            } else if row.occurrences == best.occurrences {
-                tied = true;
+            Self::consider(&mut best, row.group_index, position, row.occurrences);
+        }
+        best
+    }
+
+    fn consider(best: &mut Option<Self>, group_index: usize, position: usize, occurrences: u64) {
+        match best {
+            Some(current) if occurrences < current.occurrences => {}
+            Some(current) if occurrences == current.occurrences => current.tied = true,
+            _ => {
+                *best = Some(Self {
+                    group_index,
+                    position,
+                    occurrences,
+                    tied: false,
+                });
             }
         }
-        Some(Self {
-            group_index: best.group_index,
-            position,
-            occurrences: best.occurrences,
-            tied,
-        })
     }
 }
 /// Whole-snapshot activity for one group. Gaps do not count as active buckets.

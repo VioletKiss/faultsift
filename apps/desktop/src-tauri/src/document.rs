@@ -68,6 +68,7 @@ pub(crate) struct Summary {
     error_peak: Option<Peak>,
     warn_peak: Option<Peak>,
     pattern_peak: Option<Peak>,
+    global_most_frequent: Option<MostFrequent>,
 }
 #[derive(Serialize)]
 struct UntimedSeries {
@@ -347,6 +348,7 @@ pub(crate) struct Document {
     snapshot: Arc<FileSnapshot>,
     timeline: Timeline,
     peaks: TimelinePeaks,
+    global_most_frequent: Option<FrequentPattern>,
     name: Arc<str>,
 }
 fn bounds(total: usize, page: usize, size: usize) -> Reply<std::ops::Range<usize>> {
@@ -394,6 +396,8 @@ impl Document {
         Ok(Self {
             snapshot,
             peaks: timeline.peaks(),
+            global_most_frequent: FrequentPattern::in_file(timeline.patterns())
+                .filter(|target| timeline.patterns().len() > 1 && target.occurrences > 1),
             timeline,
             name,
         })
@@ -426,6 +430,7 @@ impl Document {
             error_peak: self.peaks.severity.error.map(Peak::from),
             warn_peak: self.peaks.severity.warn.map(Peak::from),
             pattern_peak: self.peaks.pattern_events.map(Peak::from),
+            global_most_frequent: self.global_most_frequent.map(MostFrequent::from),
         }
     }
     pub fn buckets(&self, page: usize) -> Reply<Page<Bucket>> {
