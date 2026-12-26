@@ -757,6 +757,10 @@ html:has(.patterns) {
   min-width: 0;
   flex: 1 1 50%;
 }
+.pattern > span:has(.exception-primary) {
+  /* Leave room for the cause label and a qualified primary class. */
+  flex-basis: max(50%, 16rem);
+}
 .pattern strong,
 .pattern small {
   display: block;

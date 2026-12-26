@@ -1533,6 +1533,52 @@ describe("desktop investigation", () => {
     ).toHaveLength(1);
   });
 
+  it("keeps both exception hints and scoped counts on a single keyboard target", async () => {
+    const rows = ["api", "web"].map((name, index) => ({
+      ...group,
+      index,
+      count: index ? "1234" : "11",
+      global: index ? "5678" : "123",
+      exception: {
+        primary: { name: "app." + name + ".DispatchException", page: 0 },
+        cause: { name: "java.net.SocketTimeoutException", page: 0 },
+        partial: false,
+      },
+    }));
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return { ...doc, groups: rows.length };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return { total: 2, rows };
+      if (cmd === "pattern_neighbors") return neighbors;
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page") return evidence;
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /1970-01-01 00:01/ }),
+    );
+    const first = await screen.findByRole("button", {
+      name: /主异常 api\.DispatchException 11 \/ 123/,
+    });
+    const last = screen.getByRole("button", {
+      name: /主链最深原因 SocketTimeoutException 主异常 web\.DispatchException 1,234 \/ 5,678/,
+    });
+    const calls = invoke.mock.calls.length;
+    act(() => first.focus());
+    fireEvent.keyDown(first, { key: "End" });
+    expect(last).toHaveFocus();
+    expect(last).toHaveAttribute("tabindex", "0");
+    expect(first).toHaveAttribute("tabindex", "-1");
+    expect(invoke).toHaveBeenCalledTimes(calls);
+    fireEvent.keyDown(last, { key: "Enter", ctrlKey: true });
+    await screen.findByLabelText("日志原文");
+    expect(last).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByLabelText("模式异常信息")).toHaveTextContent(
+      "主异常 app.web.DispatchException",
+    );
+  });
+
   it("distinguishes a wrapper from a direct exception and leaves unrelated rows compact", async () => {
     const type = (name: string) => ({ name, page: 0 });
     const cause = type("app.Timeout");
