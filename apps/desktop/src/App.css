@@ -269,6 +269,7 @@ html:has(.replacement-progress [role="alert"]) {
 }
 .landing {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   flex: 1;
   padding: 36px;
@@ -286,7 +287,7 @@ html:has(.replacement-progress [role="alert"]) {
 .open-card h1 {
   font-size: 2.1rem;
 }
-.open-card p {
+.open-card > p {
   color: var(--muted);
   line-height: 1.8;
   margin: 8px 0 28px;
@@ -295,6 +296,15 @@ html:has(.replacement-progress [role="alert"]) {
   min-width: 200px;
 }
 @media (max-height: 610px) {
+  .landing:has(.profile-example[open]) {
+    padding-block: 12px;
+  }
+  .open-card:has(.profile-example[open]) {
+    padding-block: 20px;
+  }
+  .open-card:has(.profile-example[open]) .file-symbol {
+    display: none;
+  }
   /* Leave the whole alert in view when a scrolled reader is retired. */
   .banner.error ~ .landing {
     padding-block: 12px;
@@ -324,15 +334,55 @@ html:has(.replacement-progress [role="alert"]) {
 .file-symbol i:last-child {
   width: 48%;
 }
-.shortcut {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--muted);
+.open-help {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   border-top: 1px solid var(--line);
   padding-top: 17px;
   margin-top: 24px;
   font-size: 0.8rem;
+}
+.profile-example {
+  grid-area: 1 / 1;
+}
+.profile-example summary {
+  width: fit-content;
+  max-width: calc(100% - 11rem);
+  cursor: pointer;
+  color: #174587;
+  line-height: 1.8;
+  font-size: 0.88rem;
+}
+.profile-example summary:hover {
+  text-decoration: underline;
+}
+.profile-example summary:focus-visible {
+  outline: 3px solid #4183db;
+  outline-offset: 2px;
+}
+.profile-example code {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-block: 10px 6px;
+  padding: 10px 12px;
+  background: #eef3fa;
+  border-radius: 4px;
+  color: #20324a;
+  font: 0.88rem/1.5 var(--mono);
+}
+.profile-example p {
+  color: var(--muted);
+  line-height: 1.6;
+  font-size: 0.85rem;
+}
+.shortcut {
+  grid-area: 1 / 1;
+  place-self: start end;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
 }
 .shortcut span {
   margin-left: 5px;

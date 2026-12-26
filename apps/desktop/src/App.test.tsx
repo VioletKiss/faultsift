@@ -11211,6 +11211,81 @@ describe("desktop investigation", () => {
     expect(screen.getByRole("button", { name: "关闭文件" })).toBeEnabled();
     expect(disclosure).toHaveFocus();
   });
+  it("shows the exact selected format example without opening a file", () => {
+    const invoke = bridge(() => {});
+    render(<App />);
+    const selector = screen.getByLabelText("日志格式");
+    const summary = screen.getByText("Spring Boot Modern 格式示例", {
+      selector: "summary",
+    });
+    const details = summary.closest("details")!;
+    expect(details).not.toHaveAttribute("open");
+    fireEvent.click(summary);
+    function expectExample(label: string, line: string) {
+      expect(details).toHaveAttribute("open");
+      expect(summary.textContent).toBe(`${label} 格式示例`);
+      expect(details.querySelector("code")?.textContent).toBe(line);
+    }
+    expectExample(
+      "Spring Boot Modern",
+      "2026-09-03T10:15:20.123Z  WARN [ctx] 1 --- [app] [main] com.example.orders.PaymentTimeoutHandler : timeout",
+    );
+    fireEvent.change(selector, { target: { value: "springClassic" } });
+    expectExample(
+      "Spring Boot Classic",
+      "2026-09-03 10:15:20.123  WARN 1 --- [main] com.example.orders.PaymentTimeoutHandler : timeout",
+    );
+    fireEvent.change(selector, { target: { value: "logback" } });
+    expectExample(
+      "Logback",
+      "2026-09-03 10:15:20,123 [main] WARN  Pay - timeout",
+    );
+    fireEvent.change(selector, { target: { value: "log4j2" } });
+    expectExample(
+      "Log4j2",
+      "2026-09-03 10:15:20.123 [main] WARN  Pay - timeout",
+    );
+    fireEvent.click(summary);
+    expect(details).not.toHaveAttribute("open");
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("restores the format example on picker cancellation and supports failed open recovery", async () => {
+    const picker = deferred<null>();
+    let attempts = 0;
+    const invoke = bridge((cmd) => {
+      if (cmd !== "open_log") return;
+      if (++attempts === 1) return picker.promise;
+      throw temporary;
+    });
+    render(<App />);
+    const selector = screen.getByLabelText("日志格式");
+    fireEvent.change(selector, { target: { value: "logback" } });
+    const summary = screen.getByText("Logback 格式示例");
+    fireEvent.click(summary);
+    summary.focus();
+    const shortcut = { key: "o", ctrlKey: true };
+    expect(fireEvent.keyDown(summary, shortcut)).toBe(false);
+    expect(await screen.findByRole("button", { name: "取消" })).toHaveFocus();
+    expect(invoke).toHaveBeenCalledWith(
+      "open_log",
+      expect.objectContaining({ profile: "logback" }),
+    );
+    await act(async () => picker.resolve(null));
+    expect(summary).toHaveFocus();
+    expect(summary.closest("details")).toHaveAttribute("open");
+    expectFreshEnter(summary);
+    expect(selector).toBeEnabled();
+    fireEvent.keyDown(summary, shortcut);
+    const dismiss = await screen.findByRole("button", { name: "关闭提示" });
+    expect(dismiss).toHaveFocus();
+    fireEvent.click(dismiss);
+    expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
+    expect(selector).toBeEnabled();
+    expect(selector).toHaveValue("logback");
+    expect(summary.closest("details")).toHaveAttribute("open");
+  });
+
   it("opens a profile, selects a bucket and reads the global last sample in bounded pages", async () => {
     const invoke = bridge((cmd, args) => {
       switch (cmd) {
@@ -11263,6 +11338,8 @@ describe("desktop investigation", () => {
     fireEvent.change(screen.getByLabelText("日志格式"), {
       target: { value: "springClassic" },
     });
+    const example = "Spring Boot Classic 格式示例";
+    fireEvent.click(screen.getByText(example));
     fireEvent.click(screen.getByRole("button", { name: /打开日志/ }));
     const title = await screen.findByRole("heading", {
       name: "service.log",
@@ -11276,6 +11353,7 @@ describe("desktop investigation", () => {
       expect.objectContaining({ profile: "springClassic" }),
     );
     expect(screen.getByText("当前格式 Spring Boot Classic")).toBeVisible();
+    expect(screen.queryByText(/格式示例/)).toBeNull();
     expect(screen.queryByText(/^下次打开 /)).toBeNull();
     fireEvent.click(
       await screen.findByRole("button", { name: /1970-01-01 00:01/ }),
@@ -11341,6 +11419,9 @@ describe("desktop investigation", () => {
       await screen.findByRole("heading", { name: "打开日志" }),
     ).toBeVisible();
     expect(screen.getByLabelText("日志格式")).toHaveValue("springClassic");
+    expect(screen.getByText(example).closest("details")).not.toHaveAttribute(
+      "open",
+    );
     expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
   });
   it("discards an old filter response and preserves the ready file after cancelling replacement", async () => {

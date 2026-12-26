@@ -27,6 +27,33 @@ const profileLabels: Record<Profile, string> = {
   log4j2: "Log4j2",
 };
 
+// Static examples of FaultSift's supported layouts. Preserve the level padding.
+const springSpacing =
+  "WARN 前有两个空格。Logger 列用空格向右补齐至 40 个 ASCII 字节。";
+const threadSpacing = "线程名在级别前，WARN 后有两个空格。";
+const profileExamples: Record<Profile, { line: string; hint: string }> = {
+  springModern: {
+    line: "2026-09-03T10:15:20.123Z  WARN [ctx] 1 --- [app] [main] com.example.orders.PaymentTimeoutHandler : timeout",
+    hint:
+      "时间戳含 T 和时区标记，级别后有 [上下文]，进程号和 --- 后有 [应用] [线程]。" +
+      springSpacing,
+  },
+  springClassic: {
+    line: "2026-09-03 10:15:20.123  WARN 1 --- [main] com.example.orders.PaymentTimeoutHandler : timeout",
+    hint:
+      "日期和时间用空格隔开，不带时区。级别后是进程号，--- 后只有 [线程]。" +
+      springSpacing,
+  },
+  logback: {
+    line: "2026-09-03 10:15:20,123 [main] WARN  Pay - timeout",
+    hint: "秒和毫秒之间用逗号，如 20,123。" + threadSpacing,
+  },
+  log4j2: {
+    line: "2026-09-03 10:15:20.123 [main] WARN  Pay - timeout",
+    hint: "秒和毫秒之间用小数点，如 20.123。" + threadSpacing,
+  },
+};
+
 const releaseLabels = {
   retained: {
     title: "新日志未打开",
@@ -478,9 +505,18 @@ export default function App() {
             <h1>打开日志</h1>
             <p>选择 Java 日志格式，在本机分析时间线、故障模式与原文。</p>
             {controls}
-            <div className="shortcut">
-              <kbd>Ctrl</kbd> + <kbd>O</kbd>
-              <span>打开本地文件</span>
+            <div className="open-help">
+              <details className="profile-example">
+                <summary onKeyDown={preventRepeatedEnter}>
+                  {profileLabels[profile]} 格式示例
+                </summary>
+                <code>{profileExamples[profile].line}</code>
+                <p>{profileExamples[profile].hint}</p>
+              </details>
+              <div className="shortcut">
+                <kbd>Ctrl</kbd> + <kbd>O</kbd>
+                <span>打开本地文件</span>
+              </div>
             </div>
           </section>
         </main>
