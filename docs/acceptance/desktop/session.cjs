@@ -4,7 +4,7 @@ const { installInvoke } = require("./replacement.cjs");
 
 // Serialized into one isolated WebView. Drop successful replies only. Any
 // protocol violation must remain visible even if the UI catches the error.
-function loseSessionReplies(win, installInvoke, bytes) {
+function loseSessionReplies(win, installInvoke, bytes, pause = false) {
   const core = win.__TAURI__.core;
   const original = core.invoke;
   const remaining = new Map([
@@ -17,11 +17,22 @@ function loseSessionReplies(win, installInvoke, bytes) {
   let request, id, publication, failure;
   let reading = 0;
   let sampling = false;
+  let pending;
+  let restored = false;
 
   function check(ok = true) {
     if (!ok) failure ??= new Error("Unexpected session call during " + stage);
     if (failure) throw failure;
     return true;
+  }
+  function hold(phase) {
+    return new Promise((resolve) => {
+      pending = { phase, resolve };
+    });
+  }
+  function release() {
+    pending?.resolve();
+    pending = undefined;
   }
   const decimal = (value) =>
     typeof value === "string" && /^[1-9][0-9]{0,19}$/.test(value);
@@ -76,9 +87,10 @@ function loseSessionReplies(win, installInvoke, bytes) {
           error?.kind === "sessionExpired" &&
           typeof error.message === "string" &&
           error.message.trim()
-        )
+        ) {
+          if (pause && !failure && !restored) await hold("repeat");
           stage = "released";
-        else failure ??= new Error("Host did not confirm expiry");
+        } else failure ??= new Error("Host did not confirm expiry");
         throw error;
       }
       check(false);
@@ -98,6 +110,7 @@ function loseSessionReplies(win, installInvoke, bytes) {
       expectArgs({ request, profile: "logback" });
       stage = "opening";
       const summary = await forward();
+      if (restored) return summary;
       id = summary?.id;
       check(
         decimal(id) &&
@@ -119,13 +132,18 @@ function loseSessionReplies(win, installInvoke, bytes) {
       stage = "confirming";
       const recovered = await forward();
       check(JSON.stringify(recovered) === publication);
+      if (pause && !restored) await hold("open");
+      check(!restored);
       stage = "reading";
       return recovered;
     }
     check(cmd === "close_log");
     expectArgs({ id });
     stage = "closing";
-    await forward();
+    const result = await forward();
+    if (pause && !failure && !restored) await hold("close");
+    // Do not trigger a second close over the restored bridge on teardown.
+    if (restored) return result;
     check();
     stage = "repeat";
     throw new Error("injected close reply loss");
@@ -137,6 +155,12 @@ function loseSessionReplies(win, installInvoke, bytes) {
     );
   }
   return {
+    held: (phase) => check() && !!pending && pending.phase === phase,
+    resume(phase) {
+      check(!!pending && pending.phase === phase);
+      release();
+      return true;
+    },
     opened: () => check() && stage === "reading",
     read,
     close() {
@@ -145,8 +169,90 @@ function loseSessionReplies(win, installInvoke, bytes) {
       return true;
     },
     closed: () => check() && stage === "released",
-    restore: () => undo() && !failure && stage === "released",
+    restore() {
+      if (restored) return false;
+      restored = true;
+      release();
+      return undo() && !failure && stage === "released";
+    },
   };
+}
+
+function visibleStatus(win, status) {
+  return [status, status.querySelector("strong")].every((node) => {
+    if (!node) return false;
+    const r = node.getBoundingClientRect();
+    return (
+      r.width > 0 &&
+      r.height > 0 &&
+      node.checkVisibility({
+        visibilityProperty: true,
+        opacityProperty: true,
+      }) &&
+      r.top >= 0 &&
+      r.bottom <= win.innerHeight &&
+      r.left >= 0 &&
+      r.right <= win.innerWidth &&
+      node.contains(
+        win.document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2),
+      )
+    );
+  });
+}
+
+// The same focusable source is present in both fixtures, even when the
+// entire sample fits on one page and the Next button is unavailable.
+function inspectPause(source, visible) {
+  const $ = (selector) => document.querySelector(selector);
+  const main = $(".workbench");
+  const status = $(".replacement-progress [role=status]");
+  if (!status || !main || !source) return {};
+  const shown = visible(window, status);
+  const focused = document.activeElement === status && status.tabIndex === -1;
+  source.scrollIntoView({ block: "center", behavior: "instant" });
+  source.focus({ preventScroll: true });
+  const r = source.getBoundingClientRect();
+  const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+  return {
+    label: status.querySelector("strong")?.innerText,
+    retained:
+      main.contains(source) &&
+      source === $(".source-text") &&
+      source.tabIndex === 0,
+    inert: main.inert,
+    hidden:
+      getComputedStyle(main).visibility === "hidden" &&
+      getComputedStyle(source).visibility === "hidden",
+    guarded:
+      !!$(".actions select:disabled") &&
+      !!$(".actions .primary:disabled") &&
+      !!$(".actions > button:disabled") &&
+      !$(".actions button:enabled, .replacement-progress button"),
+    outside: !main.contains(status),
+    focused,
+    visible: shown && visible(window, status),
+    blocked:
+      document.activeElement === status &&
+      r.width > 0 &&
+      r.height > 0 &&
+      r.y + r.height / 2 > status.getBoundingClientRect().bottom &&
+      !!hit &&
+      !main.contains(hit),
+  };
+}
+
+function verifyPause(state, phase) {
+  assert.deepEqual(state, {
+    label: phase === "open" ? "正在确认打开结果…" : "正在关闭文件…",
+    retained: true,
+    inert: true,
+    hidden: true,
+    guarded: true,
+    outside: true,
+    focused: true,
+    visible: true,
+    blocked: true,
+  });
 }
 
 async function exerciseSessionReplies({
@@ -156,16 +262,37 @@ async function exerciseSessionReplies({
   pickClasses,
   checks,
 }) {
+  async function inspect(phase) {
+    const rendered =
+      phase === "open"
+        ? 'document.querySelector(".replacement-progress [role=status] strong")?.textContent === "正在确认打开结果…"'
+        : 'document.querySelector(".actions > button:disabled")?.textContent === "正在关闭…"';
+    await wait(
+      "paused " + phase,
+      `sessionReplies.held("${phase}") && ${rendered}`,
+    );
+    verifyPause(
+      await evaluate(
+        `(${inspectPause})(sessionReplies.source, ${visibleStatus})`,
+      ),
+      phase,
+    );
+    assert(await evaluate(`sessionReplies.resume("${phase}")`));
+    checks.push({ name: "session paused " + phase });
+  }
   assert(
     await evaluate(`(() => {
-    if (!document.querySelector(".source-text mark")) return false;
-    window.sessionReplies = (${loseSessionReplies})(window, ${installInvoke}, ${classFixture.length});
+    const source = document.querySelector(".source-text");
+    if (!source?.querySelector("mark")) return false;
+    window.sessionReplies = (${loseSessionReplies})(window, ${installInvoke}, ${classFixture.length}, true);
+    window.sessionReplies.source = source;
     return true;
   })()`),
   );
   let restored;
   try {
     await pickClasses();
+    await inspect("open");
     await wait(
       "confirmed publication",
       `sessionReplies.opened() &&
@@ -179,6 +306,7 @@ async function exerciseSessionReplies({
     );
     const page = await evaluate(`(() => {
       const source = document.querySelector(".source-text");
+      sessionReplies.source = source;
       return {
         text: source.textContent,
         sample: source.querySelector("mark").textContent,
@@ -198,6 +326,8 @@ async function exerciseSessionReplies({
 
     assert(await evaluate("sessionReplies.close()"));
     await enter(".actions > button", "关闭文件");
+    await inspect("close");
+    await inspect("repeat");
     await wait(
       "confirmed close",
       'sessionReplies.closed() || !!document.querySelector(".banner.error")',
@@ -219,4 +349,9 @@ async function exerciseSessionReplies({
   checks.push({ name: "session reply confirmed close" });
 }
 
-module.exports = { loseSessionReplies, exerciseSessionReplies };
+module.exports = {
+  loseSessionReplies,
+  exerciseSessionReplies,
+  verifyPause,
+  visibleStatus,
+};

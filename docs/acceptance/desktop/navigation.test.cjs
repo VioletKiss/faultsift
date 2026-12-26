@@ -32,7 +32,11 @@ const { verifyPointer } = require("./pointer.cjs");
 const { verifyReaderKey } = require("./reader.cjs");
 const { holdActivity } = require("./activity.cjs");
 const { interruptOpens, verifyOpenFailure } = require("./retry.cjs");
-const { loseSessionReplies } = require("./session.cjs");
+const {
+  loseSessionReplies,
+  verifyPause,
+  visibleStatus,
+} = require("./session.cjs");
 const {
   checkActivity,
   verifyMinute,
@@ -2260,7 +2264,8 @@ test("overlap while awaiting a registration cannot count as a lost reply", async
 
 const installSession = new Function(
   "window",
-  `return (${loseSessionReplies})(window, ${installInvoke}, ${classFixture.length})`,
+  "...options",
+  `return (${loseSessionReplies})(window, ${installInvoke}, ${classFixture.length}, ...options)`,
 );
 const request = "ui:8";
 const previousId = "9007199254740993";
@@ -2290,9 +2295,10 @@ const sessionSteps = {
   confirm: { id },
 };
 const sessionOrder = Object.keys(sessionSteps);
+const pauses = { recover_open: "open", close_log: "close", confirm: "repeat" };
 const progress = { request, includeName: true };
 
-async function sessionBridge(stop, overrides = {}) {
+async function sessionBridge(stop, overrides = {}, pause = false) {
   const calls = [];
   const options = { headers: { test: "session" } };
   const replies = {
@@ -2322,7 +2328,7 @@ async function sessionBridge(stop, overrides = {}) {
   });
   const host = Object.freeze({ core });
   const win = { __TAURI__: host };
-  const gate = installSession(win);
+  const gate = pause ? installSession(win, true) : installSession(win);
   function send(step, input = sessionSteps[step]) {
     const cmd = step === "confirm" ? "close_log" : step;
     return win.__TAURI__.core.invoke(cmd, input, options);
@@ -2335,13 +2341,18 @@ async function sessionBridge(stop, overrides = {}) {
   for (const step of sessionOrder) {
     if (step === "close_log") assert.equal(gate.close(), true);
     if (step === stop) break;
+    const result = send(step);
+    if (pause && pauses[step]) {
+      await new Promise(setImmediate);
+      assert.equal(gate.resume(pauses[step]), true);
+    }
     if (step === "open_log")
-      await assert.rejects(send(step), /injected open reply loss/);
+      await assert.rejects(result, /injected open reply loss/);
     else if (step === "close_log")
-      await assert.rejects(send(step), /injected close reply loss/);
+      await assert.rejects(result, /injected close reply loss/);
     else if (step === "confirm")
-      await assert.rejects(send(step), (error) => error === expired);
-    else assert.equal(await send(step), replies[step]);
+      await assert.rejects(result, (error) => error === expired);
+    else assert.equal(await result, replies[step]);
   }
   return { gate, replies, calls, send, restore };
 }
@@ -2524,6 +2535,168 @@ test("missing calls fail the smoke while restoring the frozen bridge", async () 
     const { gate, restore } = await sessionBridge(step);
     if (step in sessionReads) assert.throws(gate.close);
     restore();
+  }
+});
+
+function pausedBridge(step, overrides) {
+  return sessionBridge(step, overrides, true);
+}
+
+test("each session pause starts after the host reply and ends before delivery", async () => {
+  const { gate, replies, calls, send, restore } =
+    await pausedBridge("recover_open");
+  for (const [step, phase] of Object.entries(pauses)) {
+    const reply = replies[step];
+    const host = Promise.withResolvers();
+    replies[step] = host.promise;
+    let delivered = false;
+    const result = send(step).finally(() => {
+      delivered = true;
+    });
+    await new Promise(setImmediate);
+    assert.equal(gate.held(phase), false);
+    if (phase === "repeat") host.reject(expired);
+    else host.resolve(reply);
+    await new Promise(setImmediate);
+    for (const name of Object.values(pauses))
+      assert.equal(gate.held(name), name === phase);
+    assert(!delivered && !gate.opened() && !gate.closed());
+    assert.equal(gate.resume(phase), true);
+    assert.equal(gate.held(phase), false);
+    if (phase === "open") {
+      assert.equal(await result, reply);
+      assert(gate.opened());
+      for (const cmd of Object.keys(sessionReads)) await send(cmd);
+      assert(gate.close());
+    } else if (phase === "close") {
+      await assert.rejects(result, /injected close reply loss/);
+      assert(!gate.closed());
+    } else await assert.rejects(result, (error) => error === expired);
+  }
+  assert(gate.closed());
+  assert.deepEqual(calls, sessionOrder);
+  restore(true);
+});
+
+test("restoration frees held replies and cannot strand a late host reply", async () => {
+  for (const [step, phase] of Object.entries(pauses)) {
+    for (const early of [true, false]) {
+      const host = Promise.withResolvers();
+      const { gate, send, restore } = await pausedBridge(step, {
+        [step]: host.promise,
+      });
+      const done = Promise.allSettled([send(step)]);
+      if (early) restore();
+      if (phase === "repeat") host.reject(expired);
+      else host.resolve(phase === "open" ? publication : null);
+      if (!early) {
+        await new Promise(setImmediate);
+        assert(gate.held(phase));
+        restore();
+      }
+      await done;
+    }
+  }
+});
+
+test("an extra command or invalid release permanently invalidates the pause", async () => {
+  for (const [step, phase] of Object.entries(pauses)) {
+    for (const misuse of ["early", "wrong", "twice", "duplicate", "read"]) {
+      const { gate, calls, send, restore } = await pausedBridge(step);
+      const done = Promise.allSettled([send(step)]);
+      const count = calls.length;
+      if (misuse !== "early") {
+        await new Promise(setImmediate);
+        assert(gate.held(phase));
+      }
+      if (misuse === "duplicate") await assert.rejects(send(step));
+      else if (misuse === "read") await assert.rejects(send("timeline_page"));
+      else if (misuse === "wrong")
+        assert.throws(() => gate.resume(phase === "open" ? "close" : "open"));
+      else {
+        if (misuse === "twice") assert(gate.resume(phase));
+        assert.throws(() => gate.resume(phase));
+      }
+      assert.equal(calls.length, count);
+      assert.throws(gate.closed);
+      restore();
+      await done;
+      assert.throws(gate.closed);
+    }
+  }
+});
+
+test("invalid host outcomes never reach a session pause", async () => {
+  for (const [step, reply] of [
+    ["recover_open", { ...publication, id: previousId }],
+    ["close_log", () => Promise.reject(expired)],
+    ["confirm", expired],
+    ["confirm", () => Promise.reject({ ...expired, message: "" })],
+  ]) {
+    const { gate, send, restore } = await pausedBridge(step, { [step]: reply });
+    await assert.rejects(send(step));
+    assert.throws(gate.closed);
+    restore();
+  }
+});
+
+test("a visible banner cannot hide a transparent, clipped or covered phase label", () => {
+  const rect = (width) => ({
+    x: 0,
+    y: 0,
+    left: 0,
+    top: 0,
+    right: width,
+    bottom: 40,
+    width,
+    height: 40,
+  });
+  const label = {
+    getBoundingClientRect: () => rect(160),
+    checkVisibility: () => true,
+    contains: (hit) => hit === label,
+  };
+  const banner = {
+    getBoundingClientRect: () => rect(660),
+    checkVisibility: () => true,
+    contains: (hit) => hit === banner || hit === label,
+    querySelector: () => label,
+  };
+  const win = {
+    innerHeight: 520,
+    innerWidth: 660,
+    document: { elementFromPoint: (x) => (x < 160 ? label : banner) },
+  };
+  assert(visibleStatus(win, banner));
+  label.checkVisibility = ({ opacityProperty }) => !opacityProperty;
+  assert(!visibleStatus(win, banner));
+  label.checkVisibility = () => true;
+  label.getBoundingClientRect = () => ({ ...rect(160), top: -1 });
+  assert(!visibleStatus(win, banner));
+  label.getBoundingClientRect = () => rect(160);
+  win.document.elementFromPoint = () => banner;
+  assert(!visibleStatus(win, banner));
+});
+
+test("a pause requires isolated evidence and a visible, focused phase label", () => {
+  for (const phase of Object.values(pauses)) {
+    const state = {
+      label: phase === "open" ? "正在确认打开结果…" : "正在关闭文件…",
+      retained: true,
+      inert: true,
+      hidden: true,
+      guarded: true,
+      outside: true,
+      focused: true,
+      visible: true,
+      blocked: true,
+    };
+    verifyPause(state, phase);
+    assert.throws(() => verifyPause({}, phase));
+    for (const key of Object.keys(state)) {
+      const value = key === "label" ? state.label.slice(0, -1) : false;
+      assert.throws(() => verifyPause({ ...state, [key]: value }, phase));
+    }
   }
 });
 
