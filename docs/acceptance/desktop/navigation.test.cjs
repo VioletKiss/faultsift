@@ -2074,8 +2074,8 @@ function retryBridge(reply = async () => {}) {
   const host = Object.freeze({ core });
   const win = { __TAURI__: host };
   const gate = installRetry(win);
-  const send = (cmd, request) =>
-    win.__TAURI__.core.invoke(cmd, { request }, { headers: {} });
+  const send = (cmd, request, fields) =>
+    win.__TAURI__.core.invoke(cmd, { request, ...fields }, { headers: {} });
   function begin(request) {
     assert.equal(gate.arm(), true);
     return send("begin_open", request);
@@ -2086,28 +2086,125 @@ function retryBridge(reply = async () => {}) {
       assert.equal(gate.count(), Number(id));
     }
   }
+  async function dropStart() {
+    await firstTwo();
+    const ack = await begin("3");
+    assert.equal(gate.count(), 2);
+    await assert.rejects(send("open_log", "3"), injected);
+    assert.equal(gate.count(), 2);
+    return ack;
+  }
   function restore(success = false) {
     assert.equal(gate.restore(), success);
     assert.equal(win.__TAURI__, host);
   }
-  return { gate, calls, send, begin, firstTwo, restore };
+  return { gate, calls, send, begin, firstTwo, dropStart, restore };
 }
 
-test("only the first and third registrations reach the host before a dropped start", async () => {
+test("a dropped start requires a matching host confirmation after two real registrations", async () => {
   const ack = {};
-  const { gate, calls, send, begin, firstTwo, restore } = retryBridge(
-    async () => ack,
+  const previousId = "9007199254740993";
+  const { promise, resolve } = Promise.withResolvers();
+  const { gate, calls, send, dropStart, restore } = retryBridge((cmd) =>
+    cmd === "recover_open" ? promise : ack,
   );
-  await firstTwo();
-  assert.equal(await begin("3"), ack);
+  assert.equal(await dropStart(), ack);
+  const pending = send("recover_open", "3", { previousId });
   assert.equal(gate.count(), 2);
-  await assert.rejects(send("open_log", "3"), injected);
+  resolve(null);
+  assert.equal(await pending, null);
   assert.equal(gate.count(), 3);
   assert.deepEqual(calls, [
     ["begin_open", { request: "1" }, { headers: {} }],
     ["begin_open", { request: "3" }, { headers: {} }],
+    ["recover_open", { request: "3", previousId }, { headers: {} }],
   ]);
   restore(true);
+});
+
+test("neither registration failure permits a recovery call", async () => {
+  for (const id of ["1", "2"]) {
+    const { calls, begin, send, restore } = retryBridge();
+    await assert.rejects(begin("1"), injected);
+    if (id === "2") await assert.rejects(begin("2"), injected);
+    await assert.rejects(
+      send("recover_open", id, { previousId: "6" }),
+      /unexpected open command/,
+    );
+    assert.equal(calls.length, 1);
+    restore();
+  }
+});
+
+test("missing, mismatched or malformed confirmation fails before host delivery", async () => {
+  for (const args of [
+    null,
+    ["open_progress", "3"],
+    ["recover_open", "2", { previousId: "6" }],
+    ["recover_open", "3", { previousId: "6", extra: true }],
+    ...[undefined, null, "", 6, "0", "06", "+6", "6 "].map((previousId) => [
+      "recover_open",
+      "3",
+      { previousId },
+    ]),
+  ]) {
+    const { calls, send, dropStart, restore } = retryBridge();
+    await dropStart();
+    if (args)
+      await assert.rejects(
+        send(...args),
+        /unexpected open command|invalid recovery arguments/,
+      );
+    assert.equal(calls.length, 2);
+    restore();
+  }
+});
+
+test("host rejection of a wrong prior session and non-null replies invalidate recovery", async () => {
+  const expired = { kind: "expired" };
+  for (const result of [expired, undefined, false, { id: "7" }]) {
+    const { gate, send, dropStart, restore } = retryBridge(
+      async (cmd, input) => {
+        if (cmd !== "recover_open") return;
+        if (input.previousId !== "6") throw expired;
+        return result;
+      },
+    );
+    await dropStart();
+    const wrong = result === expired;
+    await assert.rejects(
+      send("recover_open", "3", { previousId: wrong ? "5" : "6" }),
+      wrong ? (error) => error === expired : /expected a null recovery result/,
+    );
+    assert.throws(
+      gate.count,
+      wrong ? /host rejected recovery/ : /expected a null recovery result/,
+    );
+    restore();
+  }
+});
+
+test("duplicate recovery fails during and after the single host confirmation", async () => {
+  for (const overlap of [true, false]) {
+    const { promise, resolve } = Promise.withResolvers();
+    const { calls, send, dropStart, restore } = retryBridge((cmd) =>
+      cmd === "recover_open" ? promise : null,
+    );
+    await dropStart();
+    const recover = () => send("recover_open", "3", { previousId: "6" });
+    const pending = recover();
+    if (!overlap) {
+      resolve(null);
+      await pending;
+    }
+    await assert.rejects(recover(), /unexpected open command/);
+    if (overlap) {
+      resolve(null);
+      await assert.rejects(pending, /unexpected open command/);
+    }
+    assert.equal(calls.length, 3);
+    restore();
+  }
 });
 
 test("host rejections survive both registration hooks and invalidate the run", async () => {

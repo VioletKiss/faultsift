@@ -8911,10 +8911,11 @@ describe("desktop investigation", () => {
         .mockRejectedValueOnce(Error("private: dropped begin"))
         .mockResolvedValueOnce(undefined)
         .mockRejectedValueOnce(Error("private: dropped open"))
+        .mockResolvedValueOnce(null)
         .mockResolvedValueOnce(undefined)
         .mockResolvedValueOnce({ ...doc, id: "13", name: "fresh.log" });
 
-      for (const calls of [1, 2, 4]) {
+      for (const calls of [1, 2, 5]) {
         openFile();
         const alert = await screen.findByRole("alert");
         expect(alert).toHaveTextContent("未能与桌面应用通信，请重试。");
@@ -8936,18 +8937,160 @@ describe("desktop investigation", () => {
       expect(screen.queryByLabelText("日志原文")).toBeNull();
       const owner = String(invoke.mock.calls[0][1].request).split(":")[0];
       const first = replacing ? 2 : 1;
+      expect(invoke.mock.calls[before + 4][1].previousId).toBe(
+        replacing ? doc.id : null,
+      );
       expect(
         invoke.mock.calls
-          .slice(before, before + 6)
+          .slice(before, before + 7)
           .map(([cmd, args]) => [cmd, args.request]),
       ).toEqual([
         ["begin_open", `${owner}:${first}`],
         ["begin_open", `${owner}:${first + 1}`],
         ["begin_open", `${owner}:${first + 2}`],
         ["open_log", `${owner}:${first + 2}`],
+        ["recover_open", `${owner}:${first + 2}`],
         ["begin_open", `${owner}:${first + 3}`],
         ["open_log", `${owner}:${first + 3}`],
       ]);
+    },
+  );
+
+  it.each(["first open", "replacement"])(
+    "recovers the published %s without reopening or resuming late progress",
+    async (operation) => {
+      const replacing = operation === "replacement";
+      const invoke = replacing
+        ? await openScopedSample(() => evidence)
+        : bridge(() => {});
+      if (!replacing) render(<App />);
+      const start = deferred<void>();
+      const poll = deferred<Progress>();
+      const cancel = deferred<void>();
+      const recovered = deferred<Summary>();
+      invoke.mockClear().mockImplementation(async (cmd) => {
+        if (cmd === "open_log") {
+          await start.promise;
+          throw Error("private: reply lost");
+        }
+        if (cmd === "open_progress") return poll.promise;
+        if (cmd === "cancel_open") {
+          await cancel.promise;
+          throw temporary;
+        }
+        if (cmd === "recover_open") return recovered.promise;
+        if (cmd === "timeline_page") return timeline;
+        if (cmd === "pattern_page") return patterns;
+      });
+      vi.useFakeTimers();
+      await act(async () => openFile());
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      fireEvent.click(screen.getByRole("button", { name: "取消" }));
+      await act(async () => start.resolve());
+      expect(screen.getByText("正在确认打开结果…")).toBeVisible();
+      expect(screen.queryByRole("button", { name: /取消/ })).toBeNull();
+      expect(screen.getByRole("button", { name: /打开日志/ })).toBeDisabled();
+      if (replacing)
+        expect(screen.getByRole("button", { name: "关闭文件" })).toBeDisabled();
+      fireEvent.keyDown(window, { ctrlKey: true, key: "o" });
+      await act(async () => {
+        poll.resolve({ scanned: "8", total: "8", name: "late.log" });
+        cancel.resolve();
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(screen.queryByText("late.log")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      const request = invoke.mock.calls[0][1].request;
+      expect(
+        invoke.mock.calls.map(([cmd, args]) => [cmd, args.request]),
+      ).toEqual([
+        ["begin_open", request],
+        ["open_log", request],
+        ["open_progress", request],
+        ["cancel_open", request],
+        ["recover_open", request],
+      ]);
+      expect(invoke.mock.calls[4][1].previousId).toBe(
+        replacing ? doc.id : null,
+      );
+      await act(async () =>
+        recovered.resolve({ ...doc, id: "13", name: "published.log" }),
+      );
+      expect(screen.getByText("published.log")).toHaveFocus();
+      expect(screen.queryByText("正在确认打开结果…")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByLabelText("日志原文")).toBeNull();
+      expect(
+        invoke.mock.calls.slice(5).map(([cmd, args]) => [cmd, args.id]),
+      ).toEqual([
+        ["timeline_page", "13"],
+        ["pattern_page", "13"],
+      ]);
+    },
+  );
+
+  it.each(["first open", "replacement"])(
+    "does not claim a file is current when confirmation also fails on %s",
+    async (operation) => {
+      const replacing = operation === "replacement";
+      const invoke = replacing
+        ? await openScopedSample(() => evidence)
+        : bridge(() => {});
+      if (!replacing) render(<App />);
+      invoke
+        .mockClear()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce("private/secret.log")
+        .mockRejectedValueOnce(
+          replacing ? expired : Error("private/second.log"),
+        );
+      openFile();
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("无法确认打开结果");
+      expect(alert).toHaveTextContent("重新选择日志");
+      expect(alert).not.toHaveTextContent(/private|未切换文件|返回原文/);
+      expect(screen.queryByText(doc.name)).toBeNull();
+      expect(screen.queryByLabelText("日志原文")).toBeNull();
+      const dismiss = within(alert).getByRole("button", { name: "关闭提示" });
+      expect(dismiss).toHaveFocus();
+      fireEvent.click(dismiss);
+      expect(screen.getByRole("button", { name: /打开日志/ })).toHaveFocus();
+      expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+        "begin_open",
+        "open_log",
+        "recover_open",
+      ]);
+      invoke.mockResolvedValueOnce(undefined).mockResolvedValueOnce({
+        ...doc,
+        id: "14",
+        name: "manual.log",
+        bytes: "0",
+        events: "0",
+      });
+      openFile();
+      expect(await screen.findByText("manual.log")).toBeVisible();
+      expect(
+        screen.getByRole("heading", { name: "日志文件为空" }),
+      ).toHaveFocus();
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
+
+  it.each([undefined, doc])(
+    "rejects a missing or repeated session in the recovery reply (%#)",
+    async (reply) => {
+      const invoke = await openScopedSample(() => evidence);
+      invoke
+        .mockClear()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(Error("lost"))
+        .mockResolvedValueOnce(reply);
+      openFile();
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "无法确认打开结果",
+      );
+      expect(screen.queryByLabelText("日志原文")).toBeNull();
+      expect(invoke).toHaveBeenCalledTimes(3);
     },
   );
 
@@ -9230,6 +9373,9 @@ describe("desktop investigation", () => {
     expect(alert).toHaveTextContent("打开日志失败，未切换文件");
     expect(alert).toHaveTextContent(temporary.message);
     expect(alert.textContent).not.toContain("备份");
+    expect(invoke.mock.calls.some(([cmd]) => cmd === "recover_open")).toBe(
+      false,
+    );
   });
 
   it("returns from a failed replacement to retained evidence after removing the alert", async () => {

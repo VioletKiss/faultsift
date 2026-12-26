@@ -15,6 +15,8 @@ struct Slot {
     // Retain the current window's highest accepted attempt even after finish.
     // Only publication advances the ready document's sequence.
     last_open: Option<(String, u64)>,
+    // Closing a published result must not turn it into a failed open.
+    last_open_published: bool,
     pending: Option<Pending>,
     ready: Option<(String, Arc<Document>)>,
 }
@@ -59,19 +61,24 @@ impl OpenJob {
     }
 }
 
+fn parse_request(request: &str) -> Reply<(&str, u64)> {
+    if request.len() > 64 {
+        return Err("打开请求无效".into());
+    }
+    let (client, number) = request.split_once(':').ok_or("打开请求无效")?;
+    if client.is_empty() || !matches!(number.as_bytes().first(), Some(b'1'..=b'9')) {
+        return Err("打开请求无效".into());
+    }
+    let attempt = number.parse::<u64>().map_err(|_| "打开请求无效")?;
+    Ok((client, attempt))
+}
+
 impl Sessions {
     fn lock(&self) -> Reply<MutexGuard<'_, Slot>> {
         self.0.lock().map_err(|_| "会话不可用，请重启应用。".into())
     }
     pub fn begin(&self, request: &str) -> Reply<()> {
-        if request.len() > 64 {
-            return Err("打开请求无效".into());
-        }
-        let (client, number) = request.split_once(':').ok_or("打开请求无效")?;
-        if client.is_empty() || !matches!(number.as_bytes().first(), Some(b'1'..=b'9')) {
-            return Err("打开请求无效".into());
-        }
-        let attempt = number.parse::<u64>().map_err(|_| "打开请求无效")?;
+        let (client, attempt) = parse_request(request)?;
         let mut slot = self.lock()?;
         let previous = slot.last_open.as_ref().filter(|(id, _)| id == client);
         if previous.is_some_and(|(_, last)| attempt <= *last) {
@@ -87,6 +94,7 @@ impl Sessions {
             return Err("另一个文件正在打开。".into());
         }
         slot.last_open = Some((client.to_owned(), attempt));
+        slot.last_open_published = false;
         slot.pending = Some(Pending {
             id: request.to_owned(),
             job: Arc::default(),
@@ -146,7 +154,37 @@ impl Sessions {
         let id = slot.sequence.to_string();
         let summary = doc.summary(id.clone());
         slot.ready = Some((id, Arc::new(doc)));
+        slot.last_open_published = true;
         Ok(Some(summary))
+    }
+    pub fn recover(&self, request: &str, previous_id: Option<&str>) -> Reply<Option<Summary>> {
+        let (client, attempt) = parse_request(request)?;
+        let mut slot = self.lock()?;
+        if !slot
+            .last_open
+            .as_ref()
+            .is_some_and(|(owner, last)| owner == client && *last == attempt)
+        {
+            return Err("打开请求已失效".into());
+        }
+        if slot.last_open_published {
+            let (id, doc) = slot.ready.as_ref().ok_or(CommandError::EXPIRED)?;
+            doc.fresh()?;
+            return Ok(Some(doc.summary(id.clone())));
+        }
+        if slot.ready.as_ref().map(|(id, _)| id.as_str()) != previous_id {
+            return Err(CommandError::EXPIRED);
+        }
+        // A negative reply fences both a delayed start and a late finish.
+        // Keep a running worker registered until it exits.
+        if let Some(pending) = &slot.pending {
+            if pending.started {
+                pending.job.stop.store(true, Ordering::Release);
+            } else {
+                slot.pending = None;
+            }
+        }
+        Ok(None)
     }
     pub fn current(&self, id: &str) -> Reply<Arc<Document>> {
         self.lock()?
@@ -227,6 +265,23 @@ mod tests {
         assert!(sessions.begin(newest).is_err());
         assert!(sessions.begin("a:10").is_err());
         sessions.begin(&format!("{}:1", "x".repeat(62))).unwrap();
+    }
+
+    #[test]
+    fn recovery_retires_only_the_matching_unstarted_registration() {
+        let sessions = Sessions::default();
+        assert!(sessions.recover("a:1", None).is_err());
+        sessions.begin("a:1").unwrap();
+        sessions.begin("a:2").unwrap();
+        assert!(sessions.recover("a:2", Some("1")).is_err());
+        assert!(sessions.recover("a:2", None).unwrap().is_none());
+        assert!(sessions.start("a:2").is_err());
+        assert!(sessions.begin("a:2").is_err());
+        sessions.begin("a:3").unwrap();
+        for wrong in ["a:1", "a:2", "a:4", "b:3", "a:03", "a:+3"] {
+            assert!(sessions.recover(wrong, None).is_err(), "{wrong}");
+        }
+        assert!(!sessions.start("a:3").unwrap().cancelled());
     }
 
     #[test]

@@ -6,7 +6,13 @@ import {
   useRef,
   useState,
 } from "react";
-import { call, desktopFailure, type Profile, type Summary } from "./api";
+import {
+  call,
+  desktopFailure,
+  isDesktopFailure,
+  type Profile,
+  type Summary,
+} from "./api";
 import { Investigation, replacementReadout } from "./Investigation";
 import { OpenProgress } from "./OpenProgress";
 import { preventRepeatedEnter } from "./useNavigationInput";
@@ -22,13 +28,15 @@ const profileLabels: Record<Profile, string> = {
 export default function App() {
   const [profile, setProfile] = useState<Profile>("springModern");
   const [doc, setDoc] = useState<Summary | null>(null),
-    [operation, setOperation] = useState<"open" | "close" | null>(null),
+    [operation, setOperation] = useState<"open" | "confirm" | "close" | null>(
+      null,
+    ),
     [registered, setRegistered] = useState<{
       request: string;
       readout: ReturnType<typeof replacementReadout>;
     } | null>(null),
     [error, setError] = useState<{
-      operation: "open" | "close";
+      operation: "open" | "close" | "unconfirmed";
       message: string;
     } | null>(null);
   const busy = operation !== null;
@@ -71,7 +79,8 @@ export default function App() {
     opening.current = null;
     if (previousId.current !== doc?.id) {
       previousId.current = doc?.id;
-      (doc ? title : openButton).current?.focus();
+      if (error?.operation !== "unconfirmed")
+        (doc ? title : openButton).current?.focus();
     } else if (
       start &&
       !error &&
@@ -99,15 +108,40 @@ export default function App() {
       active.current = true;
       setOperation("open");
       setError(null);
+      let registeredWithHost = false;
       try {
         await call("begin_open", { request });
         setRegistered({
           request,
           readout: event ? undefined : replacementReadout(initial),
         });
+        registeredWithHost = true;
         const next = await call("open_log", { request, profile });
         if (next) setDoc(next);
       } catch (e) {
+        if (registeredWithHost && !isDesktopFailure(e)) {
+          // The host may have replaced the document before losing the reply.
+          setOperation("confirm");
+          try {
+            const next = await call("recover_open", {
+              request,
+              previousId: doc?.id ?? null,
+            });
+            if (next !== null) {
+              if (!next?.id || next.id === doc?.id)
+                throw new Error("Invalid recovered session");
+              setDoc(next);
+              return;
+            }
+          } catch {
+            setDoc(null);
+            setError({
+              operation: "unconfirmed",
+              message: "请重新选择日志。若文件仍被占用，请重启应用。",
+            });
+            return;
+          }
+        }
         setError({ operation: "open", message: desktopFailure(e).message });
       } finally {
         active.current = false;
@@ -115,7 +149,7 @@ export default function App() {
         setRegistered(null);
       }
     },
-    [owner, profile],
+    [owner, profile, doc?.id],
   );
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -161,9 +195,11 @@ export default function App() {
             <strong>
               {error.operation === "close"
                 ? "关闭文件失败"
-                : doc
-                  ? "打开日志失败，未切换文件"
-                  : "打开日志失败"}
+                : error.operation === "unconfirmed"
+                  ? "无法确认打开结果"
+                  : doc
+                    ? "打开日志失败，未切换文件"
+                    : "打开日志失败"}
             </strong>
             <p>{error.message}</p>
           </div>
@@ -173,7 +209,7 @@ export default function App() {
             onClick={() => {
               setError(null);
               const trigger =
-                error.operation === "open" ? openButton : closeButton;
+                error.operation === "close" ? closeButton : openButton;
               trigger.current?.focus();
             }}
           >
@@ -259,14 +295,22 @@ export default function App() {
           <span className="workspace-name">本地日志工作台</span>
         )}
       </header>
-      {registered && (
-        <OpenProgress
-          key={registered.request}
-          request={registered.request}
-          onCancelFailure={registered.readout?.fit}
-          replacing={doc !== null}
-          cancelButton={cancelButton}
-        />
+      {operation === "confirm" ? (
+        <div className={doc ? "replacement-progress" : undefined}>
+          <div role="status" className="banner open-progress">
+            <strong>正在确认打开结果…</strong>
+          </div>
+        </div>
+      ) : (
+        registered && (
+          <OpenProgress
+            key={registered.request}
+            request={registered.request}
+            onCancelFailure={registered.readout?.fit}
+            replacing={doc !== null}
+            cancelButton={cancelButton}
+          />
+        )
       )}
       {!doc && fileError?.()}
       {doc ? (

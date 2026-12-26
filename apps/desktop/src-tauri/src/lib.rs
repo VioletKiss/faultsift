@@ -50,6 +50,19 @@ async fn open_log(
     state.finish(result)
 }
 #[tauri::command]
+async fn recover_open(
+    app: AppHandle,
+    request: String,
+    previous_id: Option<String>,
+) -> Reply<Option<Summary>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Sessions>()
+            .recover(&request, previous_id.as_deref())
+    })
+    .await
+    .map_err(|_| "无法确认打开结果，请重新打开日志。")?
+}
+#[tauri::command]
 fn open_progress(
     state: State<'_, Sessions>,
     request: String,
@@ -146,6 +159,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             begin_open,
             open_log,
+            recover_open,
             open_progress,
             cancel_open,
             close_log,

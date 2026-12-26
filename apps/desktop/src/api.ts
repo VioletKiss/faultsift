@@ -8,9 +8,9 @@ export type DesktopFailure = {
 
 // Command rejections have a stable shape. A transport failure can instead be
 // an arbitrary string or exception, which may contain system diagnostics.
-export function desktopFailure(reason: unknown): DesktopFailure {
-  if (
-    reason &&
+export function isDesktopFailure(reason: unknown): reason is DesktopFailure {
+  return (
+    !!reason &&
     typeof reason === "object" &&
     "kind" in reason &&
     "message" in reason &&
@@ -19,8 +19,11 @@ export function desktopFailure(reason: unknown): DesktopFailure {
       reason.kind === "retryable" ||
       reason.kind === "other") &&
     typeof reason.message === "string" &&
-    reason.message.trim()
-  )
+    reason.message.trim().length > 0
+  );
+}
+export function desktopFailure(reason: unknown): DesktopFailure {
+  if (isDesktopFailure(reason))
     return { kind: reason.kind, message: reason.message };
   return { kind: "retryable", message: "未能与桌面应用通信，请重试。" };
 }
@@ -149,6 +152,10 @@ type Commands = {
   begin_open: [{ request: string }, void];
   open_progress: [{ request: string; includeName: boolean }, Progress | null];
   open_log: [{ request: string; profile: Profile }, Summary | null];
+  recover_open: [
+    { request: string; previousId: string | null },
+    Summary | null,
+  ];
   cancel_open: [{ request: string }, void];
   close_log: [{ id: string }, void];
   timeline_page: [{ id: string; page: number }, Page<Bucket>];

@@ -1235,6 +1235,67 @@ fn open_registration_retry_preserves_the_ready_snapshot_and_publication_order() 
 }
 
 #[test]
+fn recovery_before_finish_stops_publication_but_keeps_the_worker_busy() {
+    let file = Fixture::new(row(0, "L", "ready").as_bytes());
+    let sessions = Sessions::default();
+    sessions.begin("ui:1").unwrap();
+    sessions.start("ui:1").unwrap();
+    let first = sessions.finish(Ok(Some(file.document()))).unwrap().unwrap();
+    let ready = sessions.current(&first.id).unwrap();
+    sessions.begin("ui:2").unwrap();
+    let job = sessions.start("ui:2").unwrap();
+    let candidate = Document::open(&file.0, Profile::SpringClassic, &job).unwrap();
+    assert!(sessions.recover("ui:1", None).is_err());
+    for wrong in [None, Some("01"), Some("2")] {
+        assert!(sessions.recover("ui:2", wrong).is_err());
+    }
+    assert!(!job.cancelled());
+    assert!(sessions.recover("ui:2", Some(&first.id)).unwrap().is_none());
+    assert!(job.cancelled());
+    assert!(sessions.progress("ui:2", true).unwrap().is_none());
+    assert!(sessions.begin("ui:3").is_err());
+    assert!(sessions.finish(Ok(Some(candidate))).unwrap().is_none());
+    assert!(std::sync::Arc::ptr_eq(
+        &sessions.current(&first.id).unwrap(),
+        &ready
+    ));
+    sessions.begin("ui:3").unwrap();
+}
+
+#[test]
+fn recovery_after_finish_returns_the_same_fresh_publication_only_while_current() {
+    let file = Fixture::new(row(1, "L", "published").as_bytes());
+    let mut writer = OpenOptions::new().append(true).open(&file.0).unwrap();
+    let sessions = Sessions::default();
+    for (request, previous, id) in [("ui:4", None, "1"), ("ui:7", Some("1"), "2")] {
+        sessions.begin(request).unwrap();
+        sessions.start(request).unwrap();
+        let summary = sessions.finish(Ok(Some(file.document()))).unwrap().unwrap();
+        assert_eq!(summary.id, id);
+        let ready = sessions.current(id).unwrap();
+        sessions.cancel(request).unwrap();
+        let recovered = sessions.recover(request, previous).unwrap().unwrap();
+        assert_eq!(
+            tauri::ipc::InvokeError::from(recovered).0,
+            tauri::ipc::InvokeError::from(summary).0
+        );
+        assert!(std::sync::Arc::ptr_eq(
+            &sessions.current(id).unwrap(),
+            &ready
+        ));
+    }
+    assert!(sessions.recover("ui:4", None).is_err());
+    writer.write_all(b"growth").unwrap();
+    check_error(
+        sessions.recover("ui:7", Some("1")).err().unwrap(),
+        "fileChanged",
+        "重新打开",
+    );
+    sessions.close("2").unwrap();
+    assert!(sessions.recover("ui:7", None).is_err());
+}
+
+#[test]
 fn cancel_failure_replacement_and_stale_handles_do_not_mix_sessions() {
     let f = Fixture::new(row(0, "L", "oops").as_bytes());
     let writer = OpenOptions::new().append(true).open(&f.0).unwrap();
@@ -1248,8 +1309,10 @@ fn cancel_failure_replacement_and_stale_handles_do_not_mix_sessions() {
     assert!(!stop.cancelled());
     sessions.cancel("ui:2").unwrap();
     assert!(sessions.finish(Err("cancelled".into())).unwrap().is_none());
+    assert!(sessions.recover("ui:2", Some(&a.id)).unwrap().is_none());
     sessions.begin("ui:4").unwrap();
     assert!(sessions.finish(Err("failed".into())).is_err());
+    assert!(sessions.recover("ui:4", Some(&a.id)).unwrap().is_none());
     assert!(sessions.current(&a.id).is_ok());
     sessions.begin("ui:5").unwrap();
     let b = sessions.finish(Ok(Some(f.document()))).unwrap().unwrap();

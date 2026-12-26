@@ -3,8 +3,8 @@ const { installInvoke } = require("./replacement.cjs");
 const { breakFixture, verifyBreakByte } = require("./breaks.cjs");
 const { readJump } = require("./preview.cjs");
 
-// Injected into one isolated WebView. Only the first and third registrations
-// reach Rust. Don't turn a real rejection into the expected transport error.
+// Only the first and third registrations and the final confirmation reach Rust.
+// Don't turn a real rejection into the expected transport error.
 function interruptOpens(win, installInvoke) {
   const core = win.__TAURI__.core;
   const original = core.invoke;
@@ -16,34 +16,52 @@ function interruptOpens(win, installInvoke) {
     failure ??= new Error(reason);
     throw failure;
   }
-  function interrupt() {
-    expected = undefined;
-    completed++;
+  function interrupt(next) {
+    expected = next;
+    if (!next) completed++;
     throw new Error("injected open failure");
   }
 
   const undo = installInvoke(win, async (...args) => {
     const [cmd, input] = args;
     if (failure || !expected || cmd !== expected) invalid();
-    if (cmd === "open_log") {
+    if (cmd === "begin_open") {
+      request = input?.request;
+      if (typeof request !== "string" || !request || ids.has(request))
+        invalid();
+      ids.add(request);
+      if (completed === 1) interrupt();
+    } else {
       if (input?.request !== request) invalid();
-      interrupt();
+      if (cmd === "open_log") interrupt("recover_open");
+      // Rust checks the ID against the actual ready session.
+      if (
+        Object.keys(input).length !== 2 ||
+        typeof input.previousId !== "string" ||
+        !/^[1-9][0-9]*$/.test(input.previousId)
+      )
+        invalid("invalid recovery arguments");
     }
-    request = input?.request;
-    if (typeof request !== "string" || !request || ids.has(request)) invalid();
-    ids.add(request);
-    if (completed === 1) interrupt();
     expected = undefined;
     let value;
     try {
       value = await original.apply(core, args);
     } catch (error) {
-      failure ??= new Error("host rejected registration");
+      failure ??= new Error(
+        cmd === "recover_open"
+          ? "host rejected recovery"
+          : "host rejected registration",
+      );
       throw error;
     }
     if (failure) throw failure;
-    if (completed === 0) interrupt();
-    expected = "open_log";
+    if (cmd === "recover_open") {
+      if (value !== null) invalid("expected a null recovery result");
+      completed++;
+    } else {
+      if (completed === 0) interrupt();
+      expected = "open_log";
+    }
     return value;
   });
 
