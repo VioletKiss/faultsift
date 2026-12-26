@@ -2188,6 +2188,77 @@ describe("desktop investigation", () => {
     ).toEqual([null, 0, 60, 0]);
   });
 
+  it.each([
+    [0, true, "预览来自其他分钟", " · 1970-01-01 00:00 UTC"],
+    [-60, false, "预览来自其他分钟", " · 1969-12-31 23:59 日志本地时间"],
+    [null, false, "预览无有效时间", ""],
+  ] as const)(
+    "separates a real preview notice from a literal message for first minute %s",
+    async (firstMinute, utc, cue, time) => {
+      const notice = cue + time;
+      const rows = [
+        { ...group, firstMinute },
+        {
+          ...group,
+          index: 1,
+          firstMinute: 60,
+          message: group.message + " " + notice,
+        },
+      ];
+      bridge((cmd) => {
+        if (cmd === "open_log") return { ...doc, utc, groups: 2 };
+        if (cmd === "timeline_page") return timeline;
+        if (cmd === "pattern_page") return { total: 2, rows };
+      });
+      render(<App />);
+      openFile();
+      fireEvent.click(
+        await screen.findByRole("button", { name: /1970-01-01 00:01/ }),
+      );
+      expect(await screen.findByText(notice)).toBeVisible();
+      const [real, literal] = resultRows("故障模式列表");
+      const name = `orders.Service 消息预览 orderId=17 failed ${notice} 1 / 3`;
+      expect(real).toHaveAccessibleName(name);
+      expect(literal).toHaveAccessibleName(
+        `${name} 消息预览含 1 处“${cue}”字样`,
+      );
+    },
+  );
+
+  it("counts repeated literal time cues by field with and without a minute filter", async () => {
+    const row = {
+      ...group,
+      logger:
+        "orders\u200b消息预览预览无有效时间预览来自其他分钟预览来自其他分钟",
+      message: "\u2060预览无有效时间预览无有效时间预览来自其他分钟",
+    };
+    const suffix =
+      "Logger 预览含 1 个特殊字符，消息预览含 1 个特殊字符，Logger 预览含 1 处“消息预览”字样，Logger 预览含 2 处“预览来自其他分钟”字样，Logger 预览含 1 处“预览无有效时间”字样，消息预览含 1 处“预览来自其他分钟”字样，消息预览含 2 处“预览无有效时间”字样";
+    const name =
+      "特殊字符 orders〔U+200B〕消息预览预览无有效时间预览来自其他分钟预览来自其他分钟 消息预览 特殊字符 〔U+2060〕预览无有效时间预览无有效时间预览来自其他分钟";
+    const invoke = bridge((cmd, { bucket }) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page")
+        return {
+          ...patterns,
+          rows: [bucket === null ? { ...row, count: row.global } : row],
+        };
+    });
+    render(<App />);
+    openFile();
+    expect(
+      await screen.findByRole("button", { name: /orders/ }),
+    ).toHaveAccessibleName(`${name} 3 ${suffix}`);
+    fireEvent.click(resultRows("时间线分钟")[0]);
+    const notice = "预览来自其他分钟 · 1970-01-01 00:00 日志本地时间";
+    expect(await screen.findByText(notice)).toBeVisible();
+    expect(resultRows("故障模式列表")[0]).toHaveAccessibleName(
+      `${name} ${notice} 1 / 3 ${suffix}`,
+    );
+    expect(invoke).not.toHaveBeenCalledWith("source_page", expect.anything());
+  });
+
   it("keeps the first preview minute when the last sample matches the filter", async () => {
     await openScopedSample(
       ({ sample }) => ({

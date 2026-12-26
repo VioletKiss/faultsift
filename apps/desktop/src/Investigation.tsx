@@ -1135,21 +1135,31 @@ const directionFlags = {
 };
 const emptyMessage = "（空消息） · 0 字节";
 const messageCue = "消息预览";
+const otherMinuteCue = "预览来自其他分钟";
+const untimedCue = "预览无有效时间";
 // Keep Tab run counts and leave joiners used for shaping and emoji intact.
 const hiddenCharacters = /(?!\t)[\p{Cc}\u00ad\u200b\u2060\ufeff]/gu;
 
-// The accessible name flattens the two visual rows. Literal cues in the
-// logger precede the real boundary. Report them after the numeric count,
-// where neither field can imitate the suffix.
+// The accessible name flattens the fields and time notice. Identify literal
+// cues after the numeric count, where neither field can imitate the suffix.
 function PreviewOrigin({ group }: { group: Group }) {
   const logger = group.logger.match(hiddenCharacters)?.length;
   const message = group.message.match(hiddenCharacters)?.length;
   const cues = group.logger.split(messageCue).length - 1;
-  if (!logger && !message && !cues) return null;
   const fields = [];
   if (logger) fields.push(`Logger 预览含 ${logger} 个特殊字符`);
   if (message) fields.push(`消息预览含 ${message} 个特殊字符`);
   if (cues) fields.push(`Logger 预览含 ${cues} 处“${messageCue}”字样`);
+  for (const [label, text] of [
+    ["Logger 预览", group.logger],
+    ["消息预览", group.message],
+  ]) {
+    for (const cue of [otherMinuteCue, untimedCue]) {
+      const count = text.split(cue).length - 1;
+      if (count) fields.push(`${label}含 ${count} 处“${cue}”字样`);
+    }
+  }
+  if (!fields.length) return null;
   return <span className="visually-hidden">{fields.join("，")}</span>;
 }
 
@@ -1483,8 +1493,8 @@ function PatternPanel({
                   {bucket !== null && g.firstMinute !== bucket && (
                     <small className="preview-minute">
                       {g.firstMinute === null
-                        ? "预览无有效时间"
-                        : `预览来自其他分钟 · ${stamp(g.firstMinute).slice(0, -3)} ${doc.utc ? "UTC" : "日志本地时间"}`}
+                        ? untimedCue
+                        : `${otherMinuteCue} · ${stamp(g.firstMinute).slice(0, -3)} ${doc.utc ? "UTC" : "日志本地时间"}`}
                     </small>
                   )}
                   {g.loggerRange?.truncated && (
