@@ -11211,19 +11211,17 @@ describe("desktop investigation", () => {
     expect(screen.getByRole("button", { name: "关闭文件" })).toBeEnabled();
     expect(disclosure).toHaveFocus();
   });
-  it("shows the exact selected format example without opening a file", () => {
-    const invoke = bridge(() => {});
-    render(<App />);
-    const selector = screen.getByLabelText("日志格式");
-    const summary = screen.getByText("Spring Boot Modern 格式示例", {
-      selector: "summary",
-    });
+  function checkFormatExamples(
+    selector: HTMLElement,
+    summary: HTMLElement,
+    prefix = "",
+  ) {
     const details = summary.closest("details")!;
     expect(details).not.toHaveAttribute("open");
     fireEvent.click(summary);
     function expectExample(label: string, line: string) {
       expect(details).toHaveAttribute("open");
-      expect(summary.textContent).toBe(`${label} 格式示例`);
+      expect(summary.textContent).toBe(`${prefix}${label} 格式示例`);
       expect(details.querySelector("code")?.textContent).toBe(line);
     }
     expectExample(
@@ -11247,6 +11245,14 @@ describe("desktop investigation", () => {
     );
     fireEvent.click(summary);
     expect(details).not.toHaveAttribute("open");
+  }
+  it("shows the exact selected format example without opening a file", () => {
+    const invoke = bridge(() => {});
+    render(<App />);
+    checkFormatExamples(
+      screen.getByLabelText("日志格式"),
+      screen.getByText("Spring Boot Modern 格式示例", { selector: "summary" }),
+    );
     expect(invoke).not.toHaveBeenCalled();
   });
 
@@ -11643,7 +11649,7 @@ describe("desktop investigation", () => {
   ] as const)(
     "uses header recognition for the format hint on %s logs",
     async (_, events, missing, invalid, noHeaders) => {
-      bridge((cmd) => {
+      const invoke = bridge((cmd) => {
         if (cmd === "open_log")
           return {
             ...doc,
@@ -11678,9 +11684,87 @@ describe("desktop investigation", () => {
         expect(summary.closest("details")).not.toHaveAttribute("open");
         fireEvent.click(summary);
         expectUntimedRows(["缺失时间", "0", "0", "0"]);
-      } else expect(screen.queryByText(/未识别到日志头/)).toBeNull();
+        const before = invoke.mock.calls.length;
+        const selector = screen.getByLabelText("下次打开的日志格式");
+        const example = screen.getByText("下次打开 · Log4j2 格式示例", {
+          selector: "summary",
+        });
+        expect(example.closest("[aria-live]")).toBeNull();
+        fireEvent.change(selector, { target: { value: "springModern" } });
+        checkFormatExamples(selector, example, "下次打开 · ");
+        expect(invoke).toHaveBeenCalledTimes(before);
+        expect(screen.getByText("当前格式 Log4j2")).toBeVisible();
+        expect(summary.closest("details")).toHaveAttribute("open");
+      } else {
+        expect(screen.queryByText(/未识别到日志头/)).toBeNull();
+        expect(screen.queryByText(/格式示例/)).toBeNull();
+      }
     },
   );
+  const unrecognized = {
+    ...doc,
+    events: "1",
+    missing: "1",
+    invalid: "0",
+    groups: 0,
+    noHeaders: true,
+    grouping: { ...zeroGrouping, fallback: "1" },
+  };
+  it("keeps the next format example until the unrecognized session is replaced", async () => {
+    const picker = deferred<null>();
+    let opens = 0;
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") {
+        if (++opens === 1) return unrecognized;
+        if (opens === 2) return picker.promise;
+        if (opens === 3) throw temporary;
+        if (opens === 4)
+          return { ...unrecognized, id: "13", profile: "logback" };
+        return { ...doc, id: "14", profile: "logback" };
+      }
+      if (cmd === "pattern_page")
+        return opens === 5 ? patterns : { total: 0, rows: [] };
+      if (cmd === "timeline_page")
+        return opens === 5 ? timeline : { total: 0, rows: [] };
+    });
+    render(<App />);
+    openFile();
+    await screen.findByText("此范围没有符合条件的模式。");
+    const selector = screen.getByLabelText("下次打开的日志格式");
+    const summary = screen.getByText("下次打开 · Spring Boot Modern 格式示例");
+    fireEvent.click(summary);
+    fireEvent.change(selector, { target: { value: "logback" } });
+    const label = "下次打开 · Logback 格式示例";
+    expect(screen.getByText(label)).toBe(summary);
+    expect(screen.getByText("当前格式 Spring Boot Modern")).toBeVisible();
+    summary.focus();
+    expect(fireEvent.keyDown(summary, { ctrlKey: true, key: "o" })).toBe(false);
+    expect(await screen.findByRole("button", { name: "取消" })).toHaveFocus();
+    expect(invoke).toHaveBeenCalledWith(
+      "open_log",
+      expect.objectContaining({ profile: "logback" }),
+    );
+    await act(async () => picker.resolve(null));
+    expect(summary).toHaveFocus();
+    expectFreshEnter(summary);
+    expect(summary.closest("details")).toHaveAttribute("open");
+    openFile();
+    expect(await screen.findByRole("alert")).toHaveTextContent("未切换文件");
+    expect(selector).toBeEnabled();
+    expect(selector).toHaveValue("logback");
+    expect(summary.closest("details")).toHaveAttribute("open");
+    expect(screen.getByText("当前格式 Spring Boot Modern")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "关闭提示" }));
+    openFile();
+    await screen.findByText("当前格式 Logback");
+    const next = screen.getByText(label);
+    expect(next.closest("details")).not.toHaveAttribute("open");
+    fireEvent.click(next);
+    openFile();
+    await screen.findByRole("button", { name: /orders.Service/ });
+    expect(screen.queryByText(/格式示例/)).toBeNull();
+    expect(screen.queryByText(/未识别到日志头/)).toBeNull();
+  });
   it.each([
     ["timeline_page", "时间线", "事件时间线", "时间线分钟"],
     ["pattern_page", "故障模式", "故障模式", "故障模式列表"],
@@ -12321,16 +12405,7 @@ describe("desktop investigation", () => {
   it("closes an expired session and blocks overlapping picker requests", async () => {
     const close = deferred<void>();
     const invoke = bridge((cmd) => {
-      if (cmd === "open_log")
-        return {
-          ...doc,
-          events: "1",
-          missing: "1",
-          invalid: "0",
-          groups: 0,
-          noHeaders: true,
-          grouping: { ...zeroGrouping, fallback: "1" },
-        };
+      if (cmd === "open_log") return unrecognized;
       if (cmd === "timeline_page") throw expired;
       if (cmd === "pattern_page") return { total: 0, rows: [] };
       if (cmd === "close_log")
@@ -12344,6 +12419,7 @@ describe("desktop investigation", () => {
       "文件会话已失效",
     );
     expect(screen.queryByText(/未识别到日志头/)).toBeNull();
+    expect(screen.queryByText(/格式示例/)).toBeNull();
     expect(screen.queryByText(/^全文件分组明细/)).toBeNull();
     expect(screen.queryByText(untimedLabel)).toBeNull();
     const workbench = screen.getByRole("main");
@@ -12401,6 +12477,7 @@ describe("desktop investigation", () => {
     expect(screen.getByRole("status")).toHaveTextContent("0 字节");
     expect(screen.getByText("当前格式 Spring Boot Modern")).toBeVisible();
     expect(screen.queryByText(/未识别到日志头/)).toBeNull();
+    expect(screen.queryByText(/格式示例/)).toBeNull();
     expect(screen.queryByText(/^全文件分组明细/)).toBeNull();
     expect(screen.queryByText(untimedLabel)).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();

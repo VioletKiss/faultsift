@@ -342,12 +342,14 @@ html:has(.replacement-progress [role="alert"]) {
   margin-top: 24px;
   font-size: 0.8rem;
 }
-.profile-example {
+.open-help .profile-example {
   grid-area: 1 / 1;
+}
+.open-help summary {
+  max-width: calc(100% - 11rem);
 }
 .profile-example summary {
   width: fit-content;
-  max-width: calc(100% - 11rem);
   cursor: pointer;
   color: #174587;
   line-height: 1.8;
@@ -459,6 +461,12 @@ html:has(.patterns) {
   color: #183e71;
   background: #e0edfd;
   border-left: 3px solid var(--accent);
+}
+.format-hint .profile-example {
+  margin-top: 6px;
+}
+.format-hint code {
+  background: white;
 }
 .file-meta {
   display: flex;

@@ -363,6 +363,16 @@ export default function App() {
         </div>
       )
     : undefined;
+  const profileExample = (
+    <details className="profile-example">
+      <summary onKeyDown={preventRepeatedEnter}>
+        {doc && "下次打开 · "}
+        {profileLabels[profile]} 格式示例
+      </summary>
+      <code>{profileExamples[profile].line}</code>
+      <p>{profileExamples[profile].hint}</p>
+    </details>
+  );
   const controls = (
     <div className="open-controls">
       <label>
@@ -480,6 +490,7 @@ export default function App() {
           busy={busy}
           paused={settling}
           fileError={fileError}
+          profileExample={profileExample}
           profileInfo={
             <p className="profile-info" aria-live="polite" aria-atomic="true">
               <span className="current-profile">
@@ -506,13 +517,7 @@ export default function App() {
             <p>选择 Java 日志格式，在本机分析时间线、故障模式与原文。</p>
             {controls}
             <div className="open-help">
-              <details className="profile-example">
-                <summary onKeyDown={preventRepeatedEnter}>
-                  {profileLabels[profile]} 格式示例
-                </summary>
-                <code>{profileExamples[profile].line}</code>
-                <p>{profileExamples[profile].hint}</p>
-              </details>
+              {profileExample}
               <div className="shortcut">
                 <kbd>Ctrl</kbd> + <kbd>O</kbd>
                 <span>打开本地文件</span>

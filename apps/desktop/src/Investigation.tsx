@@ -3007,6 +3007,7 @@ export function Investigation({
   fileError,
   title: titleRef,
   profileInfo,
+  profileExample,
 }: {
   doc: Summary;
   open: MouseEventHandler<HTMLButtonElement>;
@@ -3015,6 +3016,7 @@ export function Investigation({
   paused: boolean;
   fileError?: (resume?: () => void) => ReactNode;
   profileInfo: ReactNode;
+  profileExample: ReactNode;
 }) {
   // App keys this subtree by session ID. A failed replacement keeps this
   // investigation, while a successful one starts with no retired state.
@@ -3145,9 +3147,12 @@ export function Investigation({
         </div>
       </div>
       {doc.noHeaders && (
-        <p className="format-hint" role="note">
-          未识别到日志头。请核对上方的日志格式，选择匹配的格式后重新打开文件。
-        </p>
+        <div className="format-hint">
+          <p role="note">
+            未识别到日志头。请核对上方的日志格式，选择匹配的格式后重新打开文件。
+          </p>
+          {profileExample}
+        </div>
       )}
       <div className="columns">
         <TimelinePanel
