@@ -64,6 +64,7 @@ const {
   installInvoke,
   controlReplacement,
   verifyProgress,
+  verifyInspection,
   verifyRestored,
 } = require("./replacement.cjs");
 const {
@@ -3014,13 +3015,14 @@ test("bad requests and duplicate calls stay visible after the app catches them",
   }
 });
 
-test("replacement progress must retain the previous byte, exact counters and safely labeled name", () => {
+function replacementView() {
   const name =
-    "文件名含方向控制符 · 备份[U+202E]" + "a".repeat(160) + "[U+2069].log";
-  const view = {
+    "文件名含方向控制符 · 特殊字符 备份〔空格×2〕〔U+200B〕[[U+202E][U+202E]" +
+    "a".repeat(160) +
+    "[U+2069].log";
+  return {
     retained: true,
     visible: true,
-    focused: true,
     disabled: false,
     phase: "新文件 · 正在扫描日志",
     percent: 99.9,
@@ -3028,6 +3030,13 @@ test("replacement progress must retain the previous byte, exact counters and saf
       "已扫描 18,446,744,073,709,551,614 / 18,446,744,073,709,551,615 字节99.9%",
     name,
     title: name,
+  };
+}
+
+test("replacement progress must retain the previous byte, exact counters and safely labeled name", () => {
+  const view = {
+    ...replacementView(),
+    focused: true,
     error: "取消失败，可重试。测试命令失败。",
   };
   const verify = (change) =>
@@ -3051,6 +3060,76 @@ test("replacement progress must retain the previous byte, exact counters and saf
     { error: undefined },
   ])
     assert.throws(() => verify(change), { code: "ERR_ASSERTION" });
+});
+
+test("pending name inspection keeps the marked byte fixed and returns focus to Cancel", () => {
+  const position = [0, 200, 340.5, 217.25];
+  for (const [step, offset, suffix] of [
+    ["focus", 0, false],
+    ["pan", 40, false],
+    ["end", 719, true],
+    ["home", 0, false],
+    ["end again", 720, true],
+    ["return", 0, false],
+  ]) {
+    const nameFocused = step !== "return";
+    const inspection = {
+      trusted: true,
+      focused: nameFocused,
+      outlined: nameFocused,
+      tabIndex: 0,
+      offset,
+      width: 180,
+      total: 900,
+      suffix,
+    };
+    const view = {
+      ...replacementView(),
+      focused: !nameFocused,
+      position: [...position],
+      inspection,
+    };
+    verifyInspection(view, step, position);
+    const reject = (change) =>
+      assert.throws(
+        () => verifyInspection({ ...view, ...change }, step, position),
+        { code: "ERR_ASSERTION" },
+        step + ": " + JSON.stringify(change),
+      );
+    for (const [i, value] of position.entries())
+      reject({ position: position.with(i, value + 0.25) });
+    const unescaped = view.name.replace("[[", "[");
+    for (const change of [
+      { retained: false },
+      { visible: false },
+      { focused: nameFocused },
+      { disabled: true },
+      { phase: "正在扫描日志" },
+      { percent: 100 },
+      { label: view.label.replace("614", "615") },
+      { name: unescaped, title: unescaped },
+      { title: "old.log" },
+      { error: "取消失败" },
+    ])
+      reject(change);
+    const invalid = (change) =>
+      reject({ inspection: { ...inspection, ...change } });
+    invalid({ trusted: false });
+    invalid({ tabIndex: -1 });
+    invalid({ focused: !nameFocused });
+    invalid({ width: 0 });
+    invalid({ total: inspection.width });
+    if (nameFocused) invalid({ outlined: false });
+    if (step === "pan") {
+      invalid({ offset: 0 });
+      invalid({ offset: inspection.width });
+      invalid({ total: inspection.width + offset });
+    } else if (suffix) {
+      invalid({ offset: 718 });
+      invalid({ offset: 722 });
+      invalid({ suffix: false });
+    } else invalid({ offset: 1 });
+  }
 });
 
 test("a held cancellation retry must reach the old button without activating it", () => {

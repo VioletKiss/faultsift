@@ -122,6 +122,60 @@ function watchReplacement(control, record, installInvoke) {
   const events = [];
   const keys = ["keydown", "click", "keyup"];
   const capture = (event) => record(events, cancel(), origin, event);
+  let stroke;
+  function inspectKey(event) {
+    const move = stroke;
+    if (!move) return;
+    const down = event.type === "keydown";
+    move.trusted &&=
+      event.isTrusted &&
+      !event.repeat &&
+      event.key === move.key &&
+      event.shiftKey === move.shift &&
+      event.target === (down ? move.from : move.to) &&
+      move.count === (down ? 0 : 1);
+    move.count++;
+    if (!down)
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          move.painted = true;
+        }),
+      );
+  }
+  function inspection(name) {
+    if (!stroke || !name) return;
+    const style = getComputedStyle(name);
+    const suffix = "[U+2069].log";
+    const text = name.firstChild;
+    const range = document.createRange();
+    range.setStart(text, text.length - suffix.length);
+    range.setEnd(text, text.length);
+    const end = range.getBoundingClientRect();
+    const box = name.getBoundingClientRect();
+    return {
+      trusted: stroke.trusted && stroke.count === 2 && name === stroke.name,
+      focused: document.activeElement === name,
+      outlined:
+        name.matches(":focus-visible") &&
+        style.outlineStyle !== "none" &&
+        parseFloat(style.outlineWidth) > 0,
+      tabIndex: name.tabIndex,
+      offset: name.scrollLeft,
+      width: name.clientWidth,
+      total: name.scrollWidth,
+      suffix:
+        text.data.endsWith(suffix) &&
+        end.width > 0 &&
+        end.height > 0 &&
+        end.left >= box.left - 1 &&
+        end.right <= box.right + 1 &&
+        end.top >= box.top - 1 &&
+        end.bottom <= box.bottom + 1 &&
+        name.contains(
+          document.elementFromPoint(end.right - 1, end.top + end.height / 2),
+        ),
+    };
+  }
   origin.focus();
   if (document.activeElement !== origin || !marker || !pattern)
     throw Error("Missing retained evidence");
@@ -129,7 +183,27 @@ function watchReplacement(control, record, installInvoke) {
   window.replacement = {
     ...bridge,
     reveal: () => marker.scrollIntoView({ block: "center", inline: "nearest" }),
+    inspect(key, shift) {
+      const name = $(".pending-name");
+      if (name?.tabIndex !== 0) throw Error("Pending filename unreachable");
+      if (!stroke) {
+        document.addEventListener("keydown", inspectKey, true);
+        document.addEventListener("keyup", inspectKey, true);
+      }
+      stroke = {
+        name,
+        key,
+        shift,
+        count: 0,
+        trusted: true,
+        painted: false,
+        from: shift ? cancel() : name,
+        to: key === "Tab" && !shift ? cancel() : name,
+      };
+    },
+    painted: () => stroke.painted,
     watch() {
+      stroke = undefined;
       for (const key of keys) document.addEventListener(key, capture, true);
     },
     released: () => events.some(([type]) => type === "keyup"),
@@ -154,6 +228,7 @@ function watchReplacement(control, record, installInvoke) {
           document.documentElement.scrollWidth <= innerWidth,
         name: name?.textContent,
         title: name?.title,
+        inspection: inspection(name),
         phase: phase?.textContent,
         label: label?.textContent,
         percent: meter?.value,
@@ -178,6 +253,8 @@ function watchReplacement(control, record, installInvoke) {
       };
     },
     finish() {
+      document.removeEventListener("keydown", inspectKey, true);
+      document.removeEventListener("keyup", inspectKey, true);
       for (const key of keys) document.removeEventListener(key, capture, true);
       delete window.replacement;
       return bridge.restore();
@@ -187,20 +264,28 @@ function watchReplacement(control, record, installInvoke) {
 }
 
 const longPart = "a".repeat(160);
-const pendingName = "备份\u202e" + longPart + "\u2069.log";
+const pendingName = "备份  \u200b[U+202E]\u202e" + longPart + "\u2069.log";
 const safeName =
-  "文件名含方向控制符 · 备份[U+202E]" + longPart + "[U+2069].log";
+  "文件名含方向控制符 · 特殊字符 备份〔空格×2〕〔U+200B〕[[U+202E][U+202E]" +
+  longPart +
+  "[U+2069].log";
 const total = "18446744073709551615";
 const nearEnd = "18446744073709551614";
 const scan = "正在扫描日志";
 const stopping = "正在取消，等待分析停止…";
 
-function verifyProgress(state, phase, scanned, failed = false) {
+function verifyProgress(
+  state,
+  phase,
+  scanned,
+  failed = false,
+  inspecting = false,
+) {
   assert(state.retained, "previous evidence replaced");
   assert(state.visible, "progress or retained byte not visible");
   assert.equal(state.phase, "新文件 · " + phase);
   assert.equal(state.disabled, phase === stopping);
-  if (!state.disabled) assert(state.focused, "Cancel focus");
+  if (!state.disabled) assert.equal(state.focused, !inspecting, "Cancel focus");
   assert.equal(
     state.error,
     failed ? "取消失败，可重试。测试命令失败。" : undefined,
@@ -216,6 +301,39 @@ function verifyProgress(state, phase, scanned, failed = false) {
       ? `已扫描 ${format(scanned)} / ${format(total)} 字节${percent.toFixed(1)}%`
       : undefined,
   );
+}
+
+function verifyInspection(view, step, position) {
+  const reading = step !== "return";
+  verifyProgress(view, scan, nearEnd, false, reading);
+  assert.deepEqual(
+    view.position,
+    position,
+    "byte moved during filename inspection",
+  );
+  const label = view.inspection;
+  assert(
+    label?.trusted,
+    "expected a trusted key on the pending filename or Cancel",
+  );
+  assert.equal(label.tabIndex, 0);
+  assert.equal(label.focused, reading);
+  if (reading) assert(label.outlined, "missing filename focus outline");
+  const { width, total, offset } = label;
+  assert(width > 0 && total > width, "expected a clipped filename");
+  if (step === "end" || step === "end again") {
+    assert(
+      Math.abs(total - width - offset) <= 1 && label.suffix,
+      "hidden filename suffix",
+    );
+  } else if (step === "pan") {
+    assert(
+      offset > 0 && offset < Math.min(width, total - width),
+      "expected overlapping filename text",
+    );
+  } else {
+    assert.equal(offset, 0, "expected the beginning of the filename");
+  }
 }
 
 function verifyRestored(state) {
@@ -285,6 +403,29 @@ async function exerciseReplacement(
     await wait("counters only", "replacement.state().percent === 99.9");
     await check("retain replacement name", scan, nearEnd);
 
+    for (const [step, code, vk] of [
+      ["focus", "Tab", 9],
+      ["pan", "ArrowRight", 39],
+      ["end", "End", 35],
+      ["home", "Home", 36],
+      ["end again", "End", 35],
+      ["return", "Tab", 9],
+    ]) {
+      const shift = step === "focus";
+      await evaluate(`replacement.inspect('${code}', ${shift})`);
+      const input = {
+        key: code,
+        code,
+        windowsVirtualKeyCode: vk,
+        modifiers: shift ? 8 : 0,
+      };
+      key({ ...input, type: "rawKeyDown" });
+      key({ ...input, type: "keyUp" });
+      await wait("filename " + step, "replacement.painted()");
+      verifyInspection(await state(), step, position);
+      checks.push({ name: "pending filename " + step });
+    }
+
     await pending("open_progress");
     pressEnter();
     await pending("cancel_open");
@@ -326,6 +467,7 @@ module.exports = {
   installInvoke,
   controlReplacement,
   exerciseReplacement,
+  verifyInspection,
   verifyProgress,
   verifyRestored,
 };
