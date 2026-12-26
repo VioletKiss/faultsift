@@ -31,6 +31,7 @@ const {
 const { verifyPointer } = require("./pointer.cjs");
 const { verifyReaderKey } = require("./reader.cjs");
 const { holdActivity } = require("./activity.cjs");
+const { interruptOpens, verifyOpenFailure } = require("./retry.cjs");
 const {
   checkActivity,
   verifyMinute,
@@ -2031,6 +2032,132 @@ test("the injected controller forwards other calls and restores each bridge shap
     assert.equal(host.core, core);
     assert.equal(core.invoke, invoke);
   }
+});
+
+test("open failures must retain evidence and offer both recovery actions", () => {
+  const state = {
+    retained: true,
+    focused: true,
+    busy: false,
+    title: "打开日志失败，未切换文件",
+    message: "未能与桌面应用通信，请重试。",
+    actions: ["关闭提示", "返回原文"],
+  };
+  verifyOpenFailure(state);
+  for (const change of [
+    { retained: false },
+    { focused: false },
+    { busy: true },
+    { title: "打开日志失败" },
+    { message: "另一个文件正在打开。" },
+    { message: "injected open failure" },
+    { actions: ["关闭提示"] },
+  ])
+    assert.throws(() => verifyOpenFailure({ ...state, ...change }));
+});
+
+const installRetry = new Function(
+  "window",
+  `return (${interruptOpens})(window, ${installInvoke})`,
+);
+const injected = { name: "Error", message: "injected open failure" };
+
+function retryBridge(reply = async () => {}) {
+  const calls = [];
+  const core = Object.freeze({
+    invoke(...args) {
+      assert.equal(this, core);
+      calls.push(args);
+      return reply(...args);
+    },
+  });
+  const host = Object.freeze({ core });
+  const win = { __TAURI__: host };
+  const gate = installRetry(win);
+  const send = (cmd, request) =>
+    win.__TAURI__.core.invoke(cmd, { request }, { headers: {} });
+  function begin(request) {
+    assert.equal(gate.arm(), true);
+    return send("begin_open", request);
+  }
+  async function firstTwo() {
+    for (const id of ["1", "2"]) {
+      await assert.rejects(begin(id), injected);
+      assert.equal(gate.count(), Number(id));
+    }
+  }
+  function restore(success = false) {
+    assert.equal(gate.restore(), success);
+    assert.equal(win.__TAURI__, host);
+  }
+  return { gate, calls, send, begin, firstTwo, restore };
+}
+
+test("only the first and third registrations reach the host before a dropped start", async () => {
+  const ack = {};
+  const { gate, calls, send, begin, firstTwo, restore } = retryBridge(
+    async () => ack,
+  );
+  await firstTwo();
+  assert.equal(await begin("3"), ack);
+  assert.equal(gate.count(), 2);
+  await assert.rejects(send("open_log", "3"), injected);
+  assert.equal(gate.count(), 3);
+  assert.deepEqual(calls, [
+    ["begin_open", { request: "1" }, { headers: {} }],
+    ["begin_open", { request: "3" }, { headers: {} }],
+  ]);
+  restore(true);
+});
+
+test("host rejections survive both registration hooks and invalidate the run", async () => {
+  for (const id of ["1", "3"]) {
+    const busy = { kind: "busy" };
+    const { gate, begin, firstTwo, restore } = retryBridge(
+      async (_, { request }) => {
+        if (request === id) throw busy;
+      },
+    );
+    if (id === "3") await firstTwo();
+    await assert.rejects(begin(id), (err) => err === busy);
+    assert.throws(gate.count, /host rejected registration/);
+    restore();
+  }
+});
+
+test("automatic retries, invalid IDs, extra reads and stale starts fail before delivery", async () => {
+  for (const [stage, cmd, request] of [
+    ["idle", "begin_open", "3"],
+    ["armed", "begin_open"],
+    ["armed", "begin_open", ""],
+    ["armed", "begin_open", 3],
+    ["armed", "begin_open", "1"],
+    ["armed", "begin_open", "2"],
+    ["armed", "open_log", "3"],
+    ["armed", "source_page", "3"],
+    ["registered", "open_log", "2"],
+  ]) {
+    const { gate, calls, send, begin, firstTwo, restore } = retryBridge();
+    await firstTwo();
+    if (stage === "armed") gate.arm();
+    if (stage === "registered") await begin("3");
+    await assert.rejects(send(cmd, request), /unexpected open command/);
+    assert.equal(calls.length, stage === "registered" ? 2 : 1);
+    assert.throws(gate.count);
+    restore();
+  }
+});
+
+test("overlap while awaiting a registration cannot count as a lost reply", async () => {
+  const { promise, resolve } = Promise.withResolvers();
+  const { gate, begin, restore } = retryBridge(() => promise);
+  const pending = begin("1");
+  assert.equal(gate.count(), 0);
+  assert.throws(gate.arm);
+  resolve();
+  await assert.rejects(pending, /unexpected open command/);
+  assert.throws(gate.count);
+  restore();
 });
 
 const installActivity = new Function(

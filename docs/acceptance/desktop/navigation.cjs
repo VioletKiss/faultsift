@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { until } = require("../v0.1.0/run_desktop.cjs");
 const { exerciseReplacement } = require("./replacement.cjs");
+const { exerciseOpenRetry } = require("./retry.cjs");
 const { exerciseReaderReturn, exerciseSelection } = require("./selection.cjs");
 const { exerciseReaderKeys } = require("./reader.cjs");
 const { exercisePatterns } = require("./patterns.cjs");
@@ -1280,6 +1281,7 @@ async function verifyNavigation(
     resizeEvidence,
     checks,
   });
+  await exerciseOpenRetry({ evaluate, wait, send, enter, pickBreaks, checks });
 }
 
 module.exports = {
