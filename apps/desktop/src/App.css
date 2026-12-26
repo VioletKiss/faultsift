@@ -530,6 +530,14 @@ html:has(.patterns) {
   font: 0.8rem var(--mono);
   color: var(--muted);
 }
+.timeline {
+  display: flex;
+  flex-direction: column;
+}
+.minute-navigation {
+  /* Keep the focused controls above the footer while rows are loading. */
+  margin-top: auto;
+}
 .minute-hint {
   display: none;
 }
@@ -555,6 +563,7 @@ html:has(.patterns) {
 }
 .neighbors button {
   padding: 5px 7px;
+  scroll-margin-block: 6px;
 }
 .neighbors small {
   display: flex;
@@ -657,10 +666,16 @@ html:has(.patterns) {
   text-align: right;
 }
 .rows {
+  --rows-limit: 265px;
   position: relative;
-  max-height: 265px;
+  max-height: var(--rows-limit);
   overflow: auto;
   scrollbar-gutter: stable;
+}
+/* Only multi-page timelines have a scale. Keep their pager and step
+   controls in place even when the last page has just one minute. */
+.timeline-scale ~ .rows {
+  height: var(--rows-limit);
 }
 .rows button {
   width: 100%;
@@ -1255,7 +1270,7 @@ html:has(.patterns) {
     line-height: 1.7;
   }
   .rows {
-    max-height: 190px;
+    --rows-limit: 190px;
   }
   .sample-minute {
     column-gap: 7px;

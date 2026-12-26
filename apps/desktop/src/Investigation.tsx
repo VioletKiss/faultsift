@@ -437,11 +437,17 @@ function bucketGap({ start, previous }: Bucket, utc: boolean) {
     description: `上一时间桶 ${time} ${utc ? "UTC" : "日志本地时间"}，起点相隔 ${distance}`,
   };
 }
-function ownsStep(control: StepControl) {
+function revealStepControl(control: StepControl) {
   const button = control.current;
   if (!button || document.activeElement !== button) return false;
   const box = button.getBoundingClientRect();
-  return box.bottom > 0 && box.top < window.innerHeight;
+  const top = viewportTop();
+  if (box.bottom <= top || box.top >= window.innerHeight) return false;
+  // A wrapped hint can extend the button or its focus outline past the
+  // viewport. Leave it alone if the user has scrolled away completely.
+  if (box.top - 5 < top || box.bottom + 5 > window.innerHeight)
+    button.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  return true;
 }
 
 function Neighbors({
@@ -476,13 +482,13 @@ function Neighbors({
   const stepping = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
     if (!data) return;
-    // A wrapping hint can push the already aligned minute below the window.
-    // If the page arrives later, TimelinePanel handles the initial reveal.
+    // Check the row after the activity controls settle. If the page
+    // arrives later, TimelinePanel handles the initial reveal.
     const row = selectedMinute.current;
     const list = row?.parentElement;
-    if (!row || !list) return;
     const focused = document.activeElement === row;
-    if (!focused && !ownsStep(stepping)) return;
+    if (!focused && !revealStepControl(stepping)) return;
+    if (!row || !list) return;
     const target = row.getBoundingClientRect();
     if (
       target.bottom <= window.innerHeight ||
@@ -589,7 +595,7 @@ function revealRow(row: HTMLButtonElement | null, origin?: MinuteOrigin) {
       focusAndReveal(row);
   } else if (
     origin
-      ? ownsStep(origin)
+      ? revealStepControl(origin)
       : panel?.querySelector(".peaks button:focus, h2:focus")
   ) {
     row.scrollIntoView?.({ block: "nearest", inline: "nearest" });
@@ -653,9 +659,26 @@ function timelineMaximum(doc: Summary, rows: Bucket[], pageOnly: boolean) {
   return max;
 }
 
+function minuteLayout(button: HTMLButtonElement) {
+  const main = button.closest("main");
+  const locator = main?.querySelector<HTMLFormElement>(".minute-locator");
+  // Reserve only the visible part of a scrolled document. A shorter
+  // loading state or an empty result would otherwise clamp scrollY.
+  const height =
+    main && window.scrollY > 0
+      ? window.innerHeight - main.getBoundingClientRect().top
+      : undefined;
+  const locatorHeight =
+    locator && (locator.style.minHeight || locator.querySelector("[role]"))
+      ? locator.getBoundingClientRect().height
+      : undefined;
+  return height || locatorHeight ? { height, locatorHeight } : undefined;
+}
+
 function TimelinePanel({
   doc,
   invalidate,
+  locatorHeight,
   position,
   heading,
   selectedRow,
@@ -670,7 +693,12 @@ function TimelinePanel({
   selectedRow: RefObject<HTMLButtonElement | null>;
   patterns: ScopeLink;
   navigation: ReactNode;
-  select: (b: number | null, page?: number) => void;
+  locatorHeight?: number;
+  select: (
+    b: number | null,
+    page?: number,
+    pointer?: HTMLButtonElement,
+  ) => void;
 }) {
   const { page, bucket: selected } = position;
   const [pageScale, setPageScale] = useState(false);
@@ -683,7 +711,7 @@ function TimelinePanel({
   );
   const data = res.data;
   const turn = usePageTurn(heading, page, selected, res);
-  // Toggling the scope can add or remove a hint above the list. The
+  // A scope change can clear locator feedback above the list. The
   // activated button stays focused even when it is no longer selected.
   const activated = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
@@ -775,6 +803,7 @@ function TimelinePanel({
       {data && data.total > 0 && (
         <MinuteLocator
           key={`${page}/${selected}`}
+          reservedHeight={locatorHeight}
           id={doc.id}
           utc={doc.utc}
           selected={selected}
@@ -793,19 +822,6 @@ function TimelinePanel({
           {peakButton("pattern", doc.patternPeak)}
         </div>
       )}
-      {selected !== null &&
-        (navigation ||
-          data?.rows.some((b) => b.start === selected && b.groups > 0)) && (
-          <div className="minute-navigation">
-            {navigation || (
-              <p className="minute-hint">
-                已选 {stamp(selected).slice(0, -3)}
-                <br />
-                选择下方的故障模式，即可跳转到它上一次或下一次出现的分钟。
-              </p>
-            )}
-          </div>
-        )}
       {data ? (
         <>
           {data.total > timelinePageSize && (
@@ -875,7 +891,11 @@ function TimelinePanel({
                       rowInView(button)
                     )
                       activated.current = button;
-                    select(b.start === selected ? null : b.start);
+                    select(
+                      b.start === selected ? null : b.start,
+                      page,
+                      event.detail > 0 ? button : undefined,
+                    );
                   }}
                 >
                   {gap && (
@@ -911,6 +931,20 @@ function TimelinePanel({
           retryButton={turn.retryButton}
         />
       )}
+      {/* Keep the same minute under the pointer when the hint appears. */}
+      {selected !== null &&
+        (navigation ||
+          data?.rows.some((b) => b.start === selected && b.groups > 0)) && (
+          <div className="minute-navigation">
+            {navigation || (
+              <p className="minute-hint">
+                已选 {stamp(selected).slice(0, -3)}
+                <br />
+                选择下方的故障模式，即可跳转到它上一次或下一次出现的分钟。
+              </p>
+            )}
+          </div>
+        )}
       <footer>
         缺失时间 {number(doc.missing)} <span>·</span> 无效时间{" "}
         {number(doc.invalid)}
@@ -2563,6 +2597,13 @@ export function Investigation({
   const toMinute = useRef<HTMLButtonElement>(null);
   const readerHeading = useRef<HTMLHeadingElement>(null);
   const requestedPattern = useRef<number | null>(null);
+  const [layout, setLayout] = useState<ReturnType<typeof minuteLayout>>();
+  useEffect(() => {
+    if (!layout) return;
+    const release = () => setLayout(undefined);
+    window.addEventListener("resize", release);
+    return () => window.removeEventListener("resize", release);
+  }, [layout]);
   const [position, setPosition] = useState<TimelinePosition>({
       page: 0,
       bucket: null,
@@ -2588,12 +2629,12 @@ export function Investigation({
     { start, timelinePage, patternPage }: ActivityMinute,
     origin: MinuteOrigin,
   ) {
-    // A collapsing page can move a newly focused reader control out of
-    // view when the rows return, even if we leave keyboard focus alone.
+    // Keep the step controls and the reader in place during a page turn.
     const pendingHeight =
-      origin === "reader" && timelinePage !== position.page
+      timelinePage !== position.page
         ? heading.current?.closest("section")?.getBoundingClientRect().height
         : undefined;
+    setLayout(undefined);
     setPosition({ bucket: start, page: timelinePage, origin, pendingHeight });
     setPatternPage(patternPage);
   }
@@ -2633,7 +2674,7 @@ export function Investigation({
     );
   }
   return (
-    <main className="workbench">
+    <main className="workbench" style={{ minHeight: layout?.height }}>
       {fileError?.(
         group
           ? () => {
@@ -2666,6 +2707,7 @@ export function Investigation({
       <div className="columns">
         <TimelinePanel
           doc={doc}
+          locatorHeight={layout?.locatorHeight}
           invalidate={setInvalid}
           heading={heading}
           selectedRow={selectedMinute}
@@ -2693,13 +2735,15 @@ export function Investigation({
                 step={step}
                 showGlobal={(page) => {
                   patternHeading.current?.focus();
+                  setLayout(undefined);
                   setPosition({ bucket: null, page: position.page });
                   setPatternPage(page);
                 }}
               />
             )
           }
-          select={(bucket, page = position.page) => {
+          select={(bucket, page = position.page, pointer) => {
+            setLayout(pointer && minuteLayout(pointer));
             setPosition({ bucket, page });
             if (bucket !== position.bucket) setPatternPage(0);
             setGroup(null);

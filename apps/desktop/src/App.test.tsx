@@ -4359,7 +4359,16 @@ describe("desktop investigation", () => {
     },
   );
 
-  it.each(["clipped", "fits", "moved", "returned", "scrolled", "browsing"])(
+  it.each([
+    "clipped",
+    "fits",
+    "moved",
+    "returned",
+    "scrolled",
+    "browsing",
+    "control",
+    "outline",
+  ])(
     "keeps the stepped minute in view when a late neighbor hint wraps (%s)",
     async (position) => {
       const late = deferred<void>();
@@ -4399,12 +4408,20 @@ describe("desktop investigation", () => {
       if (position === "moved" || position === "returned") source.focus();
       if (position === "returned") next.focus();
       const edge = window.innerHeight;
-      next.getBoundingClientRect = () =>
-        new DOMRect(0, position === "scrolled" ? -100 : edge - 340, 100, 70);
+      const control = position === "control" || position === "outline";
+      const showButton = vi.fn();
+      next.scrollIntoView = showButton;
+      const top = control
+        ? edge - (position === "outline" ? 73 : 44)
+        : position === "scrolled"
+          ? -100
+          : edge - 340;
+      next.getBoundingClientRect = () => new DOMRect(0, top, 100, 70);
       row.parentElement!.getBoundingClientRect = () =>
         new DOMRect(0, edge - 228, 300, 260);
-      const bottom =
-        position === "fits"
+      const bottom = control
+        ? edge - 120
+        : position === "fits"
           ? edge
           : edge + (position === "browsing" ? 100 : 31);
       row.getBoundingClientRect = () => new DOMRect(0, bottom - 65, 300, 65);
@@ -4419,6 +4436,7 @@ describe("desktop investigation", () => {
           inline: "nearest",
         });
       else expect(reveal).not.toHaveBeenCalled();
+      expect(showButton).toHaveBeenCalledTimes(control ? 1 : 0);
       expect(position === "moved" ? source : next).toHaveFocus();
       expect(invoke).toHaveBeenCalledTimes(before);
     },
@@ -4453,9 +4471,13 @@ describe("desktop investigation", () => {
       fireEvent.click(await screen.findByText("orders.Service"));
       const source = await screen.findByLabelText("日志原文");
       const next = screen.getByRole("button", { name: "下一活跃分钟" });
+      const panel = next.closest("section")!;
+      panel.getBoundingClientRect = () => new DOMRect(0, 0, 310, 650);
       next.focus();
       fireEvent.click(next);
       await screen.findByText("早 1 天 2 小时 2 分钟");
+      expect(panel.style.minHeight).toBe("650px");
+      expect(screen.getByRole("button", { name: "下一活跃分钟" })).toBe(next);
       next.getBoundingClientRect = () =>
         new DOMRect(0, position === "scrolled" ? -100 : 50, 100, 70);
       const previous = screen.getByRole("button", { name: "上一活跃分钟" });
@@ -4481,6 +4503,8 @@ describe("desktop investigation", () => {
           name: /^1970-01-02 02:03/,
           pressed: true,
         });
+        expect(panel.style.minHeight).toBe("");
+        expect(screen.getByRole("button", { name: "下一活跃分钟" })).toBe(next);
         expect(owner).toHaveFocus();
         expect(reveal.mock.contexts).toEqual(
           position === "active" ? [row] : [],
@@ -5621,6 +5645,50 @@ describe("desktop investigation", () => {
     return { field, submit, requests, invoke };
   }
 
+  it.each(["invalid", "gap", "pending", "retry"])(
+    "keeps the clicked minute in place when retiring locator feedback (%s)",
+    async (state) => {
+      const late = deferred<unknown>();
+      const { field, submit, requests } = await openLocator(() => {
+        if (state === "retry") throw temporary;
+        if (state === "pending") return late.promise;
+        return { exact: null, previous: earlier, next: later };
+      });
+      submit(state === "invalid" ? "!" : "1970-01-01 00:00");
+      if (state === "gap") await screen.findByText("该分钟没有时间线记录");
+      if (state === "retry") await screen.findByText("重试定位分钟");
+      const form = () => field().closest("form")!;
+      const main = screen.getByRole("main");
+      const [row] = resultRows("时间线分钟");
+      form().getBoundingClientRect = () => new DOMRect(0, -100, 600, 96);
+      main.getBoundingClientRect = () => new DOMRect(0, -462, 660, 1120);
+      vi.stubGlobal("scrollY", 530);
+      vi.stubGlobal("innerHeight", 520);
+      act(() => row.focus());
+      if (state === "pending") {
+        expect(screen.queryByText("正在定位分钟…")).toBeNull();
+        expect(form().style.minHeight).toBe("96px");
+      }
+      fireEvent.click(row, { detail: 1 });
+      expect(form().style.minHeight).toBe("96px");
+      expect(main.style.minHeight).toBe("982px");
+      expect(form().querySelector("[role]")).toBeNull();
+      await act(async () => late.resolve(hit(distant)));
+      expect(row).toHaveFocus();
+      expect(row).toHaveAttribute("aria-pressed", "true");
+      expect(requests("timeline_page")).toHaveLength(1);
+      expect(requests("pattern_page").map((args) => args.bucket)).toEqual([
+        null,
+        -60,
+      ]);
+      expect(main.style.minHeight).toBe("982px");
+      fireEvent.resize(window);
+      expect(main.style.minHeight).toBe("");
+      expect(form().style.minHeight).toBe("");
+      expect(row).toHaveFocus();
+    },
+  );
+
   it("retires minute options and pending results on multiline edits without losing evidence", async () => {
     const exact = deferred<unknown>(),
       stale = deferred<void>();
@@ -6162,6 +6230,55 @@ describe("desktop investigation", () => {
   }
   const tabStops = (rows: HTMLElement[]) => rows.map((row) => row.tabIndex);
 
+  it("keeps the minute list ahead of the hint and active controls between pointer clicks", async () => {
+    const invoke = await openFrequencyFixture();
+    const [first, second] = resultRows("时间线分钟");
+    const before = invoke.mock.calls.length;
+    const click = (button: HTMLElement, detail = 1) => {
+      act(() => button.focus());
+      fireEvent.click(button, { detail });
+    };
+    const hint = () => screen.findByText(/选择下方的故障模式/);
+    function checkPosition(control: HTMLElement) {
+      expect(
+        second.compareDocumentPosition(control) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        control.compareDocumentPosition(
+          screen.getByRole("heading", { name: "故障模式" }),
+        ) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+    click(second);
+    checkPosition(await hint());
+    expect(second).toHaveFocus();
+    click(second, 2);
+    await screen.findByText("orders.Service");
+    expect(screen.queryByText(/选择下方的故障模式/)).toBeNull();
+    expect(second).toHaveAttribute("aria-pressed", "false");
+    expect(second).toHaveFocus();
+    click(first);
+    const slot = (await hint()).parentElement!;
+    click(await screen.findByRole("button", { name: /payments.Worker/ }));
+    const control = await screen.findByRole("button", { name: "上一活跃分钟" });
+    expect(slot).toContainElement(control);
+    checkPosition(control);
+    click(second);
+    checkPosition(await hint());
+    expect(second).toHaveFocus();
+    expect(tabStops(resultRows("时间线分钟"))).toEqual([-1, 0]);
+    expect(
+      invoke.mock.calls
+        .slice(before)
+        .filter(([cmd]) => cmd === "pattern_page")
+        .map(([, args]) => args.bucket),
+    ).toEqual([120, null, 60, 120]);
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "timeline_page"),
+    ).toHaveLength(1);
+  });
+
   it.each([
     // Scenario, initial row top in a 520px window, needs a reveal.
     ["select", 487, true],
@@ -6208,7 +6325,7 @@ describe("desktop investigation", () => {
       const list = row.parentElement!;
       const root = document.documentElement;
       const padding = root.style.scrollPaddingTop;
-      // The hint moves the entire list when the selection changes.
+      // Simulate a layout shift above the list on scope changes.
       let shift = 0;
       const hintHeight = () =>
         document.querySelector(".minute-navigation") ? 105 : 0;

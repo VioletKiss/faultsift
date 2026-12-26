@@ -18,12 +18,14 @@ export function MinuteLocator({
   id,
   utc,
   selected,
+  reservedHeight,
   locate,
   invalidate,
 }: {
   id: string;
   utc: boolean;
   selected: number | null;
+  reservedHeight?: number;
   locate: (target: MinutePosition) => void;
   invalidate: (error: DesktopFailure) => void;
 }) {
@@ -31,6 +33,7 @@ export function MinuteLocator({
   const initial = selected === null ? "" : stamp(selected).slice(0, -3);
   const [draft, setDraft] = useState(initial);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const [blurHeight, setBlurHeight] = useState<number>();
   const pending = useRef<object | null>(null);
   const input = useNavigationInput(
     useCallback(() => {
@@ -99,6 +102,8 @@ export function MinuteLocator({
   return (
     <form
       className="minute-locator"
+      style={{ minHeight: blurHeight ?? reservedHeight }}
+      onFocus={() => setBlurHeight(undefined)}
       onSubmit={(event) => {
         event.preventDefault();
         void submit();
@@ -107,8 +112,13 @@ export function MinuteLocator({
         if (
           pending.current &&
           !event.currentTarget.contains(event.relatedTarget)
-        )
+        ) {
+          // Pointer down moves focus before click. Retire the request
+          // immediately without moving the button before pointer up.
+          if (event.relatedTarget?.classList.contains("bucket"))
+            setBlurHeight(event.currentTarget.getBoundingClientRect().height);
           reset(draft);
+        }
       }}
       onKeyDown={(event) => {
         preventRepeatedEnter(event);
