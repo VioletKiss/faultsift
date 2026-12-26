@@ -17,7 +17,7 @@ import {
 import {
   call,
   desktopFailure,
-  sourceAtByte,
+  readSource,
   type ActivityMinute,
   type Bucket,
   type ClassKind,
@@ -2618,13 +2618,15 @@ function SourcePanel({
   const textByte = useRef<{ page: Evidence; index: number } | null>(null);
   const inspected = useRef<InspectedEdge | null>(null);
   const res = useRead(
-    useCallback(async () => {
-      const args = { id: doc.id, index: group.index, sample };
-      if (typeof request === "string")
-        return sourceAtByte({ ...args, offset: request }, doc.bytes);
-      const evidence = await call("source_page", { ...args, page: request });
-      return { page: request, evidence };
-    }, [doc.id, doc.bytes, group.index, sample, request]),
+    useCallback(
+      () =>
+        readSource(
+          { id: doc.id, index: group.index, sample },
+          request,
+          doc.bytes,
+        ),
+      [doc.id, doc.bytes, group.index, sample, request],
+    ),
     invalidate,
   );
   const data = res.data?.evidence;

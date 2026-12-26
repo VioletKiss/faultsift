@@ -233,15 +233,19 @@ function byteOffset(value: unknown) {
 
 // The host chooses the signed page. UTF-8 alignment can shift the start
 // back by up to three bytes, so check the returned interval directly.
-function coversByte(data: Evidence, offset: string, size: string) {
+function usablePage(data: Evidence, size: string, offset?: string) {
   const start = byteOffset(data?.start);
-  const target = byteOffset(offset);
   const limit = positiveU64(size);
-  if (start === null || target === null || limit === null) return false;
+  if (start === null || limit === null) return false;
   const { bytes, invalidUtf8 } = data;
-  if (!Array.isArray(bytes) || bytes.length > 8192 + 3) return false;
+  if (!Array.isArray(bytes) || !bytes.length || bytes.length > 8192 + 3)
+    return false;
   const end = start + BigInt(bytes.length);
-  if (target < start || target >= end || end > limit) return false;
+  if (end > limit) return false;
+  if (offset !== undefined) {
+    const target = byteOffset(offset);
+    if (target === null || target < start || target >= end) return false;
+  }
   // Rendering also consumes both sample edges, at most two exception
   // spans (primary and cause), and the first invalid byte directly.
   const first = byteOffset(data.sampleStart);
@@ -266,14 +270,24 @@ function coversByte(data: Evidence, offset: string, size: string) {
   return true;
 }
 
-export async function sourceAtByte(
-  args: Commands["source_at_byte"][0],
+export async function readSource(
+  args: Omit<Commands["source_page"][0], "page">,
+  request: number | string,
   size: string,
 ) {
-  const result = await call("source_at_byte", args);
+  if (typeof request === "number") {
+    const evidence = await call("source_page", { ...args, page: request });
+    if (!usablePage(evidence, size))
+      throw {
+        kind: "retryable",
+        message: "未能确认原文段内容，请重试。",
+      } satisfies DesktopFailure;
+    return { page: request, evidence };
+  }
+  const result = await call("source_at_byte", { ...args, offset: request });
   if (
     !Number.isSafeInteger(result?.page) ||
-    !coversByte(result.evidence, args.offset, size)
+    !usablePage(result.evidence, size, request)
   )
     throw {
       kind: "retryable",

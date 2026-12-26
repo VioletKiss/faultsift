@@ -567,6 +567,107 @@ describe("desktop investigation", () => {
     }
   }
 
+  it("retries an unusable initial source page until the exact EOF is confirmed", async () => {
+    const size = "9007199254740995";
+    const valid = {
+      ...evidence,
+      start: "9007199254740994",
+      sampleStart: "9007199254740994",
+      sampleEnd: size,
+      previous: true,
+      next: false,
+    };
+    let reply = deferred<unknown>();
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return { ...doc, bytes: size };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page") return reply.promise;
+    });
+    render(<App />);
+    openFile();
+    const pattern = await screen.findByRole("button", {
+      name: /orders.Service/,
+    });
+    fireEvent.click(pattern);
+    const request = [
+      "source_page",
+      { id: doc.id, index: group.index, sample: "first", page: 0 },
+    ];
+    for (const invalid of [
+      null,
+      undefined,
+      { ...valid, bytes: [] },
+      { ...valid, bytes: [256] },
+      { ...evidence, bytes: Array(8196).fill(65) },
+      { ...valid, bytes: [65, 66] },
+      { ...valid, sampleEnd: "9007199254740996" },
+    ]) {
+      expectSourceLoading(true);
+      await act(async () => reply.resolve(invalid));
+      expectSourceLoading(false);
+      expect(screen.queryByLabelText("日志原文")).toBeNull();
+      expect(pattern).toHaveAttribute("aria-pressed", "true");
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent("未能确认原文段内容，请重试。");
+      const retry = within(alert).getByRole("button", { name: "重试读取原文" });
+      if (invalid !== null) expect(retry).toHaveFocus();
+      expect(
+        invoke.mock.calls.filter(([cmd]) => cmd === "source_page"),
+      ).toEqual([request]);
+      invoke.mockClear();
+      reply = deferred<unknown>();
+      retry.focus();
+      fireEvent.click(retry);
+    }
+    await act(async () => reply.resolve(valid));
+    expect(invoke.mock.calls).toEqual([request]);
+    expectSourceLoading(false);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByLabelText("日志原文")).toHaveFocus();
+    expect(
+      screen.getByText("本段字节 [9007199254740994, 9007199254740995)"),
+    ).toBeVisible();
+  });
+
+  it("ignores a late unusable source page after switching samples during retry", async () => {
+    const late = deferred<unknown>();
+    let attempts = 0;
+    const invoke = await openScopedSample(({ page, sample }) => {
+      if (sample === "last") return { ...evidence, bytes: [66] };
+      if (page === 0) return evidence;
+      return ++attempts === 1 ? null : late.promise;
+    });
+    invoke.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+    const next = screen.getByRole("button", { name: /下一段/ });
+    next.focus();
+    fireEvent.click(next);
+    const retry = await screen.findByRole("button", { name: "重试读取原文" });
+    expect(next).toHaveFocus();
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+    retry.focus();
+    fireEvent.click(retry);
+    expectSourceLoading(true);
+    const last = screen.getByRole("button", { name: "末个样本" });
+    last.focus();
+    fireEvent.click(last);
+    const pane = await screen.findByLabelText("日志原文");
+    await act(async () => late.resolve({ ...evidence, bytes: [] }));
+    expect(last).toHaveFocus();
+    expect(last).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByLabelText("日志原文")).toBe(pane);
+    expect(pane.textContent).toBe("42");
+    const first = { id: doc.id, index: group.index, sample: "first", page: 1 };
+    expect(invoke.mock.calls).toEqual([
+      ["source_page", first],
+      ["source_page", first],
+      ["source_page", { ...first, sample: "last", page: 0 }],
+    ]);
+  });
+
   it("clears a context warning during loading, failure and successful retry", async () => {
     const incoming = deferred<void>();
     let attempts = 0;
@@ -13072,7 +13173,11 @@ describe("desktop investigation", () => {
         case "begin_open":
           return;
         case "open_log":
-          return { ...doc, profile: "springClassic" };
+          return {
+            ...doc,
+            profile: "springClassic",
+            bytes: "9007199254740996",
+          };
         case "timeline_page":
           return {
             total: 1,
