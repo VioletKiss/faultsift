@@ -109,6 +109,10 @@ test("the break sample keeps distinct raw positions and complete visible readout
   assert.equal(breakFixture.indexOf("\u200e"), 69);
   assert.equal(breakFixture.indexOf("\r\n\r\n"), 5400);
   assert.equal(breakFixture.toString("utf8", 5399, 5405), "a\r\n\r\nb");
+  assert.equal(
+    breakFixture.toString("utf8", 5404),
+    "b".repeat(1024) + " ".repeat(512) + "\n" + "\t".repeat(263),
+  );
   const page = breakFixture.toString("hex").match(/../g).join(" ");
   const cr = { text: "CRLF 行尾 · 第 1/2 字节", visible: true };
   const lf = { text: "CRLF 行尾 · 第 2/2 字节", visible: true };
@@ -3700,6 +3704,10 @@ test("returning from a blank CRLF requires the next rendered line and identical 
   const state = {
     text,
     mark: text,
+    left: 15,
+    right: 620,
+    lastSpace: { left: 151, right: 159, height: 15 },
+    lastTab: { left: 290, right: 322, height: 15 },
     beforeIndex: text.indexOf("\r\n\r\n") - 1,
     beforeTop: 158.5625,
     beforeMeasured: true,
@@ -3723,6 +3731,10 @@ test("returning from a blank CRLF requires the next rendered line and identical 
     { mark: text.slice(1) },
     { beforeIndex: 5399 }, // UTF-8 byte offset instead of UTF-16 index.
     { beforeMeasured: false },
+    { lastSpace: { ...state.lastSpace, left: 615, right: 623 } },
+    { lastTab: { ...state.lastTab, left: 12, right: 44 } },
+    { lastSpace: { ...state.lastSpace, height: 0 } },
+    { lastTab: { ...state.lastTab, right: state.lastTab.left } },
     { lfTop: state.beforeTop },
     { lineHeight: 0 },
     { inPane: false },

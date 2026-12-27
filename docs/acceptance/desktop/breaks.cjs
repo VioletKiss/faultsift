@@ -15,7 +15,10 @@ const breakFixture = Buffer.concat([
   lead,
   Buffer.alloc(5400 - lead.length, 0x61),
   Buffer.from("\r\n\r\n"),
-  Buffer.alloc(1800, 0x62),
+  Buffer.alloc(1024, 0x62),
+  Buffer.alloc(512, 0x20),
+  Buffer.from("\n"),
+  Buffer.alloc(263, 0x09),
 ]);
 assert(breakFixture.length < 8192);
 const blank = breakFixture.indexOf("\r\n\r\n") + 2;
@@ -70,6 +73,7 @@ function readBlank(beforeIndex) {
   const pane = source.getBoundingClientRect();
   const top = pane.top + source.clientTop;
   const left = pane.left + source.clientLeft;
+  const right = left + source.clientWidth;
   const rendered = (element) =>
     element.checkVisibility({
       visibilityProperty: true,
@@ -88,7 +92,7 @@ function readBlank(beforeIndex) {
       }
       index -= node.length;
     }
-    throw Error("Missing blank line position");
+    throw Error("Missing source character");
   }
 
   function visible(element, rect) {
@@ -110,8 +114,19 @@ function readBlank(beforeIndex) {
   // The CR can be painted on the previous line. The LF has zero width.
   const before = character(beforeIndex);
   const lf = character(beforeIndex + 4);
+  // Hanging whitespace can extend beyond the pane without increasing
+  // scrollWidth. Measure both line ends in decoded UTF-16 coordinates.
+  const text = source.textContent;
+  function lineEnd(index) {
+    const { left, right, height } = character(index);
+    return { left, right, height };
+  }
   return {
-    text: source.textContent,
+    text,
+    lastSpace: lineEnd(text.lastIndexOf("\n") - 1),
+    lastTab: lineEnd(text.length - 1),
+    left: Math.max(0, left),
+    right: Math.min(document.documentElement.clientWidth, right),
     mark: marks.length === 1 ? marks[0].textContent : null,
     beforeIndex,
     beforeTop: before.top,
@@ -124,7 +139,7 @@ function readBlank(beforeIndex) {
       lf.top >= top &&
       lf.bottom <= top + source.clientHeight &&
       lf.left >= left &&
-      lf.right <= left + source.clientWidth,
+      lf.right <= right,
     visible: visible(source, lf),
     scrollTop: source.scrollTop,
     scrollY,
@@ -162,6 +177,14 @@ function verifyBlank(state, text, previous) {
     "LF is not one line below the preceding character",
   );
   assert(state.inPane && state.visible, "blank line LF clipped or obscured");
+  for (const key of ["lastSpace", "lastTab"]) {
+    const { left, right, height } = state[key];
+    assert(height > 0 && right > left, key + " has no rendered box");
+    assert(
+      left >= state.left && right <= state.right,
+      key + " clipped horizontally",
+    );
+  }
   if (previous)
     for (const key of ["scrollY", "scrollTop", "lfTop", "lfBottom", "lfLeft"])
       assert(

@@ -6546,6 +6546,40 @@ describe("desktop investigation", () => {
     }
   });
 
+  it("wraps trailing source whitespace only in text and preserves its selection bytes", async () => {
+    const message = "🌐" + " \t".repeat(150);
+    const text = message + "\r\n";
+    const bytes = [...new TextEncoder().encode(text)];
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      bytes,
+      sampleEnd: String(bytes.length),
+      selectedEnd: bytes.length,
+      messageSpan: { start: 0, end: bytes.length - 2 },
+    }));
+    const pane = screen.getByLabelText("日志原文");
+    const mode = screen.getByRole("button", { name: "十六进制" });
+    const tail = pane.querySelector("[data-message]")!.lastChild!;
+    expect(pane).toHaveStyle({ whiteSpace: "break-spaces" });
+    invoke.mockClear();
+    pane.focus();
+    const end = message.length;
+    window.getSelection()!.setBaseAndExtent(tail, end - 2, tail, end);
+    fireEvent.keyDown(pane, { key: "Enter", ctrlKey: true });
+    expect(byteField()).toHaveValue("302");
+    expect(screen.getByText("原文选区 [302, 304) · 2 字节")).toBeVisible();
+    expect(pane).toHaveStyle({ whiteSpace: "pre-wrap" });
+    expect(pane.textContent).toMatch(/20 09 0d 0a$/);
+    mode.focus();
+    fireEvent.click(mode);
+    expect(pane).toHaveStyle({ whiteSpace: "break-spaces" });
+    expect(pane.textContent).toBe(text);
+    expect(pane.querySelector("[data-message]")?.textContent).toBe(message);
+    expect(mode).toHaveFocus();
+    expect(byteField()).toHaveValue("");
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it("returns from either CRLF byte to the same rendered line without changing the selected byte", async () => {
     const start = 9007199254740995n;
     const tail = "\r\n\r\n\r\n\rZ\n\r";

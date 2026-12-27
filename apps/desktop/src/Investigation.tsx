@@ -2076,6 +2076,8 @@ function OriginalPage({
     <pre
       ref={source}
       className="source-text"
+      // With pre-wrap, trailing spaces can hang beyond even the scrollable area.
+      style={{ whiteSpace: hex ? "pre-wrap" : "break-spaces" }}
       tabIndex={0}
       aria-label="日志原文"
       aria-description={
