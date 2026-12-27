@@ -8098,6 +8098,7 @@ describe("desktop investigation", () => {
     fireEvent.click(await screen.findByRole("button", { name: /00:01，WARN/ }));
     fireEvent.click(await screen.findByText("orders.Service"));
     const source = await screen.findByLabelText("日志原文");
+    fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
     const heading = screen.getByRole("heading", { name: "故障模式" });
     const retry = { name: "重试读取故障模式" };
     const before = invoke.mock.calls.length;
@@ -8122,7 +8123,16 @@ describe("desktop investigation", () => {
       fireEvent.keyDown(source, { key: "Escape" });
       expect(heading).toHaveFocus();
     }
+    const reveal = trackScroll();
+    const top = vi
+      .spyOn(HTMLElement.prototype, "offsetTop", "get")
+      .mockReturnValue(180);
+    onTestFinished(() => top.mockRestore());
     await act(async () => pending.resolve());
+    if (revisit) {
+      expect(heading).toHaveFocus();
+      expect(reveal).not.toHaveBeenCalled();
+    }
     if (outcome === "late failure") {
       expect(screen.getByRole("button", retry)).toBeVisible();
     } else {
@@ -8130,14 +8140,20 @@ describe("desktop investigation", () => {
         name: /orders.Service/,
         pressed: true,
       });
-      if (!revisit) {
-        expect(selected).toHaveFocus();
-        expectFreshEnter(selected);
-        expect(tabStops(resultRows("故障模式列表"))).toEqual([-1, 0]);
+      expect(selected.parentElement!.scrollTop).toBe(180);
+      expect(tabStops(resultRows("故障模式列表"))).toEqual(
+        scoped ? [0] : [-1, 0],
+      );
+      if (revisit) {
+        source.focus();
+        fireEvent.keyDown(source, { key: "Escape" });
       }
+      expect(selected).toHaveFocus();
+      expect(reveal.mock.contexts).toEqual([selected]);
+      expectFreshEnter(selected);
     }
-    if (revisit) expect(heading).toHaveFocus();
     expect(screen.getByLabelText("日志原文")).toBe(source);
+    expect(source).toHaveTextContent("41");
     const calls = invoke.mock.calls.slice(before);
     const page = { id: doc.id, bucket: scoped ? -60 : null, page: 0 };
     const pages = action === "return" ? [page] : [page, page];

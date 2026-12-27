@@ -823,10 +823,9 @@ function revealRow(
   } else if (
     origin
       ? revealStepControl(origin)
-      : (pointerPeak &&
-          pointerPeak.button === document.activeElement &&
-          (pointerPeak.visibleBefore ?? inViewport(pointerPeak.button))) ||
-        panel?.querySelector(".patterns h2:focus")
+      : pointerPeak &&
+        pointerPeak.button === document.activeElement &&
+        (pointerPeak.visibleBefore ?? inViewport(pointerPeak.button))
   ) {
     row.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }
@@ -1616,7 +1615,9 @@ function PatternPanel({
     if (data.rows.some((row) => row.index === group.index)) return selectedRow;
   }
   useLayoutEffect(() => {
-    revealRow(selectedRow.current);
+    // Only an active page turn can reveal a returning selection in the
+    // window. Escape can refocus this heading after the reader moved on.
+    alignRowInList(selectedRow.current);
   }, [position, data, selectedRow]);
   useLayoutEffect(() => {
     const target = pending.current;
