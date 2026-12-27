@@ -65,6 +65,19 @@ For each of the ten-byte windows beginning at 0, 2^53 − 3 and u64::MAX − 10,
 
 Seven Windows comparisons used a 47,337-byte Spring file with two 22,323-byte occurrences of the first exception pattern. Modified only the first matching fulfilled response at widths 660, 691 and 960 px and height 520 px. FS-237 accepted incorrect starts and ends, a message span on Last, an overlapping message, an unknown class kind and a cause running three bytes into context. The latter repeated bytes in the reader. Extending the highlight by one at offset 22,323 incorrectly labeled the first byte of context as sample. All seven faulty replies now hide the evidence until one explicit retry of the same query. Checked exact page bytes and marks, reader focus, sample, mode and counts. The recovered absolute target correctly showed context with 5,939 sample and 2,253 context bytes. Verified both binaries and all 14 input hashes and exclusive locks.
 
+### CI follow-up
+
+[The first frontend job](https://github.com/VioletKiss/faultsift/actions/runs/52147610543/job/161250828421) failed in the existing missing-minute recovery test. On focus of the timeline retry button only the whole-file pattern request had started. Local observation of the same transition showed buckets `[null]` on focus and `[null, 0]` once the scoped row appeared. Wait for the scoped count on that row before asserting focus and both exact request histories. This test-only correction keeps the original retry assertions.
+
+Repeat the listed checks with fresh output directories `target/fs238-nav-2` and `target/fs238-recovery-2`. Also run the focused test and acceptance replay.
+
+```text
+pnpm --filter @faultsift/desktop test src/App.test.tsx -t 'retries a missing located minute on the loaded page'
+python -B -m unittest discover -s docs/acceptance/v0.1.0 -v
+```
+
+Both commands and the full local sequence passed after the change, including ten replay tests. The rebuilt Windows executable passed the seven fault cases again with the same input hashes, retry requests and recovered evidence.
+
 ## Expected Files
 
 Desktop API checks, interaction tests and this task.

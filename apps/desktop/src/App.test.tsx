@@ -9579,6 +9579,8 @@ describe("desktop investigation", () => {
     );
     submit("1970-01-01 00:00");
     const retry = await screen.findByRole("button", { name: "重试读取时间线" });
+    // The timeline can focus Retry before the scoped pattern read starts.
+    await screen.findByRole("button", { name: /orders\.Service.*1 \/ 3/ });
     expect(retry).toHaveFocus();
     expect(screen.queryByRole("toolbar", { name: "时间线分钟" })).toBeNull();
     expect(requests("timeline_page")).toHaveLength(1);
