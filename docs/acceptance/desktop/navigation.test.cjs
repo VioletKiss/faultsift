@@ -4462,3 +4462,199 @@ test("source rejection and delivery after cleanup preserve the native result", a
     assert.equal(late.report.faults.length, i);
   }
 });
+
+const {
+  overlapFixture,
+  holdTimeline,
+  verifyTimelineCalls,
+  verifyPress,
+} = require("./overlap.cjs");
+const installTimeline = new Function(
+  "window",
+  `return (${holdTimeline})(window, ${installInvoke})`,
+);
+const secondPage = { id, page: 1 };
+
+test("overlapping peaks are on opposite pages with a unique final ERROR maximum", () => {
+  assert(Buffer.isBuffer(overlapFixture));
+  const lines = overlapFixture.toString().trimEnd().split(/\r?\n/);
+  assert.equal(lines.length, 33);
+  for (const [i, line] of lines.entries()) {
+    const minute = String(Math.min(i, 31)).padStart(2, "0");
+    const level = i ? "ERROR" : "WARN";
+    assert(line.startsWith(`1970-01-01 00:${minute}:00,000 [main] ${level} `));
+  }
+});
+
+async function timelineBridge() {
+  const options = {};
+  let expected;
+  const core = Object.freeze({
+    invoke(cmd, args, config) {
+      assert.equal(this, core);
+      assert.equal(cmd, expected.cmd);
+      assert.equal(args, expected.args);
+      assert.equal(config, options);
+      const { value } = expected;
+      expected = null;
+      return Promise.resolve(value);
+    },
+  });
+  const host = Object.freeze({ core });
+  const win = { __TAURI__: host };
+  const hold = installTimeline(win);
+  function read(cmd, args, value = timelineReply) {
+    expected = { cmd, args, value };
+    const result = win.__TAURI__.core.invoke(cmd, args, options);
+    assert.equal(expected, null);
+    return result;
+  }
+  await read("begin_open", sessionSteps.begin_open, null);
+  const summary = await read("open_log", sessionSteps.open_log, publication);
+  assert.equal(summary, publication);
+  await read("open_progress", progress, null);
+  assert.deepEqual(hold.report, { id, calls: [] });
+  return {
+    ...hold,
+    read,
+    restore() {
+      assert(hold.finish());
+      assert.equal(win.__TAURI__, host);
+    },
+  };
+}
+
+test("only the fulfilled second timeline page waits across the two peak clicks", async () => {
+  const { read, report, held, release, restore } = await timelineBridge();
+  const patterns = (bucket) => read("pattern_page", { id, page: 0, bucket });
+  const first = () => read("timeline_page", sessionReads.timeline_page);
+  await first();
+  await patterns(null);
+  verifyTimelineCalls(report, "open");
+  const { promise, resolve } = Promise.withResolvers();
+  let delivered = false;
+  const pending = read("timeline_page", secondPage, promise).then((page) => {
+    delivered = true;
+    return page;
+  });
+  await patterns(1860);
+  assert(!held() && !release());
+  resolve(timelineReply);
+  await new Promise(setImmediate);
+  assert(held() && !delivered);
+  verifyTimelineCalls(report, "held");
+  assert(release());
+  assert.equal(await pending, timelineReply);
+  assert(!held() && !release());
+  await patterns(0);
+  await first();
+  verifyTimelineCalls(report, "done");
+  const { calls } = report;
+  const change = (i, patch) =>
+    calls.with(i, { ...calls[i], args: { ...calls[i].args, ...patch } });
+  for (const wrong of [
+    calls.slice(0, -1),
+    calls.with(1, calls[0]),
+    change(2, { page: 0 }),
+    change(3, { bucket: 0 }),
+    change(4, { bucket: null }),
+    change(5, { id: previousId }),
+  ])
+    assert.throws(
+      () => verifyTimelineCalls({ id, calls: wrong }, "done"),
+      assert.AssertionError,
+    );
+  for (let i = 0; i < 2; ++i)
+    assert.equal(await read("timeline_page", secondPage), timelineReply);
+  assert.equal(calls.length, 7);
+  assert.throws(
+    () => verifyTimelineCalls(report, "done"),
+    assert.AssertionError,
+  );
+  restore();
+});
+
+test("timeline hold passes through failures, empty pages and other sessions", async () => {
+  for (const [args, value] of [
+    [secondPage, { rows: [] }],
+    [secondPage, { rows: { length: 1 } }],
+    [{ id: previousId, page: 1 }, timelineReply],
+  ]) {
+    const { read, held, restore } = await timelineBridge();
+    assert.equal(await read("timeline_page", args, value), value);
+    assert(!held());
+    restore();
+  }
+  const { read, restore } = await timelineBridge();
+  const failure = new Error("timeline failed");
+  await assert.rejects(
+    read("timeline_page", secondPage, Promise.reject(failure)),
+    (error) => error === failure,
+  );
+  restore();
+});
+
+test("timeline cleanup releases a held page and never strands a late reply", async () => {
+  for (const early of [true, false]) {
+    const { read, held, restore } = await timelineBridge();
+    const { promise, resolve } = Promise.withResolvers();
+    const pending = read("timeline_page", secondPage, promise);
+    if (!early) {
+      resolve(timelineReply);
+      await promise;
+      assert(held());
+    }
+    restore();
+    if (early) resolve(timelineReply);
+    assert.equal(await pending, timelineReply);
+    assert(!held());
+  }
+});
+
+test("WARN stays under the trusted press through delivery until one release and click", () => {
+  const point = [40, 25];
+  const before = [10, 20, 70, 30];
+  const types = ["pointerdown", "pointerup", "click"];
+  const events = types.map((type) => [type, true, true, ...point]);
+  const pressed = {
+    point,
+    before,
+    box: [10.5, 20, 70, 30],
+    hit: true,
+    same: true,
+    focused: true,
+    events: events.slice(0, 1),
+  };
+  const moved = { box: [10, 61, 70, 71], hit: false };
+  const released = { ...pressed, ...moved, events };
+  for (const stage of ["pressed", "delivered"]) {
+    verifyPress(pressed, stage);
+    for (const change of [
+      { box: [10, 20, 70, 31] },
+      { hit: false },
+      { focused: false },
+      { same: false },
+      { events: [] },
+      { events },
+      { events: [events[0].with(1, false)] },
+    ])
+      assert.throws(
+        () => verifyPress({ ...pressed, ...change }, stage),
+        assert.AssertionError,
+      );
+  }
+  verifyPress(released, "released");
+  for (const change of [
+    { same: false },
+    { focused: false },
+    { before: moved.box },
+    { events: events.slice(0, 2) },
+    { events: [...events, events[2]] },
+    { events: events.with(1, events[1].with(2, false)) },
+    { events: events.with(2, events[2].with(3, 41)) },
+  ])
+    assert.throws(
+      () => verifyPress({ ...released, ...change }, "released"),
+      assert.AssertionError,
+    );
+});

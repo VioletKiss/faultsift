@@ -11,6 +11,7 @@ const { patternFixture } = require("./patterns.cjs");
 const { classFixture } = require("./classes.cjs");
 const { breakFixture } = require("./breaks.cjs");
 const { frequencyFixture } = require("./frequency.cjs");
+const { overlapFixture } = require("./overlap.cjs");
 const { previewFixture, directionFixture } = require("./preview.cjs");
 
 async function checkFixture(file, length, expected) {
@@ -150,6 +151,8 @@ async function main() {
     frequencySha256: createHash("sha256")
       .update(frequencyFixture)
       .digest("hex"),
+    overlapBytes: overlapFixture.length,
+    overlapSha256: createHash("sha256").update(overlapFixture).digest("hex"),
     attempts: 0,
     rejectedPorts: 0,
     checks: [],
@@ -162,6 +165,7 @@ async function main() {
     const classes = path.join(run, "classes", "rc-desktop.log");
     const breaks = path.join(run, "classes", "rc-sentinel.log");
     const frequency = path.join(run, "frequency", "rc-desktop.log");
+    const overlap = path.join(run, "frequency", "rc-sentinel.log");
     fs.mkdirSync(path.dirname(previews));
     fs.mkdirSync(path.dirname(classes));
     fs.mkdirSync(path.dirname(frequency));
@@ -172,6 +176,7 @@ async function main() {
     fs.writeFileSync(classes, classFixture, { flag: "wx" });
     fs.writeFileSync(breaks, breakFixture, { flag: "wx" });
     fs.writeFileSync(frequency, frequencyFixture, { flag: "wx" });
+    fs.writeFileSync(overlap, overlapFixture, { flag: "wx" });
     await runIsolated(
       run,
       report,
@@ -211,8 +216,9 @@ async function main() {
           () => pickLogback(classes),
           () => pickLogback(breaks),
           () => pickLogback(frequency),
+          () => pickLogback(overlap),
         );
-        assert.equal(report.checks.length, 203);
+        assert.equal(report.checks.length, 205);
       },
     ).finally(async () => {
       const hashes = await Promise.allSettled([
@@ -223,6 +229,7 @@ async function main() {
         checkFixture(classes, report.classBytes, report.classSha256),
         checkFixture(breaks, report.breakBytes, report.breakSha256),
         checkFixture(frequency, report.frequencyBytes, report.frequencySha256),
+        checkFixture(overlap, report.overlapBytes, report.overlapSha256),
       ]);
       for (const result of hashes)
         if (result.status === "rejected") throw result.reason;

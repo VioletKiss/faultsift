@@ -14,6 +14,7 @@ const { exerciseBreaks } = require("./breaks.cjs");
 const { exerciseFrequency } = require("./frequency.cjs");
 const { exerciseReplies } = require("./replies.cjs");
 const { exercisePeaks } = require("./peaks.cjs");
+const { exerciseOverlap } = require("./overlap.cjs");
 const { exerciseSource } = require("./source.cjs");
 const { exercisePreviews } = require("./preview.cjs");
 const {
@@ -766,6 +767,7 @@ async function verifyNavigation(
   pickClasses,
   pickBreaks,
   pickFrequency,
+  pickOverlap,
 ) {
   // Keep input command IDs separate from connect()'s Runtime.evaluate IDs.
   let id = 100000;
@@ -1336,6 +1338,7 @@ async function verifyNavigation(
     recordInput,
   });
   await exerciseSource({ evaluate, wait, enter, submitByte, checks, session });
+  await exerciseOverlap({ evaluate, wait, send, checks, pickOverlap, session });
 }
 
 module.exports = {
