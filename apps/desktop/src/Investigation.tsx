@@ -299,8 +299,15 @@ function PageJump({
   );
 }
 function inViewport(element?: Element | null) {
-  const box = element?.getBoundingClientRect();
-  return box && box.bottom >= 0 && box.top < window.innerHeight;
+  if (!element) return false;
+  const box = element.getBoundingClientRect();
+  if (box.bottom < 0 || box.top >= window.innerHeight) return false;
+  // Scroll padding reserves extra room for focus and cancellation errors.
+  // Even a sliver below the actual banner still counts as visible.
+  const banner = element
+    .closest(".app")
+    ?.querySelector(".replacement-progress");
+  return !banner || box.bottom > banner.getBoundingClientRect().bottom;
 }
 function usePageTurn(
   heading: RefObject<HTMLHeadingElement | null>,

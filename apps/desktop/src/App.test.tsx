@@ -9603,7 +9603,30 @@ describe("desktop investigation", () => {
     },
   );
 
+  async function startTimelineReplacement(invoke: ReturnType<typeof bridge>) {
+    vi.useFakeTimers();
+    invoke
+      .mockResolvedValueOnce(undefined)
+      .mockReturnValueOnce(deferred<null>().promise);
+    await act(async () => openFile());
+    const cancel = screen.getByRole("button", { name: "取消" });
+    const bar = cancel.closest<HTMLElement>(".replacement-progress")!;
+    bar.getBoundingClientRect = () =>
+      new DOMRect(0, 0, 691, bar.querySelector('[role="alert"]') ? 120 : 77);
+    // The focus margin is reserved space, not part of the sticky banner.
+    const style = document.documentElement.style;
+    const padding = style.scrollPaddingTop;
+    style.scrollPaddingTop = "83px";
+    onTestFinished(() => {
+      style.scrollPaddingTop = padding;
+    });
+    return cancel;
+  }
+
   it.each([
+    [/定位样本分钟/, 3, "covered"],
+    [/定位此模式最早/, 1, "edge"],
+    [/定位此模式峰值/, 2, "partial"],
     [/定位样本分钟/, 3, "re-enter"],
     [/定位此模式最晚/, 3, "re-enter"],
     [/定位此模式最早/, 1, "retry and re-enter"],
@@ -9670,8 +9693,16 @@ describe("desktop investigation", () => {
         fireEvent.click(button);
         expect(destination).toHaveFocus();
       };
+      const covered = action === "covered" || action === "edge";
+      if (covered || action === "partial")
+        await startTimelineReplacement(invoke);
       const before = invoke.mock.calls.length;
       jump();
+      if (covered || action === "partial") {
+        const bottom = action === "covered" ? 68 : action === "edge" ? 77 : 78;
+        heading.getBoundingClientRect = () =>
+          new DOMRect(0, bottom - 20, 200, 20);
+      }
       if (retry) {
         if (action === "retry") reenterList(heading);
         const button = await screen.findByRole("button", {
@@ -9683,7 +9714,9 @@ describe("desktop investigation", () => {
         expect(heading).toHaveFocus();
       }
       const reentered = action.endsWith("re-enter");
-      const reveal = reentered && reenterList(heading);
+      const reveal = covered
+        ? trackScroll()
+        : reentered && reenterList(heading);
       if (action === "repeat") {
         reenterList(heading);
         jump();
@@ -9698,8 +9731,11 @@ describe("desktop investigation", () => {
       expect(row).toHaveAttribute("aria-pressed", "true");
       expect(buttons.filter((button) => button.tabIndex === 0)).toEqual([row]);
       expect(row.parentElement!.scrollTop).toBe(180);
-      expect(reentered ? heading : row).toHaveFocus();
+      expect(reentered || covered ? heading : row).toHaveFocus();
       if (reveal) expect(reveal).not.toHaveBeenCalled();
+      // A fresh reader action reveals the heading before handing off focus.
+      if (covered)
+        heading.getBoundingClientRect = () => new DOMRect(0, 83, 200, 20);
       jump(row);
       expect(
         screen.getByText("orders.Service").closest("button"),
@@ -10425,6 +10461,45 @@ describe("desktop investigation", () => {
       pressed: true,
     });
     expect(row).toHaveFocus();
+  });
+
+  it("keeps a located minute failure under a growing banner until explicit retry", async () => {
+    const page = deferred<void>();
+    let attempts = 0;
+    const { invoke, submit, requests } = await openLocator(
+      () => hit(distant),
+      false,
+      async () => {
+        await page.promise;
+        if (++attempts === 1) throw temporary;
+      },
+    );
+    const cancel = await startTimelineReplacement(invoke);
+    await act(async () => submit("1970-01-01 00:30"));
+    const heading = screen.getByRole("heading", { name: "事件时间线" });
+    expect(heading).toHaveFocus();
+    heading.getBoundingClientRect = () => new DOMRect(0, 90, 200, 20);
+    invoke.mockRejectedValueOnce(temporary);
+    await act(async () => fireEvent.click(cancel));
+    expect(screen.getByText(/取消失败，可重试/)).toBeVisible();
+    document.documentElement.style.scrollPaddingTop = "139px";
+    const reveal = trackScroll();
+    await act(async () => page.resolve());
+    const retry = screen.getByRole("button", { name: "重试读取时间线" });
+    expect(retry).toBeEnabled();
+    expect(heading).toHaveFocus();
+    expect(reveal).not.toHaveBeenCalled();
+    heading.getBoundingClientRect = () => new DOMRect(0, 101, 200, 20);
+    retry.focus();
+    await act(async () => fireEvent.click(retry));
+    expect(
+      screen.getByRole("button", {
+        name: /^1970-01-01 00:30/,
+        pressed: true,
+      }),
+    ).toHaveFocus();
+    expect(requests("timeline_page").map((a) => a.page)).toEqual([0, 2, 2]);
+    expect(requests("locate_minute")).toHaveLength(1);
   });
 
   it.each(["stay", "retry", "leave", "return", "scroll"])(
@@ -13371,10 +13446,13 @@ describe("desktop investigation", () => {
     "leave",
     "scroll",
     "retry scroll",
+    "covered",
+    "pointer edge",
+    "pointer partial",
     "other peak",
     "return to peak",
   ])(
-    "respects focus during a delayed keyboard peak jump (%s)",
+    "respects focus during a delayed peak jump by keyboard or pointer (%s)",
     async (action) => {
       const pending = deferred<void>();
       let fail = action === "retry scroll";
@@ -13408,8 +13486,21 @@ describe("desktop investigation", () => {
       const jump = screen.getByRole("button", { name: /定位 ERROR 峰值/ });
       const heading = screen.getByRole("heading", { name: "事件时间线" });
       const close = screen.getByRole("button", { name: "关闭文件" });
-      activatePeak(jump);
-      expect(heading).toHaveFocus();
+      const pointer = action.startsWith("pointer");
+      if (pointer || action === "covered")
+        await startTimelineReplacement(invoke);
+      if (pointer) {
+        jump.focus();
+        fireEvent.click(jump, { detail: 1 });
+        const bottom = action === "pointer edge" ? 77 : 78;
+        jump.getBoundingClientRect = () => new DOMRect(0, bottom - 60, 120, 60);
+        expect(jump).toHaveFocus();
+      } else {
+        activatePeak(jump);
+        expect(heading).toHaveFocus();
+        if (action === "covered")
+          heading.getBoundingClientRect = () => new DOMRect(0, 48, 200, 20);
+      }
       if (action === "retry scroll") {
         const retry = await screen.findByRole("button", {
           name: "重试读取时间线",
@@ -13455,11 +13546,13 @@ describe("desktop investigation", () => {
         pressed: true,
       });
       if (action === "leave") expect(close).toHaveFocus();
-      else if (scrolled) expect(heading).toHaveFocus();
-      else if (browsing) expect(owner).toHaveFocus();
+      else if (scrolled || action === "covered") expect(heading).toHaveFocus();
+      else if (browsing || pointer) expect(owner).toHaveFocus();
       else expect(row).toHaveFocus();
       expect(reveal.mock.contexts).toEqual(
-        action === "stay" || action === "repeat" ? [row] : [],
+        action === "stay" || action === "repeat" || action === "pointer partial"
+          ? [row]
+          : [],
       );
       expect(invoke).not.toHaveBeenCalled();
     },
