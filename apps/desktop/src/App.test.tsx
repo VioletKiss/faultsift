@@ -81,7 +81,7 @@ const activity = {
 const evidence = {
   start: "0",
   continuesPreviousLine: false,
-  continuesNextLine: false,
+  continuesNextLine: true,
   startsWithSplitCrlf: false,
   endsWithSplitCrlf: false,
   sampleStart: "0",
@@ -155,6 +155,7 @@ describe("desktop investigation", () => {
           ? {
               ...evidence,
               start: "123",
+              previous: true,
               sampleStart: "123",
               sampleEnd: "125",
               bytes: [0xf0, 0x9f],
@@ -230,6 +231,7 @@ describe("desktop investigation", () => {
     const invoke = await openScopedSample(() => ({
       ...evidence,
       start: String(start),
+      previous: true,
       sampleStart: String(start),
       sampleEnd: String(start + 32n),
       bytes,
@@ -386,6 +388,7 @@ describe("desktop investigation", () => {
     const invoke = await openScopedSample(() => ({
       ...evidence,
       start: offset(0),
+      previous: true,
       sampleStart: offset(0),
       sampleEnd: offset(34),
       selectedEnd: 34,
@@ -498,6 +501,7 @@ describe("desktop investigation", () => {
     const invoke = await openScopedSample(() => ({
       ...evidence,
       start: String(start),
+      previous: true,
       sampleStart: String(start),
       sampleEnd: String(start + 8n),
       bytes: [255, 231, 149, 140, 226, 128, 174, 65],
@@ -635,6 +639,7 @@ describe("desktop investigation", () => {
       sampleTime: "1970-01-01 01:29:59.999 UTC+01:30",
       previous: true,
       next: false,
+      continuesNextLine: false,
     };
     const mixed = {
       ...valid,
@@ -669,6 +674,17 @@ describe("desktop investigation", () => {
       undefined,
       { ...valid, bytes: [] },
       { ...valid, bytes: [256] },
+      { ...evidence, previous: true },
+      { ...evidence, continuesPreviousLine: true },
+      { ...evidence, continuesNextLine: false },
+      { ...evidence, endsWithSplitCrlf: true },
+      { ...evidence, bytes: [10] },
+      {
+        ...evidence,
+        bytes: [10],
+        startsWithSplitCrlf: true,
+        continuesNextLine: false,
+      },
       { ...valid, invalidUtf8: undefined },
       { ...valid, invalidUtf8: 0 },
       { ...valid, invalidUtf8Starts: [0] },
@@ -855,6 +871,7 @@ describe("desktop investigation", () => {
       const sample = {
         ...evidence,
         bytes: [10],
+        continuesNextLine: false,
         start: String(start),
         sampleStart: String(start),
         sampleEnd: maxU64,
@@ -957,6 +974,7 @@ describe("desktop investigation", () => {
       const first = {
         ...evidence,
         start: offset(-8192),
+        previous: true,
         sampleStart: offset(-8192),
         sampleEnd: maxU64,
         sampleEndPage: 1,
@@ -973,6 +991,7 @@ describe("desktop investigation", () => {
         selectedEnd: bytes.length,
         previous: true,
         next: false,
+        continuesNextLine: false,
         invalidUtf8: 7,
         invalidUtf8Starts: [128, 36],
         directionControl: direction,
@@ -1139,6 +1158,94 @@ describe("desktop investigation", () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it.each(["source_page", "source_at_byte"])(
+    "retries impossible source edges from %s without guessing unseen bytes",
+    async (command) => {
+      const start = String(BigInt(maxU64) - 3n);
+      const absolute = command === "source_at_byte";
+      const sample = {
+        ...evidence,
+        start: String(BigInt(start) - 8192n),
+        previous: true,
+        bytes: [...Array(8191).fill(65), 13],
+        endsWithSplitCrlf: true,
+        sampleStart: String(BigInt(start) - 8192n),
+        sampleEnd: maxU64,
+        selectedEnd: 8192,
+        sampleEndPage: 1,
+        lastLine: "2",
+      };
+      const valid = {
+        ...sample,
+        start,
+        bytes: [10, 90, 13],
+        selectedEnd: 3,
+        continuesPreviousLine: true,
+        startsWithSplitCrlf: true,
+        next: false,
+        continuesNextLine: false,
+        endsWithSplitCrlf: false,
+      };
+      let reply = deferred<unknown>();
+      const invoke = await openScopedSample(
+        ({ page }) => (page === 0 ? sample : reply.promise),
+        () => reply.promise.then((evidence) => ({ page: 1, evidence })),
+      );
+      const offset = String(BigInt(maxU64) - 1n);
+      const request = [
+        command,
+        {
+          id: doc.id,
+          sample: "first",
+          index: 0,
+          ...(absolute ? { offset } : { page: 1 }),
+        },
+      ];
+      invoke.mockClear();
+      if (absolute) locateByte(offset);
+      else fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+      for (const invalid of [
+        { previous: false },
+        { next: true },
+        { continuesPreviousLine: false },
+        { continuesNextLine: true },
+        { endsWithSplitCrlf: true },
+        { bytes: [90, 90, 13] },
+        { startsWithSplitCrlf: "false" },
+        { endsWithSplitCrlf: 0 },
+        { continuesPreviousLine: null },
+        { continuesNextLine: undefined },
+        { previous: 1 },
+        { next: null },
+      ]) {
+        await act(async () => reply.resolve({ ...valid, ...invalid }));
+        expect(screen.queryByLabelText("日志原文")).toBeNull();
+        expect(screen.queryByLabelText("原文字节范围")).toBeNull();
+        expect(invoke.mock.calls).toEqual([request]);
+        const retry = screen.getByRole("button", { name: "重试读取原文" });
+        invoke.mockClear();
+        reply = deferred<unknown>();
+        retry.focus();
+        fireEvent.click(retry);
+      }
+      await act(async () => reply.resolve(valid));
+      const source = screen.getByLabelText("日志原文");
+      expect(source).toHaveFocus();
+      expect(source.getAttribute("aria-description")).toContain(
+        "首字节 LF 与上段 CR 组成 CRLF",
+      );
+      expect(
+        screen.getByRole("button", { name: /下一段/ }),
+      ).toHaveAccessibleDescription("已到文件末尾");
+      if (!absolute) locateByte(offset);
+      expect(byteField()).toHaveValue(offset);
+      expect(byteLine()).toHaveTextContent("单独 CR · 行内内容");
+      locateByte(start);
+      expect(byteLine()).toHaveTextContent("CRLF 行尾 · 第 2/2 字节");
+      expect(invoke.mock.calls).toEqual([request]);
+    },
+  );
+
   it("uses nominal sample coordinates when UTF-8 moves the segment boundary", async () => {
     const start = 9007199254740992n;
     const first = {
@@ -1150,6 +1257,7 @@ describe("desktop investigation", () => {
     const last = {
       ...first,
       start: String(start),
+      previous: true,
       sampleStart: String(start),
       sampleEnd: String(start + 8193n),
       sampleEndPage: 1,
@@ -1248,7 +1356,7 @@ describe("desktop investigation", () => {
           return incoming.promise.then(() => {
             throw temporary;
           });
-        return { ...evidence, selectedEnd: 0, start: "2" };
+        return { ...evidence, selectedEnd: 0, start: "2", previous: true };
       }
     });
     render(<App />);
@@ -1289,7 +1397,7 @@ describe("desktop investigation", () => {
     const incoming = deferred<unknown>();
     const sample = { ...evidence, sampleEndPage: 2, sampleEnd: "16385" };
     const invoke = bridge((cmd, args) => {
-      if (cmd === "open_log") return doc;
+      if (cmd === "open_log") return { ...doc, bytes: sample.sampleEnd };
       if (cmd === "timeline_page") return timeline;
       if (cmd === "pattern_page") return patterns;
       if (cmd === "pattern_activity") return activity;
@@ -1301,6 +1409,7 @@ describe("desktop investigation", () => {
             start: "16384",
             previous: true,
             next: false,
+            continuesNextLine: false,
             bytes: [67],
           };
         return sample;
@@ -1379,13 +1488,19 @@ describe("desktop investigation", () => {
   });
 
   it("opens the previous page at its end but returns to the start of the same page with 回到样本", async () => {
-    const invoke = await openScopedSample(({ page }) => ({
-      ...evidence,
-      start: page === 1 ? "8192" : "0",
-      selectedEnd: page === 1 ? 0 : 1,
-      previous: page === 1,
-      next: page === 0,
-    }));
+    const invoke = await openScopedSample(
+      ({ page }) => ({
+        ...evidence,
+        start: page === 1 ? "8192" : "0",
+        selectedEnd: page === 1 ? 0 : 1,
+        previous: page === 1,
+        next: page === 0,
+        continuesNextLine: page === 0,
+      }),
+      undefined,
+      group,
+      "8193",
+    );
     const height = vi
       .spyOn(HTMLPreElement.prototype, "scrollHeight", "get")
       .mockReturnValue(960);
@@ -1772,19 +1887,26 @@ describe("desktop investigation", () => {
     const late = deferred<void>(),
       current = deferred<unknown>();
     const invoke = bridge((cmd, args) => {
-      if (cmd === "open_log") return doc;
+      if (cmd === "open_log") return { ...doc, bytes: "3" };
       if (cmd === "timeline_page") return timeline;
       if (cmd === "pattern_page") return patterns;
       if (cmd === "pattern_activity") return activity;
       if (cmd === "source_page") {
         if (args.sample === "last")
-          return { ...evidence, bytes: [76], next: false, previous: false };
+          return {
+            ...evidence,
+            bytes: [76, 13, 10],
+            sampleEnd: "3",
+            selectedEnd: 3,
+            next: false,
+            continuesNextLine: false,
+          };
         if (args.page === 1) return current.promise;
         if (args.page === 2)
           return late.promise.then(() => {
             throw expired;
           });
-        return evidence;
+        return { ...evidence, bytes: [76], sampleEnd: "3" };
       }
     });
     render(<App />);
@@ -1800,7 +1922,17 @@ describe("desktop investigation", () => {
     next.focus();
     fireEvent.click(next);
     last.focus();
-    await act(async () => current.resolve({ ...evidence, previous: true }));
+    await act(async () =>
+      current.resolve({
+        ...evidence,
+        start: "1",
+        bytes: [13],
+        sampleEnd: "3",
+        previous: true,
+        continuesPreviousLine: true,
+        endsWithSplitCrlf: true,
+      }),
+    );
     expect(last).toHaveFocus();
     expect(reveal).not.toHaveBeenCalled();
     next.focus();
@@ -2944,7 +3076,7 @@ describe("desktop investigation", () => {
           sampleTime,
           sampleStart: "1",
           sampleEnd: "2",
-          previous: true,
+          previous: args.page !== -1,
           ...(args.page === -1
             ? { bytes: [255], invalidUtf8: 0, selectedStart: 1, selectedEnd: 1 }
             : { start: "1" }),
@@ -3119,9 +3251,10 @@ describe("desktop investigation", () => {
     read: (args: Record<string, unknown>) => unknown,
     readByte?: (args: Record<string, unknown>) => unknown,
     row: Group = group,
+    size: string = maxU64,
   ) {
     const invoke = bridge((cmd, args) => {
-      if (cmd === "open_log") return { ...doc, bytes: "18446744073709551615" };
+      if (cmd === "open_log") return { ...doc, bytes: size };
       if (cmd === "timeline_page") return timeline;
       if (cmd === "pattern_page")
         return args.bucket === null
@@ -3826,6 +3959,7 @@ describe("desktop investigation", () => {
           ...evidence,
           bytes,
           start: String(start),
+          previous: true,
           sampleStart: String(start),
           sampleEnd: String(start + bytes.length),
           selectedEnd: bytes.length,
@@ -4072,6 +4206,7 @@ describe("desktop investigation", () => {
         return {
           ...evidence,
           start: String(start),
+          previous: true,
           sampleStart: String(start),
           sampleEnd: String(start + bytes.length),
           bytes,
@@ -4310,6 +4445,7 @@ describe("desktop investigation", () => {
           messageSpan: { start: 46, end: bytes.length },
           previous: true,
           next: false,
+          continuesNextLine: false,
         };
     });
     render(<App />);
@@ -4549,6 +4685,7 @@ describe("desktop investigation", () => {
       const first = {
         ...evidence,
         start: "9007199254740992",
+        previous: true,
         sampleStart: "9007199254740992",
         sampleEnd: invalid ? "9007199254740994" : "9007199254740996",
         selectedEnd: bytes.length,
@@ -5087,6 +5224,7 @@ describe("desktop investigation", () => {
           ...first,
           start: "9007199254749184",
           bytes: [66, 67, 13, 10],
+          continuesNextLine: false,
           selectedEnd: 4,
           [span]: { start: 0, end: 2 },
         },
@@ -5310,6 +5448,7 @@ describe("desktop investigation", () => {
           return {
             ...evidence,
             start: end ? "8192" : "0",
+            previous: end,
             bytes: [end ? 67 : 77],
             sampleEnd: "8193",
             sampleEndPage: 1,
@@ -5907,16 +6046,23 @@ describe("desktop investigation", () => {
 
   it("locates a backward source selection across message and class spans on Ctrl+Enter", async () => {
     const bytes = [...new TextEncoder().encode("\ufeffA界🌐\r\nAB")];
-    const invoke = await openScopedSample(() => ({
-      ...evidence,
-      bytes,
-      sampleStart: "3",
-      selectedStart: 3,
-      sampleEnd: "15",
-      selectedEnd: 15,
-      messageSpan: { start: 4, end: 11 },
-      classSpans: [{ kind: "primary", start: 13, end: 15 }],
-    }));
+    const invoke = await openScopedSample(
+      () => ({
+        ...evidence,
+        bytes,
+        next: false,
+        continuesNextLine: false,
+        sampleStart: "3",
+        selectedStart: 3,
+        sampleEnd: "15",
+        selectedEnd: 15,
+        messageSpan: { start: 4, end: 11 },
+        classSpans: [{ kind: "primary", start: 13, end: 15 }],
+      }),
+      undefined,
+      group,
+      String(bytes.length),
+    );
     const before = invoke.mock.calls.length;
     const pane = screen.getByLabelText("日志原文");
     const mode = screen.getByRole("button", { name: "十六进制" });
@@ -6021,12 +6167,14 @@ describe("desktop investigation", () => {
       ...evidence,
       bytes,
       start: at(0),
+      previous: true,
       sampleStart: at(2),
       sampleEnd: at(8),
       selectedStart: 2,
       selectedEnd: 8,
       invalidUtf8: 8,
       next: false,
+      continuesNextLine: false,
     }));
     const before = invoke.mock.calls.length;
     const pane = screen.getByLabelText("日志原文");
@@ -6103,6 +6251,7 @@ describe("desktop investigation", () => {
     const invoke = await openScopedSample(() => ({
       ...evidence,
       start: String(start),
+      previous: true,
       bytes,
       sampleStart: String(start),
       sampleEnd: String(start + 38n),
@@ -6523,6 +6672,7 @@ describe("desktop investigation", () => {
     const invoke = await openScopedSample(() => ({
       ...evidence,
       start: String(base),
+      previous: true,
       bytes,
       sampleStart: String(base + 3n),
       sampleEnd: String(base + 17n),
@@ -6594,6 +6744,7 @@ describe("desktop investigation", () => {
     const invoke = await openScopedSample(() => ({
       ...evidence,
       bytes,
+      continuesNextLine: false,
       sampleEnd: String(bytes.length),
       selectedEnd: bytes.length,
       messageSpan: { start: 0, end: bytes.length - 2 },
@@ -6628,6 +6779,7 @@ describe("desktop investigation", () => {
     const invoke = await openScopedSample(() => ({
       ...evidence,
       start: String(start),
+      previous: true,
       bytes,
       invalidUtf8: 0,
       sampleStart: String(start),
@@ -6727,6 +6879,7 @@ describe("desktop investigation", () => {
     const invoke = await openScopedSample(() => ({
       ...evidence,
       bytes,
+      continuesNextLine: false,
       sampleEnd: "8195",
       sampleEndPage: 1,
       selectedEnd: raw.length,
@@ -6779,6 +6932,7 @@ describe("desktop investigation", () => {
         return {
           ...evidence,
           bytes: args.id === "1" ? [0, 1, 10] : [65, 66, 10],
+          continuesNextLine: false,
           sampleEnd: "3",
           selectedEnd: 3,
         };
@@ -6870,7 +7024,8 @@ describe("desktop investigation", () => {
       if (cmd === "timeline_page") return timeline;
       if (cmd === "pattern_page") return patterns;
       if (cmd === "pattern_activity") return activity;
-      if (cmd === "source_page") return { ...evidence, next: false };
+      if (cmd === "source_page")
+        return { ...evidence, next: false, continuesNextLine: false };
     });
     render(<App />);
     openFile();
@@ -6950,6 +7105,7 @@ describe("desktop investigation", () => {
         ...sample,
         start: String(start - 8192n),
         bytes: [...Array(8191).fill(66), 10],
+        continuesNextLine: false,
         selectedStart: 8192,
       },
     };
@@ -6960,6 +7116,7 @@ describe("desktop investigation", () => {
       sampleEnd: "18446744073709551615",
       previous: true,
       next: false,
+      continuesNextLine: false,
     };
     let attempts = 0;
     const retry = deferred<void>();
@@ -7033,6 +7190,7 @@ describe("desktop investigation", () => {
     const page = {
       ...evidence,
       start: String(start),
+      previous: true,
       sampleStart: String(start),
       sampleEnd: String(edge + 3n),
       bytes: Array(8191).fill(65),
@@ -7130,6 +7288,7 @@ describe("desktop investigation", () => {
         bytes,
         invalidUtf8,
         next: false,
+        continuesNextLine: false,
         selectedEnd: 0,
       },
     });
@@ -7277,6 +7436,7 @@ describe("desktop investigation", () => {
         bytes: [66, 67],
         selectedEnd: 0,
         next: false,
+        continuesNextLine: false,
       },
     };
     const incoming = deferred<unknown>(),
@@ -7407,7 +7567,7 @@ describe("desktop investigation", () => {
   it("labels both physical line continuations outside the original bytes after an absolute jump", async () => {
     const at = 9007199254740993n;
     const invoke = await openScopedSample(
-      () => evidence,
+      () => ({ ...evidence, bytes: [65, 10], continuesNextLine: false }),
       () => ({
         page: 2 ** 40,
         evidence: {
@@ -7512,7 +7672,14 @@ describe("desktop investigation", () => {
         bytes: [10, ...Array(8190).fill(66), 13],
         selectedEnd: 8192,
       },
-      { ...sample, ...head, start: "16384", bytes: [10, 67] },
+      {
+        ...sample,
+        ...head,
+        start: "16384",
+        bytes: [10, 67],
+        next: false,
+        continuesNextLine: false,
+      },
     ];
     const invoke = await openScopedSample(
       ({ page }) => pages[Number(page)],
@@ -7520,6 +7687,8 @@ describe("desktop investigation", () => {
         const page = offset === "16384" ? 2 : 1;
         return { page, evidence: pages[page] };
       },
+      group,
+      "16386",
     );
     const check = async (hint: string, bytes: string) => {
       const source = await screen.findByLabelText("日志原文");
@@ -7565,24 +7734,31 @@ describe("desktop investigation", () => {
       sampleEnd: "8203",
       sampleEndPage: 1,
       lastLine: "21",
+      previous: true,
     };
-    await openScopedSample(({ page }) =>
-      page === 0
-        ? {
-            ...sample,
-            start: "9",
-            bytes: Array(8191).fill(65),
-            selectedEnd: 8191,
-            continuesNextLine: true,
-          }
-        : {
-            ...sample,
-            start: "8200",
-            bytes: [0xe7, 0x95, 0x8c, 255, 0],
-            selectedEnd: 3,
-            invalidUtf8: 3,
-            continuesPreviousLine: true,
-          },
+    await openScopedSample(
+      ({ page }) =>
+        page === 0
+          ? {
+              ...sample,
+              start: "9",
+              bytes: Array(8191).fill(65),
+              selectedEnd: 8191,
+              continuesNextLine: true,
+            }
+          : {
+              ...sample,
+              start: "8200",
+              bytes: [0xe7, 0x95, 0x8c, 255, 0],
+              selectedEnd: 3,
+              invalidUtf8: 3,
+              continuesPreviousLine: true,
+              next: false,
+              continuesNextLine: false,
+            },
+      undefined,
+      group,
+      "8205",
     );
     const complete = "样本行 1–21 · 字节 [9, 8203)";
     expect(screen.getByText(complete)).toBeVisible();
@@ -7663,10 +7839,17 @@ describe("desktop investigation", () => {
     };
     let attempts = 0;
     const invoke = await openScopedSample(({ sample, page }) => {
-      if (sample === "last") return evidence;
+      if (sample === "last")
+        return { ...evidence, bytes: [65, 10], continuesNextLine: false };
       if (page === 5) {
         if (++attempts === 1) throw temporary;
-        return { ...long, start: "40960", bytes: [255], invalidUtf8: 0 };
+        return {
+          ...long,
+          start: "40960",
+          previous: true,
+          bytes: [255],
+          invalidUtf8: 0,
+        };
       }
       if (page === 7) return incoming.promise;
       if (page === 9) return retired.promise;
@@ -7777,7 +7960,7 @@ describe("desktop investigation", () => {
         const page = Number(args.page);
         const base = {
           ...evidence,
-          previous: true,
+          previous: page >= 0,
           sampleEndPage: 12,
           sampleStart: "8192",
           sampleEnd: String(13 * 8192 + 1),
@@ -9300,6 +9483,7 @@ describe("desktop investigation", () => {
     const invoke = await openScopedSample(({ page }) => ({
       ...evidence,
       start: page ? "8192" : "0",
+      previous: Boolean(page),
       sampleEndPage: 1,
       sampleEnd: "8195",
       bytes: [65, 66, 67],
@@ -9706,6 +9890,7 @@ describe("desktop investigation", () => {
           ? {
               ...evidence,
               start: "8192",
+              previous: true,
               bytes: [255],
               invalidUtf8: 0,
               selectedEnd: 0,
@@ -13030,6 +13215,7 @@ describe("desktop investigation", () => {
           classSpans: page === 2 ? [{ kind: "cause", start: 0, end: 1 }] : [],
           previous: true,
           next: page !== 2,
+          continuesNextLine: page !== 2,
         };
     });
     render(<App />);
@@ -13156,6 +13342,7 @@ describe("desktop investigation", () => {
             directionControl: { index: 5 + width, codePoint: 0x061c },
             messageSpan: { start: 2, end: bytes.length },
             next: false,
+            continuesNextLine: false,
           };
       });
       render(<App />);
@@ -16883,6 +17070,10 @@ describe("desktop investigation", () => {
             lastLine: "21",
             previous: true,
             next: false,
+            continuesPreviousLine: false,
+            continuesNextLine: false,
+            startsWithSplitCrlf: false,
+            endsWithSplitCrlf: false,
           };
         case "close_log":
           return;

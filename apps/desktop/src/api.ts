@@ -1006,6 +1006,24 @@ function usableTextNotices(data: Evidence) {
   );
 }
 
+// Only the host can see the preceding byte and the byte after a final
+// CR. Check what the adjusted page itself proves about those cuts.
+function usablePageEdges(data: Evidence, previous: boolean, next: boolean) {
+  const last = data.bytes[data.bytes.length - 1];
+  return (
+    data.previous === previous &&
+    data.next === next &&
+    typeof data.continuesPreviousLine === "boolean" &&
+    (!data.continuesPreviousLine || previous) &&
+    data.continuesNextLine === (next && last !== 10) &&
+    typeof data.startsWithSplitCrlf === "boolean" &&
+    (!data.startsWithSplitCrlf ||
+      (data.continuesPreviousLine && data.bytes[0] === 10)) &&
+    typeof data.endsWithSplitCrlf === "boolean" &&
+    (!data.endsWithSplitCrlf || (data.continuesNextLine && last === 13))
+  );
+}
+
 // The host chooses the signed page. UTF-8 alignment can shift the start
 // back by up to three bytes, so check the returned interval directly.
 function usablePage(
@@ -1025,7 +1043,8 @@ function usablePage(
   )
     return false;
   const end = start + BigInt(bytes.length);
-  if (end > limit) return false;
+  if (end > limit || !usablePageEdges(data, start > 0n, end < limit))
+    return false;
   if (offset !== undefined) {
     const target = unsignedU64(offset);
     if (target === null || target < start || target >= end) return false;
