@@ -895,6 +895,7 @@ function TimelinePanel({
           key={`${page}/${selected}`}
           reservedHeight={locatorHeight}
           id={doc.id}
+          total={data.total}
           utc={doc.utc}
           selected={selected}
           invalidate={invalidate}

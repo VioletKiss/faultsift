@@ -353,6 +353,51 @@ function minuteStart(value: number) {
   );
 }
 
+function usableLookup(result: MinuteLookup, start: number, total: number) {
+  if (!result) return false;
+  const { exact, previous, next } = result;
+  const lastPage = Math.floor((total - 1) / timelinePageSize);
+  function valid(position: MinutePosition) {
+    return (
+      minuteStart(position?.start) &&
+      Number.isInteger(position.page) &&
+      position.page >= 0 &&
+      position.page <= lastPage
+    );
+  }
+  if (exact !== null)
+    return (
+      valid(exact) &&
+      exact.start === start &&
+      previous === null &&
+      next === null
+    );
+
+  // The locator is available only on a nonempty timeline. Its immediate
+  // neighbors can be far apart in time but at most one page apart.
+  if (previous !== null && (!valid(previous) || previous.start >= start))
+    return false;
+  if (next !== null && (!valid(next) || next.start <= start)) return false;
+  if (!previous) return next?.page === 0;
+  if (!next) return previous.page === lastPage;
+  if (next.page === previous.page)
+    return next.page * timelinePageSize + 1 < total;
+  return next.page === previous.page + 1;
+}
+
+export async function readMinuteLookup(
+  args: Commands["locate_minute"][0],
+  total: number,
+) {
+  const result = await call("locate_minute", args);
+  if (!usableLookup(result, args.start, total))
+    throw {
+      kind: "retryable",
+      message: "未能确认分钟定位结果，请重试。",
+    } satisfies DesktopFailure;
+  return result;
+}
+
 function usableBucket(row: Bucket, prior: number | null) {
   if (!minuteStart(row?.start) || (prior !== null && row.start <= prior))
     return false;

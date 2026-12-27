@@ -9041,6 +9041,90 @@ describe("desktop investigation", () => {
     });
   });
 
+  it("keeps the investigation through unusable minute replies until an explicit retry and choice", async () => {
+    let reply = deferred<unknown>();
+    const { field, submit, invoke } = await openLocator(() => reply.promise);
+    const [row] = resultRows("时间线分钟");
+    fireEvent.click(row);
+    const pattern = await screen.findByRole("button", {
+      name: /orders.Service/,
+    });
+    fireEvent.click(pattern);
+    const source = await screen.findByLabelText("日志原文");
+    const draft = "1970-01-01T00:00";
+    const request = ["locate_minute", { id: doc.id, start: 0 }];
+    const zero = { start: 0, page: 0 };
+    const gap = { exact: null, previous: earlier, next: later };
+    invoke.mockClear();
+    submit(draft);
+    for (const invalid of [
+      hit(later),
+      { ...hit(zero), previous: earlier },
+      { exact: zero },
+      hit({ start: 0, page: 3 }),
+      { ...gap, next: { start: 1, page: 1 } },
+      { ...gap, next: { start: 8_640_000_000_060, page: 1 } },
+      { ...gap, previous: { start: -60, page: 0.5 } },
+      { exact: null, previous: null, next: null },
+      { ...gap, previous: later },
+      { ...gap, next: zero },
+      { ...gap, next: distant },
+      { ...gap, previous: null },
+      { ...gap, next: null },
+    ]) {
+      await act(async () => reply.resolve(invalid));
+      const error = screen.getByRole("alert");
+      expect(error).toHaveTextContent("未能确认分钟定位结果，请重试。");
+      expect(field()).toHaveFocus();
+      expect(field()).toHaveValue(draft);
+      expect(row).toHaveAttribute("aria-pressed", "true");
+      expect(pattern).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByLabelText("日志原文")).toBe(source);
+      expect(screen.queryByText("该分钟没有时间线记录")).toBeNull();
+      expect(invoke.mock.calls).toEqual([request]);
+      invoke.mockClear();
+      reply = deferred<unknown>();
+      fireEvent.click(
+        within(error).getByRole("button", { name: "重试定位分钟" }),
+      );
+    }
+    await act(async () => reply.resolve(gap));
+    const choice = screen.getByRole("button", {
+      name: "后一个 1970-01-01 00:01",
+    });
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    expect(invoke.mock.calls).toEqual([request]);
+    fireEvent.click(choice);
+    expect(
+      await screen.findByRole("button", {
+        name: /^1970-01-01 00:01/,
+        pressed: true,
+      }),
+    ).toHaveFocus();
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+  });
+
+  it("offers the first minute and same-page gap choices without fetching their pages", async () => {
+    const { submit, requests } = await openLocator((start) =>
+      start < earlier.start
+        ? { exact: null, previous: null, next: earlier }
+        : { exact: null, previous: later, next: { start: 180, page: 1 } },
+    );
+    submit("1969-12-31 23:58");
+    expect(
+      await screen.findByRole("button", { name: "后一个 1969-12-31 23:59" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^前一个/ })).toBeNull();
+    submit("1970-01-01 00:02");
+    expect(
+      await screen.findByRole("button", { name: "前一个 1970-01-01 00:01" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "后一个 1970-01-01 00:03" }),
+    ).toBeVisible();
+    expect(requests("timeline_page")).toHaveLength(1);
+  });
+
   it("offers only the available neighbor beyond the last occupied minute", async () => {
     const { submit, requests } = await openLocator(() => ({
       exact: null,

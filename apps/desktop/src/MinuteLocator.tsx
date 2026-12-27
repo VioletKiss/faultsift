@@ -1,7 +1,7 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import {
-  call,
   desktopFailure,
+  readMinuteLookup,
   type DesktopFailure,
   type MinuteLookup,
   type MinutePosition,
@@ -20,6 +20,7 @@ type Feedback =
 
 export function MinuteLocator({
   id,
+  total,
   utc,
   selected,
   reservedHeight,
@@ -27,6 +28,7 @@ export function MinuteLocator({
   invalidate,
 }: {
   id: string;
+  total: number;
   utc: boolean;
   selected: number | null;
   reservedHeight?: number;
@@ -102,7 +104,7 @@ export function MinuteLocator({
     lookupScroll.current = window.scrollY;
     setFeedback({ kind: "loading" });
     try {
-      const result = await call("locate_minute", { id, start });
+      const result = await readMinuteLookup({ id, start }, total);
       if (pending.current !== ticket) return;
       pending.current = null;
       if (result.exact) navigate(result.exact);
