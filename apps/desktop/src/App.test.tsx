@@ -574,6 +574,9 @@ describe("desktop investigation", () => {
       start: "9007199254740994",
       sampleStart: "9007199254740994",
       sampleEnd: size,
+      sampleMinute: minute(-60),
+      sampleMinuteCount: "1",
+      sampleTime: "1970-01-01 01:29:59.999 UTC+01:30",
       previous: true,
       next: false,
     };
@@ -589,7 +592,7 @@ describe("desktop investigation", () => {
     const cause = { kind: "cause", start: 1, end: 2 };
     let reply = deferred<unknown>();
     const invoke = bridge((cmd) => {
-      if (cmd === "open_log") return { ...doc, bytes: size };
+      if (cmd === "open_log") return { ...doc, bytes: size, utc: true };
       if (cmd === "timeline_page") return timeline;
       if (cmd === "pattern_page") return patterns;
       if (cmd === "pattern_activity") return activity;
@@ -613,6 +616,22 @@ describe("desktop investigation", () => {
       { ...evidence, bytes: Array(8196).fill(65) },
       { ...valid, bytes: [65, 66] },
       { ...valid, sampleEnd: "9007199254740996" },
+      { ...evidence, sampleMinuteCount: "1" },
+      { ...evidence, sampleTime: valid.sampleTime },
+      { ...valid, sampleMinute: null },
+      { ...valid, sampleMinute: undefined },
+      { ...valid, sampleMinute: { start: -60 } },
+      { ...valid, sampleMinute: minute(-59) },
+      { ...valid, sampleMinute: minute(8_640_000_000_060) },
+      // The minute fits, but the positive offset moves it beyond Date's range.
+      { ...valid, sampleMinute: minute(8_640_000_000_000) },
+      { ...valid, sampleMinute: minute(-60, 6250) },
+      { ...valid, sampleMinute: minute(-60, 0, 1) },
+      { ...valid, sampleTime: "1969-12-31 23:59:59.999" },
+      { ...valid, sampleTime: "1969-12-31 23:59:59.999 UTC-00:00" },
+      { ...valid, sampleTime: "1970-01-01 01:29:59.999 UTC+01:29" },
+      { ...valid, sampleTime: "1970-01-01 23:59:59.999 UTC+24:00" },
+      { ...valid, sampleTime: "1970-01-01 00:59:59.999 UTC+00:60" },
       { ...mixed, selectedStart: 1 },
       { ...mixed, selectedEnd: 2 },
       { ...mixed, selectedEnd: 4 },
@@ -646,6 +665,7 @@ describe("desktop investigation", () => {
       await act(async () => reply.resolve(invalid));
       expectSourceLoading(false);
       expect(screen.queryByLabelText("日志原文")).toBeNull();
+      expect(screen.queryByLabelText("全文件样本时间")).toBeNull();
       expect(pattern).toHaveAttribute("aria-pressed", "true");
       const alert = screen.getByRole("alert");
       expect(alert).toHaveTextContent("未能确认原文段内容，请重试。");
@@ -670,15 +690,22 @@ describe("desktop investigation", () => {
     expect(
       screen.getByText("本段字节 [9007199254740994, 9007199254740995)"),
     ).toBeVisible();
+    expect(screen.getByLabelText("全文件样本时间")).toHaveTextContent(
+      "样本时间 " + valid.sampleTime,
+    );
+    expectSampleDestination("样本分钟 1969-12-31 23:59 · UTC · 此模式 1 次");
   });
 
-  it("rejects representative annotations on the last sample and retries without changing scope or mode", async () => {
+  it("rejects invalid last sample metadata and retries without changing scope or mode", async () => {
     const span = { start: 0, end: 1 };
     const valid = {
       ...evidence,
       start: "12",
       sampleStart: "12",
       sampleEnd: "13",
+      sampleMinute: minute(60),
+      sampleMinuteCount: maxU64,
+      sampleTime: "1970-01-01 00:01:00.001",
       bytes: [66, 67],
       previous: true,
     };
@@ -698,15 +725,33 @@ describe("desktop investigation", () => {
       "source_page",
       { id: doc.id, index: group.index, sample: "last", page: 0 },
     ];
-    for (const annotation of [
+    for (const invalid of [
       { loggerSpan: span },
       { messageSpan: span },
       { classSpans: [{ ...span, kind: "cause" }] },
+      { sampleMinuteCount: null },
+      { sampleMinuteCount: undefined },
+      { sampleMinuteCount: 1 },
+      { sampleMinuteCount: "0" },
+      { sampleMinuteCount: "01" },
+      { sampleMinuteCount: "1.5" },
+      { sampleMinuteCount: "18446744073709551616" },
+      { sampleTime: null },
+      { sampleTime: undefined },
+      { sampleTime: 60 },
+      { sampleTime: valid.sampleTime + " UTC+00:00" },
+      { sampleTime: "1970-01-01 00:01:60.000" },
+      { sampleTime: "1970-01-01 00:01:00.01" },
+      { sampleTime: "1970-01-01 00:02:00.001" },
     ]) {
       expectSourceLoading(true);
-      await act(async () => reply.resolve({ ...valid, ...annotation }));
+      await act(async () => reply.resolve({ ...valid, ...invalid }));
       expectSourceLoading(false);
       expect(screen.queryByLabelText("日志原文")).toBeNull();
+      expect(screen.queryByLabelText("全文件样本时间")).toBeNull();
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "未能确认原文段内容，请重试。",
+      );
       expect(last).toHaveAttribute("aria-pressed", "true");
       expect(invoke.mock.calls).toEqual([request]);
       invoke.mockClear();
@@ -723,47 +768,72 @@ describe("desktop investigation", () => {
     expect(pane.textContent).toBe("42 43");
     expect(pane.querySelector("mark")?.textContent).toBe("42");
     expect(screen.getByText("样本 1 字节 · 上下文 1 字节")).toBeVisible();
+    expectSampleDestination(
+      "样本分钟 1970-01-01 00:01 · 日志本地时间 · 此模式 18,446,744,073,709,551,615 次",
+      "属于当前分钟",
+    );
     expect(
       screen.getByRole("button", { name: /^1970-01-01 00:01/, pressed: true }),
     ).toBeVisible();
   });
 
-  it("ignores a late unusable source page after switching samples during retry", async () => {
-    const late = deferred<unknown>();
-    let attempts = 0;
-    const invoke = await openScopedSample(({ page, sample }) => {
-      if (sample === "last") return { ...evidence, bytes: [66] };
-      if (page === 0) return evidence;
-      return ++attempts === 1 ? null : late.promise;
-    });
-    invoke.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
-    const next = screen.getByRole("button", { name: /下一段/ });
-    next.focus();
-    fireEvent.click(next);
-    const retry = await screen.findByRole("button", { name: "重试读取原文" });
-    expect(next).toHaveFocus();
-    expect(screen.queryByLabelText("日志原文")).toBeNull();
-    retry.focus();
-    fireEvent.click(retry);
-    expectSourceLoading(true);
-    const last = screen.getByRole("button", { name: "末个样本" });
-    last.focus();
-    fireEvent.click(last);
-    const pane = await screen.findByLabelText("日志原文");
-    await act(async () => late.resolve({ ...evidence, bytes: [] }));
-    expect(last).toHaveFocus();
-    expect(last).toHaveAttribute("aria-pressed", "true");
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByLabelText("日志原文")).toBe(pane);
-    expect(pane.textContent).toBe("42");
-    const first = { id: doc.id, index: group.index, sample: "first", page: 1 };
-    expect(invoke.mock.calls).toEqual([
-      ["source_page", first],
-      ["source_page", first],
-      ["source_page", { ...first, sample: "last", page: 0 }],
-    ]);
-  });
+  it.each([
+    ["empty bytes", { bytes: [] }],
+    [
+      "wrong minute",
+      {
+        sampleMinute: minute(60),
+        sampleMinuteCount: "1",
+        sampleTime: "1970-01-01 00:02:00.000",
+      },
+    ],
+  ])(
+    "ignores a late unusable source page after switching samples during retry (%s)",
+    async (_, invalid) => {
+      const late = deferred<unknown>();
+      let attempts = 0;
+      const invoke = await openScopedSample(({ page, sample }) => {
+        if (sample === "last") return { ...evidence, bytes: [66] };
+        if (page === 0) return evidence;
+        return ++attempts === 1 ? null : late.promise;
+      });
+      invoke.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+      const next = screen.getByRole("button", { name: /下一段/ });
+      next.focus();
+      fireEvent.click(next);
+      const retry = await screen.findByRole("button", { name: "重试读取原文" });
+      expect(next).toHaveFocus();
+      expect(screen.queryByLabelText("日志原文")).toBeNull();
+      retry.focus();
+      fireEvent.click(retry);
+      expectSourceLoading(true);
+      const last = screen.getByRole("button", { name: "末个样本" });
+      last.focus();
+      fireEvent.click(last);
+      const pane = await screen.findByLabelText("日志原文");
+      await act(async () => late.resolve({ ...evidence, ...invalid }));
+      expect(last).toHaveFocus();
+      expect(last).toHaveAttribute("aria-pressed", "true");
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByLabelText("日志原文")).toBe(pane);
+      expect(pane.textContent).toBe("42");
+      expect(screen.getByLabelText("全文件样本时间")).toHaveTextContent(
+        "样本无有效时间",
+      );
+      const first = {
+        id: doc.id,
+        index: group.index,
+        sample: "first",
+        page: 1,
+      };
+      expect(invoke.mock.calls).toEqual([
+        ["source_page", first],
+        ["source_page", first],
+        ["source_page", { ...first, sample: "last", page: 0 }],
+      ]);
+    },
+  );
 
   it("clears a context warning during loading, failure and successful retry", async () => {
     const incoming = deferred<void>();
@@ -2623,6 +2693,10 @@ describe("desktop investigation", () => {
         ...evidence,
         sampleMinute: minute(sample === "last" ? 60 : -60),
         sampleMinuteCount: "1",
+        sampleTime:
+          sample === "last"
+            ? "1970-01-01 00:01:00.000"
+            : "1969-12-31 23:59:00.000",
       }),
       undefined,
       { ...group, firstMinute: -60 },
@@ -3132,6 +3206,10 @@ describe("desktop investigation", () => {
           selectedEnd: bytes.length,
           sampleMinute: minute(sample === "last" ? 60 : -60),
           sampleMinuteCount: "1",
+          sampleTime:
+            sample === "last"
+              ? "1970-01-01 00:01:00.000"
+              : "1969-12-31 23:59:00.000",
           invalidUtf8: 193,
           directionControl: { index: 2, codePoint: 0x202e },
         };
@@ -3183,6 +3261,7 @@ describe("desktop investigation", () => {
         sampleEnd: String(bytes.length),
         sampleMinute: minute(-60),
         sampleMinuteCount: "1",
+        sampleTime: "1969-12-31 23:59:00.000",
         loggerSpan: { start: 0, end: logger.length },
         messageSpan: { start: header.length, end: bytes.length },
         directionControl: { index: header.length, codePoint: 0x202e },
@@ -6307,6 +6386,9 @@ describe("desktop investigation", () => {
       start: "8191",
       sampleStart: "8191",
       sampleEnd: "8192",
+      sampleMinute: minute(60),
+      sampleMinuteCount: "1",
+      sampleTime: "1970-01-01 00:01:12.010",
       previous: true,
     };
     const located = (start: string, bytes: unknown) => ({
@@ -6343,6 +6425,8 @@ describe("desktop investigation", () => {
       { page, evidence: { ...valid.evidence, classSpans: [null] } },
       { page, evidence: { ...valid.evidence, invalidUtf8: 8195 } },
       { page, evidence: { ...valid.evidence, selectedEnd: 1 } },
+      { page, evidence: { ...valid.evidence, sampleMinute: minute(0) } },
+      { page, evidence: { ...valid.evidence, sampleMinuteCount: "0" } },
       {
         page,
         evidence: {
@@ -6375,6 +6459,7 @@ describe("desktop investigation", () => {
       await act(async () => reply.resolve(invalid));
       expect(screen.queryByText("正在读取原文…")).toBeNull();
       expect(screen.queryByLabelText("日志原文")).toBeNull();
+      expect(screen.queryByLabelText("全文件样本时间")).toBeNull();
       const alert = screen.getByRole("alert");
       expect(alert).toHaveTextContent("未能确认目标字节所在的原文段，请重试。");
       const retry = within(alert).getByRole("button", { name: "重试读取原文" });
@@ -6395,6 +6480,10 @@ describe("desktop investigation", () => {
     expect(pane.querySelector("[data-byte-target]")).toHaveTextContent("42");
     expect(pane.querySelector("mark")?.textContent).toBe("");
     expect(screen.getByText(`字节 ${offset} · 样本外`)).toBeVisible();
+    expectSampleDestination(
+      "样本分钟 1970-01-01 00:01 · 日志本地时间 · 此模式 1 次",
+      "属于当前分钟",
+    );
     expect(resultRows("故障模式列表")[0]).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -8682,6 +8771,7 @@ describe("desktop investigation", () => {
             ...evidence,
             sampleMinute: minute(60),
             sampleMinuteCount: "1",
+            sampleTime: "1970-01-01 00:01:00.000",
           };
         if (cmd === "pattern_neighbors")
           return late.promise.then(() => ({
@@ -8730,7 +8820,12 @@ describe("desktop investigation", () => {
         if (cmd === "pattern_activity") return activity;
         if (cmd === "pattern_neighbors") return neighbors;
         if (cmd === "source_page")
-          return { ...evidence, sampleMinute: target, sampleMinuteCount: "1" };
+          return {
+            ...evidence,
+            sampleMinute: target,
+            sampleMinuteCount: "1",
+            sampleTime: "1970-01-01 01:00:00.000",
+          };
         if (cmd === "timeline_page") {
           if (!args.page) return { ...timeline, total: 17 };
           return late.promise.then(() => {

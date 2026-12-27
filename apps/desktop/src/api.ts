@@ -1,3 +1,5 @@
+import { stamp } from "./minute";
+
 export type Profile = "springModern" | "springClassic" | "logback" | "log4j2";
 export type Sample = "first" | "last";
 export type Progress = { scanned: string; total: string; name?: string };
@@ -608,12 +610,44 @@ function usableSpans(data: Evidence, sample: Sample) {
   return true;
 }
 
+function usableSampleMinute(data: Evidence, index: number, utc: boolean) {
+  const {
+    sampleMinute: target,
+    sampleMinuteCount: count,
+    sampleTime: time,
+  } = data;
+  if (target === null) return count === null && time === null;
+  if (
+    !activityTarget(target, index) ||
+    positiveU64(count) === null ||
+    typeof time !== "string" ||
+    time.length !== (utc ? 33 : 23) ||
+    !/^:[0-5]\d\.\d{3}$/.test(time.slice(16, 23))
+  )
+    return false;
+
+  // Compare the minute on the header's own clock. The adapter supplies
+  // the display text. Never parse a log date in the machine's time zone.
+  let local = target.start;
+  if (utc) {
+    const zone = /^ UTC([+-])([01]\d|2[0-3]):([0-5]\d)$/.exec(time.slice(23));
+    if (!zone) return false;
+    const minutes = Number(zone[2]) * 60 + Number(zone[3]);
+    if (zone[1] === "-" && minutes === 0) return false;
+    local += minutes * (zone[1] === "-" ? -60 : 60);
+    if (!minuteStart(local)) return false;
+  }
+  return time.slice(0, 16) === stamp(local).slice(0, -3);
+}
+
+type SourceRequest = Omit<Commands["source_page"][0], "page">;
+
 // The host chooses the signed page. UTF-8 alignment can shift the start
 // back by up to three bytes, so check the returned interval directly.
 function usablePage(
   data: Evidence,
-  size: string,
-  sample: Sample,
+  { index, sample }: SourceRequest,
+  { bytes: size, utc }: Pick<Summary, "bytes" | "utc">,
   offset?: string,
 ) {
   const start = unsignedU64(data?.start);
@@ -642,6 +676,7 @@ function usablePage(
     data.selectedStart !== clip(first) ||
     data.selectedEnd !== clip(after) ||
     !usableSpans(data, sample) ||
+    !usableSampleMinute(data, index, utc) ||
     (invalidUtf8 !== null &&
       (!Number.isInteger(invalidUtf8) ||
         invalidUtf8 < 0 ||
@@ -655,13 +690,13 @@ function usablePage(
 }
 
 export async function readSource(
-  args: Omit<Commands["source_page"][0], "page">,
+  args: SourceRequest,
   request: number | string,
-  size: string,
+  doc: Pick<Summary, "bytes" | "utc">,
 ) {
   if (typeof request === "number") {
     const evidence = await call("source_page", { ...args, page: request });
-    if (!usablePage(evidence, size, args.sample))
+    if (!usablePage(evidence, args, doc))
       throw {
         kind: "retryable",
         message: "未能确认原文段内容，请重试。",
@@ -671,7 +706,7 @@ export async function readSource(
   const result = await call("source_at_byte", { ...args, offset: request });
   if (
     !Number.isSafeInteger(result?.page) ||
-    !usablePage(result.evidence, size, args.sample, request)
+    !usablePage(result.evidence, args, doc, request)
   )
     throw {
       kind: "retryable",

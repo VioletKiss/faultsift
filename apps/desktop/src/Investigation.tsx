@@ -2754,12 +2754,11 @@ function SourcePanel({
   const res = useRead(
     useCallback(
       () =>
-        readSource(
-          { id: doc.id, index: group.index, sample },
-          request,
-          doc.bytes,
-        ),
-      [doc.id, doc.bytes, group.index, sample, request],
+        readSource({ id: doc.id, index: group.index, sample }, request, {
+          bytes: doc.bytes,
+          utc: doc.utc,
+        }),
+      [doc.id, doc.bytes, doc.utc, group.index, sample, request],
     ),
     invalidate,
   );
