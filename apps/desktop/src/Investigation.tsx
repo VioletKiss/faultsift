@@ -1515,13 +1515,8 @@ function PatternPanel({
   } | null>(null);
   const res = useRead(
     useCallback(
-      () =>
-        readPatternPage(
-          { id: doc.id, bucket, page },
-          doc.globalMostFrequent,
-          pending.current,
-        ),
-      [doc.id, doc.globalMostFrequent, bucket, page],
+      () => readPatternPage({ id: doc.id, bucket, page }, doc, pending.current),
+      [doc, bucket, page],
     ),
     invalidate,
   );

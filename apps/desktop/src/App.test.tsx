@@ -3364,7 +3364,15 @@ describe("desktop investigation", () => {
       const warning = label + "含无效 UTF-8 · 首个无效字节 " + offset;
       const row = { ...group, firstMinute: 60, global: "1", [field]: "�" };
       const rows = [
-        { ...row, [field + "InvalidByte"]: offset },
+        {
+          ...row,
+          [field + "Range"]: {
+            start: offset,
+            end: String(BigInt(offset) + 1n),
+            truncated: false,
+          },
+          [field + "InvalidByte"]: offset,
+        },
         { ...row, index: 1, message: row.message + " " + warning },
       ];
       const invoke = bridge((cmd) => {
@@ -3397,19 +3405,31 @@ describe("desktop investigation", () => {
     const first = { codePoint: 0x202e, offset: "123" };
     const large = "18446744073709551601";
     const rows = [
-      { message: "\u202eU+202E", messageDirection: first },
+      {
+        message: "\u202eU+202E",
+        messageRange: { start: "123", end: "132", truncated: false },
+        messageDirection: first,
+      },
       {
         message: "U+202E\u202e",
+        messageRange: { start: "450", end: "459", truncated: false },
         messageDirection: { ...first, offset: "456" },
       },
       {
         message: "\u202e\u202e",
+        messageRange: { start: "789", end: "795", truncated: false },
         messageDirection: { ...first, offset: "789" },
       },
       {
         logger: "\u200b预览无有效时间\u202eU+200F",
+        loggerRange: { start: "800", end: "833", truncated: false },
         loggerDirection: { ...first, offset: "824" },
         message: "首个无效字节U+2069U+2069\u061c",
+        messageRange: {
+          start: "18446744073709551571",
+          end: "18446744073709551603",
+          truncated: false,
+        },
         messageDirection: { codePoint: 0x061c, offset: large },
       },
     ].map((fields, index) => ({
@@ -3453,10 +3473,11 @@ describe("desktop investigation", () => {
   });
 
   it("ignores unrelated, partial and other-field direction labels", async () => {
+    const padding = "x".repeat(155);
     const row = {
       ...group,
       logger: "U+202E",
-      message: "\u202eU+200BU+202eU+202E0U+20660U+202…",
+      message: "\u202e" + padding + "U+200BU+202eU+202E0U+20660U+202…",
       messageDirection: { codePoint: 0x202e, offset: "80" },
       messageRange: { start: "80", end: "300", truncated: true },
     };
@@ -3470,7 +3491,9 @@ describe("desktop investigation", () => {
     expect(
       await screen.findByRole("button", { name: /消息含方向控制符/ }),
     ).toHaveAccessibleName(
-      "U+202E 消息预览 消息含方向控制符 U+202E U+200BU+202eU+202E0U+20660U+202… 首个样本消息预览已截断 · 起始字节 80 1",
+      "U+202E 消息预览 消息含方向控制符 U+202E " +
+        padding +
+        "U+200BU+202eU+202E0U+20660U+202… 首个样本消息预览已截断 · 起始字节 80 1",
     );
   });
 
@@ -3479,6 +3502,7 @@ describe("desktop investigation", () => {
       ...group,
       logger: "abc\u200b消息预览预览无有效时间首个无效字节",
       message: "�预览来自其他分钟首个无效字节首个无效字节",
+      messageRange: { start: "123", end: "184", truncated: false },
       messageInvalidByte: "123",
     };
     bridge((cmd) => {
@@ -11798,6 +11822,57 @@ describe("desktop investigation", () => {
     openFile();
     const minute = await screen.findByRole("button", { name: /^1970-01-01/ });
     const request = ["pattern_page", { id: doc.id, bucket: null, page: 0 }];
+    const range = { start: "8176", end: "8179", truncated: false };
+    const direction = { offset: range.start, codePoint: 0x202e };
+    const logger = {
+      logger: "\u202e",
+      loggerRange: range,
+      loggerDirection: direction,
+    };
+    const message = {
+      message: "界�",
+      messageRange: { ...range, end: "8180" },
+      messageInvalidByte: "8179",
+    };
+    const badPreviews = [
+      { ...logger, loggerDirection: { ...direction, offset: "1" } },
+      { ...logger, loggerDirection: { ...direction, offset: "08176" } },
+      { ...logger, loggerDirection: { ...direction, codePoint: null } },
+      { ...logger, loggerDirection: { ...direction, codePoint: 0x202d } },
+      { ...logger, loggerSpecial: direction },
+      { ...logger, loggerRange: null },
+      { ...logger, logger: "U+202E", loggerRange: { ...range, end: "8182" } },
+      { ...logger, loggerRange: { ...range, end: "8178" } },
+      {
+        logger: "\u202e\u202e",
+        loggerRange: { ...range, end: "8182" },
+        loggerDirection: { ...direction, offset: "8179" },
+      },
+      { loggerRange: { ...range, start: "08176" } },
+      { loggerRange: { ...range, start: range.end } },
+      { messageRange: { ...range, end: "8175" } },
+      {
+        messageRange: { ...range, end: "9007199254740994", truncated: true },
+        message: "…",
+      },
+      { ...logger, ...message },
+      { ...logger, loggerRange: { ...range, truncated: true } },
+      { messageRange: { ...range, end: "8369" } },
+      { logger: "x".repeat(97) },
+      { message: "x".repeat(193) },
+      {
+        logger: "x".repeat(94) + "\u202e…",
+        loggerRange: { ...range, end: "8273", truncated: true },
+        loggerDirection: { ...direction, offset: "8270" },
+      },
+      { ...message, messageInvalidByte: "8178" },
+      { ...message, messageInvalidByte: "8180" },
+      { ...message, messageInvalidByte: null },
+      { ...message, messageRange: null },
+      { ...message, message: "界x" },
+      { ...message, messageRange: { ...range, end: "8183" } },
+      { ...message, messageSpecial: null },
+    ];
     for (const invalid of [
       null,
       { ...patterns, total: -1 },
@@ -11814,6 +11889,10 @@ describe("desktop investigation", () => {
       { ...patterns, rows: [{ ...group, logger: 1 }] },
       { ...patterns, rows: [{ ...group, count: "1.5" }] },
       { ...patterns, rows: [{ ...group, global: "18446744073709551616" }] },
+      ...badPreviews.map((fields) => ({
+        ...patterns,
+        rows: [{ ...group, ...fields }],
+      })),
     ]) {
       await act(async () => reply.resolve(invalid));
       const alert = screen.getByRole("alert");
@@ -11838,6 +11917,131 @@ describe("desktop investigation", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(invoke.mock.calls).toEqual([request]);
   });
+
+  it("limits UTF-8 alignment to three bytes after a damaged preview prefix", async () => {
+    // FF E2 82, then U+202E and 87 ASCII bytes. A four-byte character
+    // crossing the 96-byte cap leaves exactly 93 original preview bytes.
+    let reads = 0;
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page")
+        return {
+          total: 1,
+          rows: [
+            {
+              ...group,
+              logger: "��\u202e" + "x".repeat(87) + "…",
+              loggerRange: { start: "0", end: "97", truncated: true },
+              loggerInvalidByte: "0",
+              loggerDirection: {
+                offset: ++reads === 1 ? "2" : "3",
+                codePoint: 0x202e,
+              },
+            },
+          ],
+        };
+    });
+    render(<App />);
+    await act(async () => openFile());
+    // Offset 2 would leave only 92 bytes, even though it can follow two replacements.
+    expect(screen.queryByRole("toolbar", { name: "故障模式列表" })).toBeNull();
+    invoke.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "重试读取故障模式" }));
+    expect(
+      await screen.findByRole("button", { name: /Logger 含方向控制符/ }),
+    ).toHaveFocus();
+    expect(invoke.mock.calls).toEqual([
+      ["pattern_page", { id: doc.id, bucket: null, page: 0 }],
+    ]);
+  });
+
+  it.each([1, 2, 3])(
+    "recovers exact minute preview targets after a literal replacement and %i damaged bytes",
+    async (width) => {
+      const damage = [0xf0, 0x90, 0x80].slice(0, width);
+      const bytes = [76, 32, 0xef, 0xbf, 0xbd, ...damage, 0xd8, 0x9c, 0];
+      const end = String(bytes.length);
+      const row = {
+        ...group,
+        index: 1,
+        global: "1",
+        logger: "L",
+        loggerRange: { start: "0", end: "1", truncated: false },
+        message: "��\u061c\0",
+        messageRange: { start: "2", end, truncated: false },
+        messageInvalidByte: "5",
+        messageDirection: { offset: String(5 + width), codePoint: 0x061c },
+        messageSpecial: { offset: String(7 + width), codePoint: 0 },
+      };
+      const first = { ...group, global: "2" };
+      const invoke = bridge((cmd) => {
+        if (cmd === "open_log") return { ...doc, bytes: end, groups: 2 };
+        if (cmd === "timeline_page")
+          return {
+            ...timeline,
+            rows: [{ ...timeline.rows[0], groups: 2, patterns: "2" }],
+          };
+        if (cmd === "pattern_page") return { total: 2, rows: [first, row] };
+        if (cmd === "pattern_neighbors") return neighbors;
+        if (cmd === "pattern_activity") return activity;
+        if (cmd === "source_page")
+          return {
+            ...evidence,
+            bytes,
+            sampleEnd: end,
+            selectedEnd: bytes.length,
+            invalidUtf8: 5,
+            directionControl: { index: 5 + width, codePoint: 0x061c },
+            messageSpan: { start: 2, end: bytes.length },
+            next: false,
+          };
+      });
+      render(<App />);
+      openFile();
+      await screen.findByRole("toolbar", { name: "故障模式列表" });
+      const minute = resultRows("时间线分钟")[0];
+      // The special byte instead points into the second byte of U+061C.
+      const messageSpecial = { offset: String(6 + width), codePoint: 0 };
+      invoke.mockClear().mockResolvedValueOnce({
+        total: 2,
+        rows: [first, { ...row, messageSpecial }],
+      });
+      minute.focus();
+      fireEvent.click(minute);
+      const retry = await screen.findByRole("button", {
+        name: "重试读取故障模式",
+      });
+      expect(minute).toBeEnabled();
+      expect(minute).toHaveFocus();
+      expect(
+        screen.queryByRole("toolbar", { name: "故障模式列表" }),
+      ).toBeNull();
+      const request = ["pattern_page", { id: doc.id, bucket: 60, page: 0 }];
+      expect(invoke.mock.calls).toEqual([request]);
+      fireEvent.click(retry);
+      const pattern = await screen.findByRole("button", {
+        name: /消息含方向控制符/,
+      });
+      expect(resultRows("故障模式列表")[0]).toHaveFocus();
+      expect(invoke.mock.calls).toEqual([request, request]);
+      fireEvent.click(pattern);
+      const source = await screen.findByLabelText("日志原文");
+      invoke.mockClear();
+      for (const [name, offset, byte] of [
+        [/定位无效字节 · 首个样本消息/, "5", "f0"],
+        [/定位方向控制符 · 首个样本消息/, row.messageDirection.offset, "d8"],
+        [/定位特殊字符 · 首个样本消息/, row.messageSpecial.offset, "00"],
+      ] as const) {
+        fireEvent.click(screen.getByRole("button", { name }));
+        expect(byteField()).toHaveValue(offset);
+        expect(source.querySelector("[data-byte-target]")).toHaveTextContent(
+          byte,
+        );
+      }
+      expect(invoke).not.toHaveBeenCalled();
+    },
+  );
 
   it("rejects whole-file pattern indices outside the requested page or total", async () => {
     const invoke = bridge((cmd, args) => {

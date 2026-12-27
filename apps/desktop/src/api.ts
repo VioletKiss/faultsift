@@ -1,3 +1,4 @@
+import { hiddenCharacters } from "./direction";
 import { stamp } from "./minute";
 
 const profiles = [
@@ -264,7 +265,86 @@ function groupIndex(index: number) {
   return Number.isInteger(index) && index >= 0 && index < patternLimit;
 }
 
-function usableGroup(row: Group) {
+function usablePreview(
+  row: Group,
+  field: "logger" | "message",
+  fileSize: bigint,
+) {
+  const text = row[field];
+  const range = row[`${field}Range`];
+  const invalidByte = row[`${field}InvalidByte`];
+  let direction = row[`${field}Direction`];
+  let special = row[`${field}Special`];
+  const annotated =
+    invalidByte !== undefined ||
+    direction !== undefined ||
+    special !== undefined;
+  const limit = field === "logger" ? 96 : 192;
+  // Even lossy UTF-8 produces at most one UTF-16 unit per original byte.
+  if (
+    typeof text !== "string" ||
+    text.length > limit + (range?.truncated ? 1 : 0)
+  )
+    return false;
+  if (range === null) return !annotated;
+  const start = unsignedU64(range?.start);
+  const end = unsignedU64(range?.end);
+  if (start === null || end === null || start >= end || end > fileSize)
+    return false;
+  const truncated = end - start > BigInt(limit);
+  if (range.truncated !== truncated || (truncated && !text.endsWith("…")))
+    return false;
+  if (!annotated) return true;
+
+  // Check possible byte positions, never derive jump addresses from text.
+  // Before the first invalid sequence every U+FFFD is literal. From that
+  // sequence on, each U+FFFD may represent one to three original bytes.
+  const invalid =
+    invalidByte === undefined ? undefined : unsignedU64(invalidByte);
+  if (invalid === null) return false;
+  const stop = truncated ? start + BigInt(limit) : end;
+  const prefix = truncated ? text.slice(0, -1) : text;
+  let low = start,
+    high = start;
+  let damaged = false;
+  for (const char of prefix) {
+    const code = char.codePointAt(0)!;
+    if (code >= 0xd800 && code <= 0xdfff) return false;
+    if (invalid === low) {
+      if (code !== 0xfffd) return false;
+      damaged = true;
+    }
+    let target: PreviewCharacter | undefined;
+    if (direction !== undefined && /\p{Bidi_Control}/u.test(char)) {
+      target = direction;
+      direction = undefined;
+    } else if (special !== undefined && char.search(hiddenCharacters) >= 0) {
+      target = special;
+      special = undefined;
+    }
+    if (target !== undefined) {
+      const at = unsignedU64(target?.offset);
+      if (at === null || at < low || at > high || target.codePoint !== code)
+        return false;
+      low = high = at;
+    }
+    const width =
+      code < 0x80 ? 1n : code < 0x800 ? 2n : code < 0x10000 ? 3n : 4n;
+    low += damaged && code === 0xfffd ? 1n : width;
+    high += width;
+    if (low > stop) return false;
+  }
+  // The host backs up at most three bytes to avoid splitting a scalar.
+  const minimum = truncated ? stop - 3n : end;
+  return (
+    high >= minimum &&
+    (invalid === undefined || damaged) &&
+    direction === undefined &&
+    special === undefined
+  );
+}
+
+function usableGroup(row: Group, fileSize: bigint) {
   const count = positiveU64(row?.count);
   const global = positiveU64(row?.global);
   return (
@@ -272,8 +352,11 @@ function usableGroup(row: Group) {
     global !== null &&
     count <= global &&
     groupIndex(row.index) &&
-    typeof row.logger === "string" &&
-    typeof row.message === "string" &&
+    usablePreview(row, "logger", fileSize) &&
+    usablePreview(row, "message", fileSize) &&
+    (!row.loggerRange ||
+      !row.messageRange ||
+      BigInt(row.loggerRange.end) <= BigInt(row.messageRange.start)) &&
     (row.firstMinute === null ||
       (Number.isSafeInteger(row.firstMinute) &&
         Number.isFinite(new Date(row.firstMinute * 1000).getTime()))) &&
@@ -299,6 +382,7 @@ function usablePatterns(
   data: Commands["pattern_page"][1],
   { page, bucket }: Commands["pattern_page"][0],
   leader: FrequentPattern | null,
+  fileSize: bigint,
 ) {
   if (!boundedPage(data, page, patternPageSize, patternLimit)) return false;
   const { rows, total } = data;
@@ -309,7 +393,7 @@ function usablePatterns(
   // A minute contains a sparse subsequence of those identifiers.
   let previous = -1;
   for (const row of rows) {
-    if (!usableGroup(row) || row.index <= previous) return false;
+    if (!usableGroup(row, fileSize) || row.index <= previous) return false;
     if (bucket === null && (row.index < start || row.index >= end))
       return false;
     previous = row.index;
@@ -326,15 +410,16 @@ function usablePatterns(
 
 export async function readPatternPage(
   args: Commands["pattern_page"][0],
-  globalLeader: FrequentPattern | null,
+  doc: Summary,
   jump: { leader: FrequentPattern; total: number } | null,
 ) {
   const data = await call("pattern_page", args);
-  const leader = args.bucket === null ? globalLeader : data?.mostFrequent;
+  const leader =
+    args.bucket === null ? doc.globalMostFrequent : data?.mostFrequent;
   // The destination must still describe the action the user chose, even
   // when a retry returns a different but internally consistent minute page.
   if (
-    !usablePatterns(data, args, leader) ||
+    !usablePatterns(data, args, leader, BigInt(doc.bytes)) ||
     (jump &&
       (data.total !== jump.total ||
         leader?.index !== jump.leader.index ||
