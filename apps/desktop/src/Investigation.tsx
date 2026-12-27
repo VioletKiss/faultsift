@@ -2696,6 +2696,21 @@ function SampleHome({
     </button>
   );
 }
+function focusSourceRetry(button: HTMLButtonElement | null) {
+  if (!button) return;
+  const failure = button.closest(".read-failure");
+  // The action is vertically centered beside the reason. Revealing only the
+  // button can leave the last lines of a wrapped message below the window.
+  if (
+    !failure ||
+    failure.getBoundingClientRect().height > window.innerHeight - viewportTop()
+  ) {
+    focusAndReveal(button, "center");
+    return;
+  }
+  button.focus({ preventScroll: true });
+  failure.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+}
 function controlSize(control: Element | null) {
   if (!control) return;
   const { width, height } = control.getBoundingClientRect();
@@ -2832,7 +2847,7 @@ function SourcePanel({
     const { target, ownsFocus } = pending.current;
     const focused = ownsFocus && document.activeElement === heading.current;
     if (!data) {
-      if (res.error && focused) focusAndReveal(retryButton.current);
+      if (res.error && focused) focusSourceRetry(retryButton.current);
       return;
     }
     pending.current = null;
@@ -3037,10 +3052,8 @@ function SourcePanel({
               onKeyDown={preventRepeatedEnter}
               onClick={() => {
                 if (located) revealSource(source.current, "byte", true);
-                else
-                  focusAndReveal(
-                    canRetry ? retryButton.current : source.current,
-                  );
+                else if (canRetry) focusSourceRetry(retryButton.current);
+                else focusAndReveal(source.current);
               }}
             >
               {shortcutLabel()}

@@ -6722,6 +6722,7 @@ describe("desktop investigation", () => {
     ];
     invoke.mockClear();
     locateByte(offset);
+    const reveal = trackSourceScroll();
     for (const invalid of [
       null,
       { page },
@@ -6762,6 +6763,7 @@ describe("desktop investigation", () => {
       located(offset, [0.5]),
       located(String(size - 8196n), Array(8196).fill(65)),
     ]) {
+      reveal.mockClear();
       await act(async () => reply.resolve(invalid));
       expect(screen.queryByText("正在读取原文…")).toBeNull();
       expect(screen.queryByLabelText("日志原文")).toBeNull();
@@ -6770,6 +6772,11 @@ describe("desktop investigation", () => {
       expect(alert).toHaveTextContent("未能确认目标字节所在的原文段，请重试。");
       const retry = within(alert).getByRole("button", { name: "重试读取原文" });
       expect(retry).toHaveFocus();
+      expect(reveal.mock.contexts[0]).toBe(alert);
+      expect(reveal).toHaveBeenCalledExactlyOnceWith({
+        block: "nearest",
+        inline: "nearest",
+      });
       expect(invoke.mock.calls).toEqual([request]);
       invoke.mockClear();
       reply = deferred<unknown>();
@@ -8528,6 +8535,22 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(before);
   });
 
+  function trackSourceScroll() {
+    // The failure and its button can mount and scroll in the same commit.
+    const proto = HTMLElement.prototype;
+    const original = Object.getOwnPropertyDescriptor(proto, "scrollIntoView");
+    const reveal = vi.fn();
+    Object.defineProperty(proto, "scrollIntoView", {
+      configurable: true,
+      value: reveal,
+    });
+    onTestFinished(() => {
+      if (original) Object.defineProperty(proto, "scrollIntoView", original);
+      else Reflect.deleteProperty(proto, "scrollIntoView");
+    });
+    return reveal;
+  }
+
   it("skips to retry without activating it and ignores missing and retired source destinations", async () => {
     const late = deferred<unknown>();
     let reads = 0;
@@ -8539,14 +8562,38 @@ describe("desktop investigation", () => {
     });
     const before = invoke.mock.calls.length;
     const skip = expectSourceShortcut("跳到原文");
+    const reveal = trackSourceScroll();
     fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
     expectSourceShortcut("正在读取", skip);
     const retry = await screen.findByRole("button", { name: "重试读取原文" });
     expectSourceShortcut("跳到重试", skip);
-    skip.focus();
-    fireEvent.click(skip);
-    expect(retry).toHaveFocus();
+    expect(reveal).not.toHaveBeenCalled();
+    const alert = screen.getByRole("alert");
+    const style = document.documentElement.style;
+    const padding = style.scrollPaddingTop;
+    vi.stubGlobal("innerHeight", 240);
+    try {
+      style.scrollPaddingTop = "80px";
+      for (const [height, target, block] of [
+        [160, alert, "nearest"],
+        [161, retry, "center"],
+      ] as const) {
+        alert.getBoundingClientRect = () => new DOMRect(0, 100, 460, height);
+        skip.focus();
+        fireEvent.click(skip);
+        expect(retry).toHaveFocus();
+        expect(reveal.mock.contexts[0]).toBe(target);
+        expect(reveal).toHaveBeenCalledExactlyOnceWith({
+          block,
+          inline: "nearest",
+        });
+        reveal.mockClear();
+      }
+    } finally {
+      style.scrollPaddingTop = padding;
+    }
     expectFreshEnter(retry);
+    expect(invoke).toHaveBeenCalledTimes(before + 1);
     expect(reads).toBe(1);
     fireEvent.click(retry);
     expectSourceShortcut("正在读取", skip);
@@ -8559,7 +8606,9 @@ describe("desktop investigation", () => {
     expectSourceLoading(false);
     expect(screen.getByRole("alert")).toHaveTextContent("原文读取失败");
     expectSourceShortcut("读取失败", skip);
+    reveal.mockClear();
     await act(async () => late.resolve(evidence));
+    expect(reveal).not.toHaveBeenCalled();
     expect(last).toHaveFocus();
     expectSourceShortcut("读取失败", skip);
     expect(screen.queryByRole("button", { name: "跳到重试" })).toBeNull();
@@ -8698,8 +8747,10 @@ describe("desktop investigation", () => {
       } else reenterReader();
       expect(heading).toHaveFocus();
       const before = invoke.mock.calls.length;
+      const reveal = trackSourceScroll();
       await act(async () => read.resolve());
       expect(heading).toHaveFocus();
+      expect(reveal).not.toHaveBeenCalled();
       expect(invoke).toHaveBeenCalledTimes(before);
       if (outcome === "failure") {
         expectSourceShortcut("跳到重试", skip);
@@ -8754,8 +8805,10 @@ describe("desktop investigation", () => {
       }
       const before = invoke.mock.calls.length;
       const heading = reenterReader();
+      const reveal = trackSourceScroll();
       await act(async () => read.resolve());
       expect(heading).toHaveFocus();
+      expect(reveal).not.toHaveBeenCalled();
       if (action === "retry failure") {
         expect(
           screen.getByRole("button", { name: "重试读取原文" }),
