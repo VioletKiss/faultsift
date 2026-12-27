@@ -79,6 +79,7 @@ type ScopeLink = {
 function handleScopeKey(
   event: KeyboardEvent<HTMLButtonElement>,
   link?: ScopeLink,
+  entry?: RefObject<HTMLButtonElement | null>,
 ) {
   if (
     event.altKey ||
@@ -92,9 +93,52 @@ function handleScopeKey(
   // A link or retry can move focus before keyup. Its repeats must
   // not click the destination row or the opposite link.
   preventRepeatedEnter(event);
-  if (!link || event.key !== link.key) return;
+  if (!link || (event.key !== "ArrowLeft" && event.key !== "ArrowRight"))
+    return;
+  if (event.key !== link.key && !entry) return;
   event.preventDefault();
-  if (!event.repeat) link.follow();
+  if (event.repeat) return;
+  if (event.key === link.key) link.follow();
+  else if (entry) focusAndReveal(entry.current);
+}
+
+function ScopeButton({
+  link,
+  entry,
+  children,
+}: {
+  link: ScopeLink;
+  entry?: RefObject<HTMLButtonElement | null>;
+  children: ReactNode;
+}) {
+  const help = entry
+    ? "按左方向键前往所选分钟，按右方向键前往故障模式"
+    : link.key === "ArrowLeft"
+      ? "按左方向键返回时间线"
+      : "按右方向键查看故障模式";
+  return (
+    <button
+      className="scope-link"
+      ref={link.control}
+      title={help}
+      aria-description={help}
+      aria-keyshortcuts={entry ? "ArrowLeft ArrowRight" : link.key}
+      onKeyDown={(event) => handleScopeKey(event, link, entry)}
+      onClick={link.follow}
+    >
+      {children}
+    </button>
+  );
+}
+
+function followScope(
+  row: HTMLButtonElement | null,
+  fallback: HTMLButtonElement | null,
+) {
+  // Leave room for loading and retry feedback below the return action.
+  // Only another explicit key can enter a list that arrives later.
+  if (row) focusAndReveal(row);
+  else focusAndReveal(fallback, "center");
 }
 
 function useRead<T>(read: () => Promise<T>, invalidate: Invalidate) {
@@ -900,15 +944,9 @@ function TimelinePanel({
         </div>
         {selected !== null && (
           <div className="scope-actions">
-            <button
-              className="scope-link"
-              ref={patterns.control}
-              onKeyDown={handleScopeKey}
-              title="在所选分钟上按右方向键，查看该分钟的故障模式"
-              onClick={patterns.follow}
-            >
+            <ScopeButton link={patterns} entry={data ? selectedRow : undefined}>
               查看模式 <span aria-hidden="true">→</span>
-            </button>
+            </ScopeButton>
             <button
               title="清除分钟筛选和模式选择"
               onClick={(event) => {
@@ -1405,7 +1443,7 @@ function PatternPanel({
   group: Group | null;
   choose: (g: Group | null) => void;
   selectedRow: RefObject<HTMLButtonElement | null>;
-  firstRow: Ref<HTMLButtonElement>;
+  firstRow: RefObject<HTMLButtonElement | null>;
   minute: ScopeLink;
   viewSource: (g: Group) => void;
 }) {
@@ -1435,6 +1473,11 @@ function PatternPanel({
   const frequent =
     data && (bucket === null ? doc.globalMostFrequent : data.mostFrequent);
   const scope = bucket === null ? "全文件" : "本分钟";
+  function scopedEntry() {
+    if (!data?.rows.length) return;
+    if (!group) return firstRow;
+    if (data.rows.some((row) => row.index === group.index)) return selectedRow;
+  }
   useLayoutEffect(() => {
     revealRow(selectedRow.current);
   }, [position, data, selectedRow]);
@@ -1488,15 +1531,9 @@ function PatternPanel({
           <p>{bucket === null ? "整个文件" : stamp(bucket) + " 起的一分钟"}</p>
         </div>
         {bucket !== null && (
-          <button
-            className="scope-link"
-            ref={minute.control}
-            onKeyDown={handleScopeKey}
-            title="在模式上按左方向键，返回时间线中的所选分钟"
-            onClick={minute.follow}
-          >
+          <ScopeButton link={minute} entry={scopedEntry()}>
             <span aria-hidden="true">←</span> 返回分钟
-          </button>
+          </ScopeButton>
         )}
         {frequent && (
           <button
@@ -3361,10 +3398,9 @@ export function Investigation({
             control: toPatterns,
             key: "ArrowRight",
             follow: () =>
-              focusAndReveal(
-                selectedPattern.current ??
-                  firstPattern.current ??
-                  toMinute.current,
+              followScope(
+                selectedPattern.current ?? firstPattern.current,
+                toMinute.current,
               ),
           }}
           position={position}
@@ -3404,7 +3440,7 @@ export function Investigation({
             control: toMinute,
             key: "ArrowLeft",
             follow: () =>
-              focusAndReveal(selectedMinute.current ?? toPatterns.current),
+              followScope(selectedMinute.current, toPatterns.current),
           }}
           viewSource={viewSource}
           doc={doc}

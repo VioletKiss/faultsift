@@ -10254,13 +10254,8 @@ describe("desktop investigation", () => {
     );
     expect(fireEvent.keyDown(other, right)).toBe(true);
     act(() => minute.focus());
-    for (const key of [
-      "altKey",
-      "ctrlKey",
-      "shiftKey",
-      "metaKey",
-      "isComposing",
-    ]) {
+    const guards = ["altKey", "ctrlKey", "shiftKey", "metaKey", "isComposing"];
+    for (const key of guards) {
       expect(fireEvent.keyDown(minute, { ...right, [key]: true })).toBe(true);
     }
     fireEvent.keyDown(minute, { ...right, repeat: true });
@@ -10288,9 +10283,32 @@ describe("desktop investigation", () => {
     act(() => first.focus());
     fireEvent.keyDown(first, left);
     expect(minute).toHaveFocus();
-    fireEvent.click(screen.getByRole("button", { name: "查看模式" }));
+    const forward = screen.getByRole("button", { name: "查看模式" });
+    const back = screen.getByRole("button", { name: "返回分钟" });
+    for (const link of [forward, back]) {
+      expect(link).toHaveAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight");
+      for (const [key, target] of [
+        [left, minute],
+        [right, last],
+      ] as const) {
+        act(() => link.focus());
+        for (const guard of guards) {
+          expect(fireEvent.keyDown(link, { ...key, [guard]: true })).toBe(true);
+        }
+        fireEvent.keyDown(link, { ...key, repeat: true });
+        expect(link).toHaveFocus();
+        fireEvent.keyDown(link, key);
+        expect(target).toHaveFocus();
+      }
+      act(() => link.focus());
+      expectFreshEnter(link);
+      expect(fireEvent.keyDown(link, { key: " " })).toBe(true);
+      expect(link).toHaveFocus();
+    }
+    expect(minute).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(forward);
     expect(last).toHaveFocus();
-    fireEvent.click(screen.getByRole("button", { name: "返回分钟" }));
+    fireEvent.click(back);
     expect(minute).toHaveFocus();
     expect(last).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByLabelText("模式页码")).toHaveValue("3");
@@ -10328,21 +10346,40 @@ describe("desktop investigation", () => {
       name: /orders.Service/,
     });
     const forward = screen.getByRole("button", { name: "查看模式" });
+    const back = screen.getByRole("button", { name: "返回分钟" });
+    const left = { key: "ArrowLeft" };
     act(() => pattern.focus());
-    fireEvent.keyDown(pattern, { key: "ArrowLeft" });
+    const calls = invoke.mock.calls.length;
+    fireEvent.keyDown(pattern, left);
     expect(forward).toHaveFocus();
     expect(fireEvent.keyDown(forward, { key: "Enter", repeat: true })).toBe(
       false,
     );
-    const calls = invoke.mock.calls.length;
+    fireEvent.keyDown(forward, left);
+    expect(forward).toHaveFocus();
+    expect(forward).toHaveAttribute("aria-keyshortcuts", "ArrowRight");
+    fireEvent.keyDown(forward, { key: "ArrowRight" });
+    expect(pattern).toHaveFocus();
+    act(() => back.focus());
+    fireEvent.keyDown(back, left);
+    expect(forward).toHaveFocus();
     await act(async () => incoming.resolve());
     expect(forward).toHaveFocus();
-    fireEvent.click(screen.getByRole("button", { name: "返回分钟" }));
+    expect(forward).toHaveAttribute(
+      "aria-keyshortcuts",
+      "ArrowLeft ArrowRight",
+    );
+    fireEvent.keyDown(forward, { ...left, repeat: true });
+    expect(forward).toHaveFocus();
+    fireEvent.keyDown(forward, left);
+    expect(resultRows("时间线分钟")[0]).toHaveFocus();
+    act(() => back.focus());
+    fireEvent.click(back);
     expect(resultRows("时间线分钟")[0]).toHaveFocus();
     expect(invoke).toHaveBeenCalledTimes(calls);
   });
 
-  it.each(["empty", "failure", "success"])(
+  it.each(["empty", "failure", "success", "focus moved"])(
     "uses the scoped return control without waiting for pattern results (%s)",
     async (result) => {
       const incoming = deferred<void>();
@@ -10366,14 +10403,44 @@ describe("desktop investigation", () => {
       const minute = resultRows("时间线分钟")[0];
       fireEvent.click(minute);
       const back = screen.getByRole("button", { name: "返回分钟" });
-      fireEvent.click(screen.getByRole("button", { name: "查看模式" }));
+      const forward = screen.getByRole("button", { name: "查看模式" });
+      const right = { key: "ArrowRight" };
+      const calls = invoke.mock.calls.length;
+      fireEvent.click(forward);
       expect(back).toHaveFocus();
       expect(fireEvent.keyDown(back, { key: "Enter", repeat: true })).toBe(
         false,
       );
-      if (result === "success") fireEvent.click(back);
+      fireEvent.keyDown(back, { key: "ArrowLeft" });
+      expect(minute).toHaveFocus();
+      fireEvent.keyDown(minute, right);
+      expect(back).toHaveFocus();
+      fireEvent.keyDown(back, right);
+      expect(back).toHaveFocus();
+      expect(back).toHaveAttribute("aria-keyshortcuts", "ArrowLeft");
+      act(() => forward.focus());
+      fireEvent.keyDown(forward, right);
+      expect(back).toHaveFocus();
+      if (result === "focus moved") fireEvent.click(back);
       await act(async () => incoming.resolve());
-      expect(result === "success" ? minute : back).toHaveFocus();
+      expect(result === "focus moved" ? minute : back).toHaveFocus();
+      if (result !== "focus moved") {
+        fireEvent.keyDown(back, { ...right, repeat: true });
+        expect(back).toHaveFocus();
+        fireEvent.keyDown(back, right);
+        if (result === "success") {
+          const first = resultRows("故障模式列表")[0];
+          expect(first).toHaveFocus();
+          expect(first).toHaveAttribute("aria-pressed", "false");
+          expect(back).toHaveAttribute(
+            "aria-keyshortcuts",
+            "ArrowLeft ArrowRight",
+          );
+        } else {
+          expect(back).toHaveFocus();
+          expect(back).toHaveAttribute("aria-keyshortcuts", "ArrowLeft");
+        }
+      }
       if (result === "failure")
         expect(
           screen.getByRole("button", { name: "重试读取故障模式" }),
@@ -10382,6 +10449,7 @@ describe("desktop investigation", () => {
         expect(screen.getByText("此范围没有符合条件的模式。")).toBeVisible();
       fireEvent.click(back);
       expect(minute).toHaveFocus();
+      expect(invoke).toHaveBeenCalledTimes(calls);
       expect(
         invoke.mock.calls.filter(([cmd]) => cmd === "pattern_page"),
       ).toHaveLength(2);
