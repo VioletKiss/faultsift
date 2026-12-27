@@ -642,6 +642,24 @@ function usableSampleMinute(data: Evidence, index: number, utc: boolean) {
 
 type SourceRequest = Omit<Commands["source_page"][0], "page">;
 
+const sourcePageBytes = 8192;
+
+function usableSampleCoordinates(data: Evidence, start: bigint, end: bigint) {
+  const first = positiveU64(data.firstLine);
+  const last = positiveU64(data.lastLine);
+  const length = end - start;
+  // Each preceding or included physical line takes at least one byte.
+  // The nominal segment of the final byte is independent of UTF-8 alignment.
+  return (
+    first !== null &&
+    last !== null &&
+    first <= start + 1n &&
+    first <= last &&
+    last - first < length &&
+    data.sampleEndPage === Number((length - 1n) / BigInt(sourcePageBytes))
+  );
+}
+
 // The host chooses the signed page. UTF-8 alignment can shift the start
 // back by up to three bytes, so check the returned interval directly.
 function usablePage(
@@ -654,7 +672,11 @@ function usablePage(
   const limit = positiveU64(size);
   if (start === null || limit === null) return false;
   const { bytes, invalidUtf8 } = data;
-  if (!Array.isArray(bytes) || !bytes.length || bytes.length > 8192 + 3)
+  if (
+    !Array.isArray(bytes) ||
+    !bytes.length ||
+    bytes.length > sourcePageBytes + 3
+  )
     return false;
   const end = start + BigInt(bytes.length);
   if (end > limit) return false;
@@ -675,6 +697,7 @@ function usablePage(
     after > limit ||
     data.selectedStart !== clip(first) ||
     data.selectedEnd !== clip(after) ||
+    !usableSampleCoordinates(data, first, after) ||
     !usableSpans(data, sample) ||
     !usableSampleMinute(data, index, utc) ||
     (invalidUtf8 !== null &&

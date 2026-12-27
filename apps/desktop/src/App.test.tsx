@@ -777,7 +777,127 @@ describe("desktop investigation", () => {
     ).toBeVisible();
   });
 
+  it.each(["source_page", "source_at_byte"])(
+    "retries the exact %s request for invalid sample coordinates on a preceding page",
+    async (command) => {
+      const start = BigInt(maxU64) - 8193n;
+      const offset = String(start - 1n);
+      // One LF per byte saturates both physical line bounds.
+      const sample = {
+        ...evidence,
+        bytes: [10],
+        start: String(start),
+        sampleStart: String(start),
+        sampleEnd: maxU64,
+        sampleEndPage: 1,
+        firstLine: String(start + 1n),
+        lastLine: maxU64,
+        previous: true,
+      };
+      const context = { ...sample, start: offset, selectedStart: 1 };
+      let reply = deferred<unknown>();
+      const invoke = await openScopedSample(
+        ({ page }) => (page === 0 ? sample : reply.promise),
+        () => reply.promise.then((evidence) => ({ page: -1, evidence })),
+      );
+      const absolute = command === "source_at_byte";
+      const request = {
+        id: doc.id,
+        index: group.index,
+        sample: "first",
+        ...(absolute ? { offset } : { page: -1 }),
+      };
+      invoke.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+      if (absolute) locateByte(offset);
+      else fireEvent.click(screen.getByRole("button", { name: /上一段/ }));
+      for (const invalid of [
+        { firstLine: "0", lastLine: "1" },
+        { firstLine: "01", lastLine: "1" },
+        { firstLine: 1, lastLine: "1" },
+        { firstLine: "2", lastLine: "1" },
+        { firstLine: String(start + 2n) },
+        { firstLine: String(start) },
+        { lastLine: "0" + maxU64 },
+        { lastLine: "18446744073709551616" },
+        { lastLine: {} },
+        { sampleEndPage: "1" },
+        { sampleEndPage: 0 },
+        { sampleEndPage: 2 },
+      ]) {
+        expectSourceLoading(true);
+        await act(async () => reply.resolve({ ...context, ...invalid }));
+        expectSourceLoading(false);
+        expect(
+          screen.queryByLabelText("日志原文"),
+          JSON.stringify(invalid),
+        ).toBeNull();
+        expect(screen.queryByLabelText("原文字节范围")).toBeNull();
+        expect(screen.queryByLabelText("样本段号")).toBeNull();
+        expect(screen.queryByRole("button", { name: "样本末尾" })).toBeNull();
+        expect(invoke.mock.calls).toEqual([[command, request]]);
+        invoke.mockClear();
+        reply = deferred<unknown>();
+        const retry = screen.getByRole("button", { name: "重试读取原文" });
+        retry.focus();
+        fireEvent.click(retry);
+      }
+      await act(async () => reply.resolve(context));
+      expect(invoke.mock.calls).toEqual([[command, request]]);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByLabelText("原文字节范围")).toHaveTextContent(
+        `样本行 ${sample.firstLine}–${maxU64}`,
+      );
+      expect(screen.getByRole("button", { name: "样本末尾" })).toBeVisible();
+      expect(
+        screen.getByRole("button", {
+          name: /^1970-01-01 00:01/,
+          pressed: true,
+        }),
+      ).toBeVisible();
+      const pane = screen.getByLabelText("日志原文");
+      expect(pane).toHaveFocus();
+      expect(pane.textContent).toBe("0a");
+      if (absolute) expect(byteField()).toHaveValue(offset);
+    },
+  );
+
+  it("uses nominal sample coordinates when UTF-8 moves the segment boundary", async () => {
+    const start = 9007199254740992n;
+    const first = {
+      ...evidence,
+      sampleEnd: "8192",
+      bytes: Array(8192).fill(65),
+      selectedEnd: 8192,
+    };
+    const last = {
+      ...first,
+      start: String(start),
+      sampleStart: String(start),
+      sampleEnd: String(start + 8193n),
+      sampleEndPage: 1,
+      bytes: Array(8190).fill(65),
+      selectedEnd: 8190,
+    };
+    await openScopedSample(({ sample, page }) => {
+      if (sample === "first") return first;
+      if (page === 0) return last;
+      return {
+        ...last,
+        start: String(start + 8190n),
+        bytes: [0xe7, 0x95, 0x8c],
+        selectedEnd: 3,
+      };
+    });
+    expect(screen.queryByLabelText("样本段号")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "末个样本" }));
+    fireEvent.click(await screen.findByRole("button", { name: "样本末尾" }));
+    expect(await screen.findByText("样本第 2 / 2 段")).toBeVisible();
+    expect(screen.getByLabelText("日志原文")).toHaveTextContent("界");
+  });
+
   it.each([
+    ["sample coordinates", { firstLine: "2", lastLine: "2" }],
     ["empty bytes", { bytes: [] }],
     [
       "wrong minute",
@@ -1823,6 +1943,7 @@ describe("desktop investigation", () => {
         if (args.page === 0)
           return {
             ...evidence,
+            sampleEnd: String(9 * 8192 + 1),
             sampleEndPage: 9,
             classSpans: [{ kind: "primary", start: 0, end: 1 }],
           };
@@ -1834,6 +1955,7 @@ describe("desktop investigation", () => {
         return {
           ...evidence,
           bytes: [66],
+          sampleEnd: String(9 * 8192 + 1),
           sampleEndPage: 9,
           classSpans: [{ kind: "cause", start: 0, end: 1 }],
         };
@@ -6166,6 +6288,7 @@ describe("desktop investigation", () => {
       ...evidence,
       bytes,
       sampleEnd: "8195",
+      sampleEndPage: 1,
       selectedEnd: raw.length,
       invalidUtf8: 1,
       messageSpan: { start: 1, end: 3 },
@@ -6908,10 +7031,10 @@ describe("desktop investigation", () => {
   it("identifies both halves of split CRLF on paging and byte jumps without changing the evidence", async () => {
     const first = "首行接续上一段（首字节 LF 与上段 CR 组成 CRLF）";
     const last = "末行延续到下一段（末字节 CR 与下段 LF 组成 CRLF）";
-    // Small stand-ins for three pages of A\r\nB\r\nC, cut at both terminators.
+    // Place both CRLFs across consecutive 8 KiB boundaries.
     const sample = {
       ...evidence,
-      sampleEnd: "6",
+      sampleEnd: "16385",
       sampleEndPage: 2,
       lastLine: "2",
     };
@@ -6922,21 +7045,26 @@ describe("desktop investigation", () => {
     };
     const tail = { continuesNextLine: true, endsWithSplitCrlf: true };
     const pages = [
-      { ...sample, ...tail, bytes: [65, 13], selectedEnd: 2 },
+      {
+        ...sample,
+        ...tail,
+        bytes: [...Array(8191).fill(65), 13],
+        selectedEnd: 8192,
+      },
       {
         ...sample,
         ...head,
         ...tail,
-        start: "2",
-        bytes: [10, 66, 13],
-        selectedEnd: 3,
+        start: "8192",
+        bytes: [10, ...Array(8190).fill(66), 13],
+        selectedEnd: 8192,
       },
-      { ...sample, ...head, start: "5", bytes: [10, 67] },
+      { ...sample, ...head, start: "16384", bytes: [10, 67] },
     ];
     const invoke = await openScopedSample(
       ({ page }) => pages[Number(page)],
       ({ offset }) => {
-        const page = offset === "5" ? 2 : 1;
+        const page = offset === "16384" ? 2 : 1;
         return { page, evidence: pages[page] };
       },
     );
@@ -6948,22 +7076,22 @@ describe("desktop investigation", () => {
       expect(source.textContent).toBe(bytes);
       return source;
     };
-    await check(last, "A\r");
+    await check(last, "A".repeat(8191) + "\r");
     fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
     const both = `${first} · ${last}`;
-    await check(both, "\nB\r");
-    locateByte("5");
+    await check(both, "\n" + "B".repeat(8190) + "\r");
+    locateByte("16384");
     const lf = await check(first, "0a 43");
     expect(lf).toHaveFocus();
     expect(lf).toHaveAttribute("aria-description", first);
     expect(lf.querySelector("mark [data-byte-target]")).toHaveTextContent("0a");
-    locateByte("4");
-    const cr = await check(both, "0a 42 0d");
+    locateByte("16383");
+    const cr = await check(both, "0a " + "42 ".repeat(8190) + "0d");
     expect(cr).toHaveFocus();
     expect(byteLine()).toHaveTextContent("CRLF 行尾 · 第 1/2 字节");
     expect(cr).toHaveAttribute("aria-description", both);
     expect(cr.querySelector("mark [data-byte-target]")).toHaveTextContent("0d");
-    locateByte("2");
+    locateByte("8192");
     expect(byteLine()).toHaveTextContent("CRLF 行尾 · 第 2/2 字节");
     expect(
       invoke.mock.calls
@@ -6972,8 +7100,8 @@ describe("desktop investigation", () => {
     ).toEqual([
       ["source_page", 0],
       ["source_page", 1],
-      ["source_at_byte", "5"],
-      ["source_at_byte", "4"],
+      ["source_at_byte", "16384"],
+      ["source_at_byte", "16383"],
     ]);
   });
 
@@ -7025,7 +7153,13 @@ describe("desktop investigation", () => {
   it("validates segment numbers locally and jumps to the largest possible last-sample segment", async () => {
     const total = 2 ** 51;
     const invoke = await openScopedSample(({ sample }) =>
-      sample === "first" ? evidence : { ...evidence, sampleEndPage: total - 1 },
+      sample === "first"
+        ? evidence
+        : {
+            ...evidence,
+            sampleEnd: "18446744073709551615",
+            sampleEndPage: total - 1,
+          },
     );
     expect(screen.queryByLabelText("样本段号")).toBeNull();
     expect(screen.queryByLabelText("跳转样本段号")).toBeNull();
@@ -7253,7 +7387,11 @@ describe("desktop investigation", () => {
     const late = deferred<unknown>(),
       retired = deferred<void>();
     let reads = 0;
-    const long = { ...evidence, sampleEndPage: 6 };
+    const long = {
+      ...evidence,
+      sampleEnd: String(6 * 8192 + 1),
+      sampleEndPage: 6,
+    };
     bridge((cmd, args) => {
       if (cmd === "open_log") return doc;
       if (cmd === "timeline_page") return timeline;
@@ -13141,6 +13279,7 @@ describe("desktop investigation", () => {
     async (label, action, value, start, end, direction, edited) => {
       const invoke = await openScopedSample(() => ({
         ...evidence,
+        sampleEnd: String(399 * 8192 + 1),
         sampleEndPage: 399,
       }));
       const field = screen.getByLabelText<HTMLInputElement>(label);
@@ -13791,6 +13930,7 @@ describe("desktop investigation", () => {
   async function pendingReplacementFailure() {
     const invoke = await openScopedSample(() => ({
       ...evidence,
+      sampleEnd: String(399 * 8192 + 1),
       sampleEndPage: 399,
     }));
     locateByte("0");
@@ -14657,7 +14797,7 @@ describe("desktop investigation", () => {
             messageSpan: null,
             classSpans: [],
             firstLine: "21",
-            lastLine: "23",
+            lastLine: "21",
             previous: true,
             next: false,
           };
@@ -14697,7 +14837,7 @@ describe("desktop investigation", () => {
     expect(await screen.findByText(/9007199254740996/)).toBeVisible();
     expect(
       screen.getByText(
-        "样本行 21–23 · 字节 [9007199254740993, 9007199254740994)",
+        "样本行 21–21 · 字节 [9007199254740993, 9007199254740994)",
       ),
     ).toBeVisible();
     expect(
