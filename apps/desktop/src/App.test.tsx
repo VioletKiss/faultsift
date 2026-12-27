@@ -9603,6 +9603,124 @@ describe("desktop investigation", () => {
     },
   );
 
+  it.each([
+    [/定位样本分钟/, 3, "re-enter"],
+    [/定位此模式最晚/, 3, "re-enter"],
+    [/定位此模式最早/, 1, "retry and re-enter"],
+    [/定位样本分钟/, 3, "retry and re-enter"],
+    [/定位此模式峰值/, 2, "stay"],
+    [/定位样本分钟/, 3, "retry"],
+    [/定位此模式最晚/, 3, "repeat"],
+  ] as const)(
+    "respects heading focus during a delayed reader jump (%s, row %i, %s)",
+    async (name, index, action) => {
+      const late = deferred<void>();
+      const retry = action.startsWith("retry");
+      let fail = retry;
+      const first = minute(3600, 1);
+      const peak = minute(3660, 1);
+      const last = minute(3720, 1);
+      const rows = [3540, first.start, peak.start, last.start].map((start) => ({
+        ...timeline.rows[0],
+        start,
+      }));
+      const invoke = bridge((cmd, args) => {
+        if (cmd === "open_log") return doc;
+        if (cmd === "timeline_page") {
+          if (!args.page) return { ...timeline, total: 20 };
+          if (fail) {
+            fail = false;
+            throw temporary;
+          }
+          return late.promise.then(() => ({ total: 20, rows }));
+        }
+        if (cmd === "pattern_page") return patterns;
+        if (cmd === "pattern_neighbors") return neighbors;
+        if (cmd === "pattern_activity")
+          return {
+            activeMinutes: 3,
+            untimed: "0",
+            range: {
+              first,
+              firstCount: "1",
+              last,
+              lastCount: "1",
+              peak,
+              count: "2",
+            },
+          };
+        if (cmd === "source_page")
+          return {
+            ...evidence,
+            sampleMinute: last,
+            sampleMinuteCount: "1",
+            sampleTime: "1970-01-01 01:02:00.000",
+          };
+      });
+      render(<App />);
+      openFile();
+      fireEvent.click(await screen.findByText("orders.Service"));
+      const source = await screen.findByLabelText("日志原文");
+      fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+      expect(source).toHaveTextContent("41");
+      const heading = screen.getByRole("heading", { name: "事件时间线" });
+      const jump = (destination: HTMLElement = heading) => {
+        const button = screen.getByRole("button", { name });
+        button.focus();
+        fireEvent.click(button);
+        expect(destination).toHaveFocus();
+      };
+      const before = invoke.mock.calls.length;
+      jump();
+      if (retry) {
+        if (action === "retry") reenterList(heading);
+        const button = await screen.findByRole("button", {
+          name: "重试读取时间线",
+        });
+        expect(heading).toHaveFocus();
+        button.focus();
+        fireEvent.click(button);
+        expect(heading).toHaveFocus();
+      }
+      const reentered = action.endsWith("re-enter");
+      const reveal = reentered && reenterList(heading);
+      if (action === "repeat") {
+        reenterList(heading);
+        jump();
+      }
+      const top = vi
+        .spyOn(HTMLElement.prototype, "offsetTop", "get")
+        .mockReturnValue(180);
+      onTestFinished(() => top.mockRestore());
+      await act(async () => late.resolve());
+      const buttons = resultRows("时间线分钟");
+      const row = buttons[index];
+      expect(row).toHaveAttribute("aria-pressed", "true");
+      expect(buttons.filter((button) => button.tabIndex === 0)).toEqual([row]);
+      expect(row.parentElement!.scrollTop).toBe(180);
+      expect(reentered ? heading : row).toHaveFocus();
+      if (reveal) expect(reveal).not.toHaveBeenCalled();
+      jump(row);
+      expect(
+        screen.getByText("orders.Service").closest("button"),
+      ).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByLabelText("日志原文")).toBe(source);
+      expect(source).toHaveTextContent("41");
+      expect(
+        screen.getByRole("button", { name: "首个样本", pressed: true }),
+      ).toBeVisible();
+      const id = doc.id,
+        bucket = rows[index].start;
+      const request = ["timeline_page", { id, page: 1 }];
+      expect(invoke.mock.calls.slice(before)).toEqual([
+        ["pattern_neighbors", { id, bucket, index: 0 }],
+        request,
+        ["pattern_page", { id, bucket, page: 0 }],
+        ...(retry ? [request] : []),
+      ]);
+    },
+  );
+
   it("keeps the latest activity jump and user focus across out-of-order replies", async () => {
     const obsolete = deferred<void>(),
       current = deferred<void>();

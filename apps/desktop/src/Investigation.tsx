@@ -902,8 +902,13 @@ function TimelinePanel({
   const activated = useRef<HTMLButtonElement | null>(null);
   // Merely tabbing to a peak during a pending read never owns its reveal.
   const pointerPeak = useRef<HTMLButtonElement | null>(null);
+  // Each reader jump has its own position, even when another jump to
+  // the same minute shares the in-flight read.
+  const leftReaderJump = useRef<TimelinePosition | null>(null);
   useLayoutEffect(() => {
-    revealRow(selectedRow.current, position.origin, pointerPeak.current);
+    if (leftReaderJump.current === position)
+      alignRowInList(selectedRow.current);
+    else revealRow(selectedRow.current, position.origin, pointerPeak.current);
     const button = activated.current;
     activated.current = null;
     if (button && button === document.activeElement && !rowInView(button))
@@ -979,7 +984,15 @@ function TimelinePanel({
     >
       <header>
         <div>
-          <h2 tabIndex={-1} ref={heading} onBlur={turn.leaveHeading}>
+          <h2
+            tabIndex={-1}
+            ref={heading}
+            onBlur={() => {
+              turn.leaveHeading();
+              if (!data && position.origin === "reader")
+                leftReaderJump.current = position;
+            }}
+          >
             事件时间线
           </h2>
           <p>每分钟 · {doc.utc ? "UTC" : "日志本地时间"}</p>
