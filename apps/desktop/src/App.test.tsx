@@ -8871,6 +8871,48 @@ describe("desktop investigation", () => {
     },
   );
 
+  it.each([
+    ["pointer", "success", "resize"],
+    ["pointer", "fileChanged", "refocus"],
+    ["keyboard", "success", "none"],
+  ])(
+    "keeps timeline paging stable when leaving a pending minute lookup by %s (%s, %s)",
+    async (input, result, release) => {
+      const late = deferred<void>();
+      const { field, submit, requests } = await openLocator(async () => {
+        await late.promise;
+        if (result === "fileChanged") throw changed;
+        return hit(distant);
+      });
+      submit("1970-01-01 00:30");
+      expect(screen.getByText("正在定位分钟…")).toBeVisible();
+      const form = field().closest("form")!;
+      form.getBoundingClientRect = () => new DOMRect(0, 0, 600, 87.5);
+      const next = screen.getByRole("button", { name: "时间线下一页" });
+      const main = screen.getByRole("main");
+      // jsdom does not propagate a pointer press to :active ancestors.
+      const matches = main.matches.bind(main);
+      const press = vi
+        .spyOn(main, "matches")
+        .mockImplementation((selector) =>
+          selector === ":active" ? input === "pointer" : matches(selector),
+        );
+      act(() => next.focus());
+      const height = input === "pointer" ? "87.5px" : "";
+      expect(screen.queryByText("正在定位分钟…")).toBeNull();
+      expect(form.style.minHeight).toBe(height);
+      await act(async () => late.resolve());
+      expect(next).toHaveFocus();
+      expect(field()).toHaveValue("1970-01-01 00:30");
+      expect(form.style.minHeight).toBe(height);
+      expect(requests("timeline_page")).toHaveLength(1);
+      press.mockRestore();
+      if (release === "resize") fireEvent.resize(window);
+      if (release === "refocus") act(() => field().focus());
+      expect(form.style.minHeight).toBe("");
+    },
+  );
+
   it("retires minute options and pending results on multiline edits without losing evidence", async () => {
     const exact = deferred<unknown>(),
       stale = deferred<void>();

@@ -38,6 +38,12 @@ export function MinuteLocator({
   const [draft, setDraft] = useState(initial);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [blurHeight, setBlurHeight] = useState<number>();
+  useLayoutEffect(() => {
+    if (blurHeight === undefined) return;
+    const release = () => setBlurHeight(undefined);
+    window.addEventListener("resize", release);
+    return () => window.removeEventListener("resize", release);
+  }, [blurHeight]);
   const pending = useRef<object | null>(null);
   const { input, revealError } = useNavigationInput(
     useCallback(() => {
@@ -134,9 +140,12 @@ export function MinuteLocator({
           pending.current &&
           !event.currentTarget.contains(event.relatedTarget)
         ) {
-          // Pointer down moves focus before click. Retire the request
-          // immediately without moving the button before pointer up.
-          if (event.relatedTarget?.classList.contains("bucket"))
+          // Pressing even a non-focusable label can blur the input before
+          // click. Keep the workbench still while retiring the lookup.
+          if (
+            event.relatedTarget?.classList.contains("bucket") ||
+            event.currentTarget.closest("main")?.matches(":active")
+          )
             setBlurHeight(event.currentTarget.getBoundingClientRect().height);
           reset(draft);
         }

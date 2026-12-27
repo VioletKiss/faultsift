@@ -561,6 +561,8 @@ html:has(.patterns) {
   gap: 6px;
 }
 .minute-locator {
+  /* Releasing reserved height on focus must not move the submit button. */
+  align-content: flex-start;
   padding: 0 12px 12px;
   font-size: 0.82rem;
   color: var(--muted);
