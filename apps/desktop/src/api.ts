@@ -344,6 +344,70 @@ function usablePreview(
   );
 }
 
+function usableException(row: Group, fileSize: bigint) {
+  const { exception, loggerRange, messageRange } = row;
+  if (exception === null) return true;
+  if (
+    typeof exception?.partial !== "boolean" ||
+    (!exception.partial && !exception.primary)
+  )
+    return false;
+
+  const min = (a: bigint, b: bigint) => (a < b ? a : b);
+  const max = (a: bigint, b: bigint) => (a > b ? a : b);
+  const size = BigInt(sourcePageBytes);
+  // Class pages are relative to a single first sample. Narrow the possible
+  // start of that sample using both classes and any absolute header ranges.
+  const header = loggerRange ?? messageRange;
+  let earliest = 0n;
+  let latest = header ? BigInt(header.start) : fileSize - 1n;
+  // For a sample starting at A the next token can start no earlier than
+  // max(absolute, A + relative). Keep both bounds through the cause.
+  let absolute = BigInt(messageRange?.end ?? loggerRange?.end ?? "0");
+  let relative = 0n;
+  for (const token of [exception.primary, exception.cause]) {
+    if (token === null) continue;
+    if (typeof token?.name !== "string") return false;
+    const { name, page, endPage, truncatedStart } = token;
+    const truncated = truncatedStart !== undefined;
+    if (
+      truncated ? !/^[\w$.]{192}…$/.test(name) : !/^[\w$.]{1,192}$/.test(name)
+    )
+      return false;
+    if (!Number.isSafeInteger(page) || page < 0) return false;
+    if (endPage === undefined) {
+      if (truncated) return false;
+    } else if (
+      !Number.isSafeInteger(endPage) ||
+      (truncated ? endPage < page : endPage !== page + 1)
+    )
+      return false;
+
+    // A cut inside an ASCII token never moves for UTF-8 alignment. A clipped
+    // name represents at least 193 bytes, including a byte beyond the prefix.
+    const width = BigInt(name.length);
+    const first = BigInt(page) * size;
+    const last = BigInt(endPage ?? page) * size;
+    relative = max(relative, first);
+    // A complete name has a fixed length and must reach its last page.
+    if (!truncated) relative = max(relative, last + 1n - width);
+    const latestStart = min(first + size - 1n, last + size - width);
+    if (relative > latestStart) return false;
+    if (truncated) {
+      const start = unsignedU64(truncatedStart);
+      if (start === null || start < absolute) return false;
+      absolute = start;
+      latest = min(latest, start - relative);
+    }
+    earliest = max(earliest, absolute - latestStart);
+    absolute += width;
+    relative = max(relative + width, last + 1n);
+    latest = min(latest, fileSize - relative);
+    if (absolute > fileSize || earliest > latest) return false;
+  }
+  return true;
+}
+
 function usableGroup(row: Group, fileSize: bigint) {
   const count = positiveU64(row?.count);
   const global = positiveU64(row?.global);
@@ -360,9 +424,7 @@ function usableGroup(row: Group, fileSize: bigint) {
     (row.firstMinute === null ||
       (Number.isSafeInteger(row.firstMinute) &&
         Number.isFinite(new Date(row.firstMinute * 1000).getTime()))) &&
-    (!row.exception?.primary ||
-      typeof row.exception.primary.name === "string") &&
-    (!row.exception?.cause || typeof row.exception.cause.name === "string")
+    usableException(row, fileSize)
   );
 }
 

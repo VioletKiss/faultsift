@@ -1713,7 +1713,12 @@ describe("desktop investigation", () => {
       {
         ...group,
         exception: {
-          primary: { name: prefix + "…", page: 0, endPage: 0 },
+          primary: {
+            name: prefix + "…",
+            page: 0,
+            endPage: 0,
+            truncatedStart: "0",
+          },
           cause: null,
           partial: true,
         },
@@ -1782,7 +1787,12 @@ describe("desktop investigation", () => {
           ...group,
           loggerRange: { start: "0", end: "1", truncated: false },
           exception: {
-            primary: { name: name.slice(0, 192) + "…", page: 0, endPage: 0 },
+            primary: {
+              name: name.slice(0, 192) + "…",
+              page: 0,
+              endPage: 0,
+              truncatedStart: "2",
+            },
             cause: null,
             partial: false,
           },
@@ -2197,7 +2207,14 @@ describe("desktop investigation", () => {
     const rows = cases.map(([name], index) => ({
       ...group,
       index,
-      exception: { primary: { name, page: 0 }, cause: null, partial: false },
+      exception: {
+        primary:
+          name === truncated
+            ? { name, page: 0, endPage: 0, truncatedStart: "24" }
+            : { name, page: 0 },
+        cause: null,
+        partial: false,
+      },
     }));
     bridge((cmd) => {
       if (cmd === "open_log") return { ...doc, groups: rows.length };
@@ -2426,7 +2443,14 @@ describe("desktop investigation", () => {
     const rows = [
       { ...group, exception: chain },
       { ...group, exception: { primary: cause, cause: null, partial: false } },
-      { ...group, exception: { ...chain, primary: type(long), partial: true } },
+      {
+        ...group,
+        exception: {
+          ...chain,
+          primary: { ...type(long), endPage: 0, truncatedStart: "42" },
+          partial: true,
+        },
+      },
       { ...group, message: "different", exception: chain },
       { ...group, logger: "another.Service", exception: chain },
       { ...group, logger: "another.Service", exception: chain },
@@ -2548,7 +2572,12 @@ describe("desktop investigation", () => {
       {
         ...group,
         exception: {
-          primary: { name: truncated, page: 0 },
+          primary: {
+            name: truncated,
+            page: 0,
+            endPage: 0,
+            truncatedStart: "17",
+          },
           cause: null,
           partial: true,
         },
@@ -2577,7 +2606,7 @@ describe("desktop investigation", () => {
     expect(plain).not.toHaveTextContent("部分识别");
     const prefix = "orders.Service 消息预览 orderId=17 failed";
     expect(known).toHaveAccessibleName(
-      `${prefix} 异常预览 部分识别 · ${truncated} 1`,
+      `${prefix} 异常预览 部分识别 · ${truncated} 首个样本类名预览已截断 · 主异常起始字节 17 1`,
     );
     expect(unknown).toHaveAccessibleName(`${prefix} 异常预览 部分识别 1`);
     expect(plain).toHaveAccessibleName(`${prefix} 1`);
@@ -2585,7 +2614,10 @@ describe("desktop investigation", () => {
     const details = () => screen.getByLabelText("模式异常信息");
     expect(details()).toHaveTextContent("主异常 " + truncated);
     expect(details()).not.toHaveTextContent("主链最深原因");
-    expect(within(details()).getAllByRole("button")).toHaveLength(1);
+    const buttons = within(details()).getAllByRole("button");
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0]).toHaveAccessibleName("首个样本 · 主异常 " + truncated);
+    expect(buttons[1]).toHaveAccessibleName("定位首个样本主异常类名末尾");
     fireEvent.click(unknown);
     expect(details()).toHaveTextContent(/^异常链部分识别$/);
     expect(within(details()).queryByRole("button")).toBeNull();
@@ -11916,6 +11948,197 @@ describe("desktop investigation", () => {
     ).toHaveFocus();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(invoke.mock.calls).toEqual([request]);
+  });
+
+  it("withholds impossible exception class destinations until a valid global retry", async () => {
+    const primary = { name: "AB", page: 0 };
+    const chain = { primary, cause: null, partial: false };
+    const full = "a.$_9".padEnd(192, "Z");
+    const long = { name: full + "…", page: 0, endPage: 0, truncatedStart: "0" };
+    // The default file has exactly one byte on its final nominal page.
+    const last = 2 ** 40;
+    const tail = { ...long, page: last - 1, endPage: last };
+    const split = { ...primary, endPage: 1 };
+    const invalid = [
+      { ...chain, partial: "false" },
+      { ...chain, primary: null },
+      { ...chain, primary: null, cause: primary },
+      { ...chain, cause: false },
+      { partial: true, primary: null },
+      { ...chain, primary: { ...primary, page: 1 }, cause: primary },
+      { ...chain, primary: split, cause: split },
+      { ...chain, primary: long, cause: { ...long, truncatedStart: "192" } },
+      // Page 1 at 8192 requires a zero anchor. Page 1 at 16384 excludes it.
+      {
+        ...chain,
+        primary: { ...long, page: 1, endPage: 1, truncatedStart: "8192" },
+        cause: { ...long, page: 1, endPage: 2, truncatedStart: "16384" },
+      },
+      ...[
+        { name: "AB" },
+        { ...primary, page: "0" },
+        { ...primary, endPage: "1" },
+        { ...primary, page: -1 },
+        { ...primary, page: 0.5 },
+        { ...primary, page: last },
+        { ...primary, endPage: 0 },
+        { ...primary, endPage: 2 },
+        { ...primary, truncatedStart: "0" },
+        { name: "A", page: 0, endPage: 1 },
+        ...["", "A\n", "A:B", "界", full + "A", "A…", long.name].map(
+          (name) => ({ name, page: 0 }),
+        ),
+        { ...long, name: "A…" },
+        { ...long, page: 1, endPage: 1 },
+        { ...long, page: 1, truncatedStart: "8192" },
+        { ...long, endPage: last + 1 },
+        { ...tail, truncatedStart: String(BigInt(doc.bytes) - 192n) },
+        { name: long.name, page: 0, endPage: 0 },
+        { name: long.name, page: 0, truncatedStart: "0" },
+        ...[null, {}, "01", "18446744073709551616"].map((truncatedStart) => ({
+          ...long,
+          truncatedStart,
+        })),
+      ].map((primary) => ({ ...chain, primary })),
+    ];
+    const valid = [
+      { ...chain, primary: { name: full, page: 0 } },
+      { ...chain, primary: { name: "Z", page: last } },
+      {
+        ...chain,
+        primary: { ...tail, truncatedStart: String(BigInt(doc.bytes) - 193n) },
+      },
+    ];
+    let reply = deferred<unknown>();
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return { ...doc, groups: valid.length };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return reply.promise;
+    });
+    render(<App />);
+    await act(async () => openFile());
+    const request = ["pattern_page", { id: doc.id, bucket: null, page: 0 }];
+    invoke.mockClear();
+    for (const exception of invalid) {
+      await act(async () =>
+        reply.resolve({
+          total: valid.length,
+          rows: [
+            group,
+            { ...group, index: 1, exception },
+            { ...group, index: 2 },
+          ],
+        }),
+      );
+      expect(
+        screen.queryByLabelText("故障模式列表"),
+        JSON.stringify(exception),
+      ).toBeNull();
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "未能确认故障模式页内容，请重试。",
+      );
+      expect(invoke.mock.calls).toEqual([]);
+      reply = deferred<unknown>();
+      fireEvent.click(screen.getByRole("button", { name: "重试读取故障模式" }));
+      expect(invoke.mock.calls).toEqual([request]);
+      invoke.mockClear();
+    }
+    await act(async () =>
+      reply.resolve({
+        total: valid.length,
+        rows: valid.map((exception, index) => ({ ...group, index, exception })),
+      }),
+    );
+    const [first, second, third] = resultRows("故障模式列表");
+    expect(first).toHaveFocus();
+    expect(within(first).getByTitle(full)).toBeVisible();
+    expect(second).toHaveAccessibleName(/异常预览 Z 1$/);
+    expect(third).toHaveAccessibleName(/主异常起始字节 9007199254740800 1$/);
+    expect(invoke.mock.calls).toEqual([]);
+  });
+
+  it("recovers minute exception class destinations on the global first sample", async () => {
+    const at = (offset: number) => String(BigInt(doc.bytes) + BigInt(offset));
+    const primary = { name: "AB", page: 0, endPage: 1 };
+    const cause = {
+      name: "C".repeat(192) + "…",
+      page: 1,
+      endPage: 2,
+      truncatedStart: at(16384 - 192),
+    };
+    const exception = { primary, cause, partial: false };
+    const row = {
+      ...group,
+      exception,
+      logger: "L",
+      message: "M",
+      loggerRange: { start: at(0), end: at(1), truncated: false },
+      messageRange: { start: at(2), end: at(3), truncated: false },
+    };
+    const invoke = bridge((cmd, { page }) => {
+      if (cmd === "open_log") return { ...doc, bytes: at(16385) };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return { ...patterns, rows: [row] };
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "pattern_neighbors") return neighbors;
+      if (cmd === "source_page")
+        return {
+          ...evidence,
+          sampleStart: at(0),
+          sampleEnd: at(16385),
+          sampleEndPage: 2,
+          start: at(page === 2 ? 16384 : 0),
+          bytes: [page === 2 ? 90 : 76],
+          classSpans: page === 2 ? [{ kind: "cause", start: 0, end: 1 }] : [],
+          previous: true,
+          next: page !== 2,
+        };
+    });
+    render(<App />);
+    await act(async () => openFile());
+    const minute = resultRows("时间线分钟")[0];
+    minute.focus();
+    let action = minute;
+    const request = ["pattern_page", { id: doc.id, bucket: 60, page: 0 }];
+    for (const invalid of [
+      { exception: { ...exception, primary: { ...primary, endPage: "1" } } },
+      // Only one byte between the message and the cause for the split AB.
+      {
+        messageRange: { ...row.messageRange, start: at(8190), end: at(8191) },
+        exception: {
+          ...exception,
+          cause: { ...cause, truncatedStart: at(8192) },
+        },
+      },
+      // Page zero cannot extend past the logger start plus 8192.
+      { messageRange: { ...row.messageRange, start: at(8191), end: at(8192) } },
+    ]) {
+      invoke
+        .mockClear()
+        .mockResolvedValueOnce({ ...patterns, rows: [{ ...row, ...invalid }] });
+      await act(async () => fireEvent.click(action));
+      expect(screen.queryByLabelText("故障模式列表")).toBeNull();
+      expect(minute).toHaveAttribute("aria-pressed", "true");
+      expect(invoke.mock.calls).toEqual([request]);
+      action = screen.getByRole("button", { name: "重试读取故障模式" });
+    }
+    fireEvent.click(action);
+    const pattern = await screen.findByRole("button", {
+      name: /主链最深原因起始字节 .* 1 \/ 3/,
+    });
+    expect(pattern).toHaveFocus();
+    expect(invoke.mock.calls).toEqual([request, request]);
+    fireEvent.keyDown(pattern, { key: "Enter", ctrlKey: true });
+    await screen.findByLabelText("日志原文");
+    invoke.mockClear();
+    fireEvent.click(
+      screen.getByRole("button", { name: "定位首个样本主链最深原因类名末尾" }),
+    );
+    const source = await screen.findByLabelText("日志原文");
+    expect(source.querySelector("[data-class=cause]")).toHaveTextContent("Z");
+    expect(invoke.mock.calls).toEqual([
+      ["source_page", { id: doc.id, index: 0, sample: "first", page: 2 }],
+    ]);
   });
 
   it("limits UTF-8 alignment to three bytes after a damaged preview prefix", async () => {
