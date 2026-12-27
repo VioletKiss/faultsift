@@ -301,7 +301,8 @@ function PageJump({
 function inViewport(element?: Element | null) {
   if (!element) return false;
   const box = element.getBoundingClientRect();
-  if (box.bottom < 0 || box.top >= window.innerHeight) return false;
+  if (box.top >= window.innerHeight || (box.top < 0 && box.bottom <= 0))
+    return false;
   // Scroll padding reserves extra room for focus and cancellation errors.
   // Even a sliver below the actual banner still counts as visible.
   const banner = element
@@ -761,12 +762,56 @@ function alignRowInList(row: HTMLButtonElement | null) {
   return list;
 }
 
+type PointerPeak = { button: HTMLButtonElement; visibleBefore?: boolean };
+type TimelinePeaksProps = {
+  pointer: RefObject<PointerPeak | null>;
+  ready: boolean;
+  children: ReactNode;
+};
+
+// Inserting the rows can anchor the window to the patterns below and
+// move the clicked peak out of view before the timeline's layout effect.
+class TimelinePeaks extends Component<
+  TimelinePeaksProps,
+  unknown,
+  boolean | null
+> {
+  getSnapshotBeforeUpdate(previous: TimelinePeaksProps) {
+    const peak = this.props.pointer.current;
+    if (
+      previous.ready ||
+      !this.props.ready ||
+      !peak ||
+      peak.button !== document.activeElement
+    )
+      return null;
+    return inViewport(peak.button);
+  }
+
+  componentDidUpdate(
+    _previous: TimelinePeaksProps,
+    _state: unknown,
+    visible: boolean | null,
+  ) {
+    const peak = this.props.pointer.current;
+    if (peak) peak.visibleBefore = visible ?? undefined;
+  }
+
+  render() {
+    return (
+      <div className="peaks" role="group" aria-label="全文件分钟峰值">
+        {this.props.children}
+      </div>
+    );
+  }
+}
+
 // Only scroll the window while focus remains at the jump target or the
 // controls that initiated the step.
 function revealRow(
   row: HTMLButtonElement | null,
   origin?: MinuteOrigin,
-  pointerPeak?: HTMLButtonElement | null,
+  pointerPeak?: PointerPeak | null,
 ) {
   const list = alignRowInList(row);
   if (!row || !list) return;
@@ -779,8 +824,8 @@ function revealRow(
     origin
       ? revealStepControl(origin)
       : (pointerPeak &&
-          pointerPeak === document.activeElement &&
-          inViewport(pointerPeak)) ||
+          pointerPeak.button === document.activeElement &&
+          (pointerPeak.visibleBefore ?? inViewport(pointerPeak.button))) ||
         panel?.querySelector(".patterns h2:focus")
   ) {
     row.scrollIntoView?.({ block: "nearest", inline: "nearest" });
@@ -908,7 +953,7 @@ function TimelinePanel({
   // activated button stays focused even when it is no longer selected.
   const activated = useRef<HTMLButtonElement | null>(null);
   // Merely tabbing to a peak during a pending read never owns its reveal.
-  const pointerPeak = useRef<HTMLButtonElement | null>(null);
+  const pointerPeak = useRef<PointerPeak | null>(null);
   // Each reader jump has its own position, even when another jump to
   // the same minute shares the in-flight read.
   const leftReaderJump = useRef<TimelinePosition | null>(null);
@@ -961,7 +1006,9 @@ function TimelinePanel({
             locateMinute(peak.start, peak.page);
             return;
           }
-          pointerPeak.current = focused ? event.currentTarget : null;
+          pointerPeak.current = focused
+            ? { button: event.currentTarget }
+            : null;
           if (selected === peak.start)
             revealRow(selectedRow.current, undefined, pointerPeak.current);
           else select(peak.start, peak.page);
@@ -1038,11 +1085,11 @@ function TimelinePanel({
         />
       )}
       {hasPeaks && (
-        <div className="peaks" role="group" aria-label="全文件分钟峰值">
+        <TimelinePeaks pointer={pointerPeak} ready={!!data}>
           {peakButton("error", doc.errorPeak)}
           {peakButton("warn", doc.warnPeak)}
           {peakButton("pattern", doc.patternPeak)}
-        </div>
+        </TimelinePeaks>
       )}
       {data ? (
         <>

@@ -13488,6 +13488,12 @@ describe("desktop investigation", () => {
     "covered",
     "pointer edge",
     "pointer partial",
+    "pointer partial to hidden",
+    "pointer edge to visible",
+    "pointer above viewport",
+    "pointer edge of viewport",
+    "pointer partial in viewport",
+    "pointer re-enter",
     "other peak",
     "return to peak",
   ])(
@@ -13526,14 +13532,41 @@ describe("desktop investigation", () => {
       const heading = screen.getByRole("heading", { name: "事件时间线" });
       const close = screen.getByRole("button", { name: "关闭文件" });
       const pointer = action.startsWith("pointer");
-      if (pointer || action === "covered")
-        await startTimelineReplacement(invoke);
+      const hides = action === "pointer partial to hidden";
+      const appears = action === "pointer edge to visible";
+      const plain = action.endsWith("viewport");
+      if ((pointer && !plain) || action === "covered") {
+        const cancel = await startTimelineReplacement(invoke);
+        if (hides) {
+          invoke.mockRejectedValueOnce(temporary);
+          await act(async () => fireEvent.click(cancel));
+          expect(screen.getByText(/取消失败，可重试/)).toBeVisible();
+        }
+      }
       if (pointer) {
+        jump.getBoundingClientRect = () => new DOMRect(0, 130, 120, 60);
         jump.focus();
         fireEvent.click(jump, { detail: 1 });
-        const bottom = action === "pointer edge" ? 77 : 78;
-        jump.getBoundingClientRect = () => new DOMRect(0, bottom - 60, 120, 60);
+        const edge = plain ? 0 : 77;
+        let before = hides ? 122 : edge + 1;
+        if (action.startsWith("pointer edge")) before = edge;
+        if (action === "pointer above viewport") before = -1;
+        const after = hides || plain ? -234 : appears ? 160 : before;
+        // Inserting the rows can move the still-focused peak in either direction.
+        jump.getBoundingClientRect = () => {
+          const bottom = document.querySelector(".bucket") ? after : before;
+          return new DOMRect(0, bottom - 60, 120, 60);
+        };
+        if (action === "pointer re-enter") {
+          act(() => heading.focus());
+          act(() => jump.focus());
+        }
         expect(jump).toHaveFocus();
+        expect(invoke).toHaveBeenCalledWith("pattern_page", {
+          id: doc.id,
+          bucket: 1800,
+          page: 0,
+        });
       } else {
         activatePeak(jump);
         expect(heading).toHaveFocus();
@@ -13563,22 +13596,11 @@ describe("desktop investigation", () => {
           ? screen.getByRole("button", { name: /定位 WARN 峰值/ })
           : jump;
       if (browsing) act(() => owner.focus());
-      // The destination row mounts and can scroll in the same commit.
-      const buttons = HTMLButtonElement.prototype;
-      const original = Object.getOwnPropertyDescriptor(
-        buttons,
-        "scrollIntoView",
-      );
-      const reveal = vi.fn();
-      Object.defineProperty(buttons, "scrollIntoView", {
-        configurable: true,
-        value: reveal,
-      });
-      onTestFinished(() => {
-        if (original)
-          Object.defineProperty(buttons, "scrollIntoView", original);
-        else Reflect.deleteProperty(buttons, "scrollIntoView");
-      });
+      const reveal = trackScroll();
+      const top = vi
+        .spyOn(HTMLElement.prototype, "offsetTop", "get")
+        .mockReturnValue(180);
+      onTestFinished(() => top.mockRestore());
       await act(async () => pending.resolve());
       const row = screen.getByRole("button", {
         name: /^1970-01-01 00:30/,
@@ -13588,11 +13610,17 @@ describe("desktop investigation", () => {
       else if (scrolled || action === "covered") expect(heading).toHaveFocus();
       else if (browsing || pointer) expect(owner).toHaveFocus();
       else expect(row).toHaveFocus();
-      expect(reveal.mock.contexts).toEqual(
-        action === "stay" || action === "repeat" || action === "pointer partial"
-          ? [row]
-          : [],
-      );
+      expect(row.parentElement!.scrollTop).toBe(180);
+      const shouldReveal =
+        action === "stay" ||
+        action === "repeat" ||
+        action.startsWith("pointer partial");
+      expect(reveal.mock.contexts).toEqual(shouldReveal ? [row] : []);
+      if (appears || action === "pointer re-enter") {
+        fireEvent.click(jump, { detail: 1 });
+        expect(reveal.mock.contexts).toEqual([row]);
+        expect(jump).toHaveFocus();
+      }
       expect(invoke).not.toHaveBeenCalled();
     },
   );
