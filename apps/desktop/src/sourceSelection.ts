@@ -9,6 +9,16 @@ function invalidStart(data: Evidence, index: number) {
   );
 }
 
+// A stray continuation starts its own replacement character. Only split
+// text at a decoded unit boundary, using the page's verified invalid starts.
+export function isTextBoundary(data: Evidence, index: number) {
+  return (
+    index === data.bytes.length ||
+    (data.bytes[index] & 0xc0) !== 0x80 ||
+    invalidStart(data, index)
+  );
+}
+
 export function byteUnit(data: Evidence, index: number) {
   const { bytes } = data;
   // Only the exact page edge needs the adapter's adjacent-byte probe.
@@ -25,14 +35,11 @@ export function byteUnit(data: Evidence, index: number) {
     return { line: paired ? "crlfEnd" : "lf" } as const;
   }
   if (bytes[index] < 0x80) return;
-  // Stray continuation bytes start their own invalid chunks. Stop at
-  // those boundaries even next to a valid scalar or another stray byte.
-  const continues = (i: number) =>
-    (bytes[i] & 0xc0) === 0x80 && !invalidStart(data, i);
   let start = index;
-  while (start > 0 && index - start < 3 && continues(start)) start--;
+  while (start > 0 && index - start < 3 && !isTextBoundary(data, start))
+    start--;
   let end = index + 1;
-  while (end < bytes.length && end - start < 4 && continues(end)) end++;
+  while (end - start < 4 && !isTextBoundary(data, end)) end++;
   const codePoint = invalidStart(data, start)
     ? null
     : new TextDecoder("utf-8", { ignoreBOM: true })
@@ -99,15 +106,14 @@ export function selectedSourceRange(
   let start = -1;
   let end = bytes.length;
   for (let i = 0; i < bytes.length; i++) {
-    const invalid = invalidStart(data, i);
-    if (!invalid && (bytes[i] & 0xc0) === 0x80) continue;
+    if (!isTextBoundary(data, i)) continue;
     // Stop at the next character start, after any continuation bytes.
     // Either half of a surrogate pair includes the entire scalar.
     if (units >= to) {
       end = i;
       break;
     }
-    units += !invalid && bytes[i] >= 0xf0 ? 2 : 1;
+    units += bytes[i] >= 0xf0 && !invalidStart(data, i) ? 2 : 1;
     if (start < 0 && units > from) start = i;
   }
   if (start < 0 || units < to) return null;

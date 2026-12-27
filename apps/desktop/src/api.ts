@@ -1,5 +1,6 @@
 import { hiddenCharacters } from "./direction";
 import { stamp } from "./minute";
+import { isTextBoundary } from "./sourceSelection";
 
 const profiles = [
   "springModern",
@@ -844,6 +845,13 @@ export async function readTimelinePage(doc: Summary, page: number) {
 function usableSpans(data: Evidence, sample: Sample) {
   const { loggerSpan, messageSpan, classSpans } = data;
   if (!Array.isArray(classSpans) || classSpans.length > 2) return false;
+  // The reader decodes each slice separately. A cut inside a scalar or
+  // malformed chunk would shift later selections relative to the bytes.
+  if (
+    !isTextBoundary(data, data.selectedStart) ||
+    !isTextBoundary(data, data.selectedEnd)
+  )
+    return false;
   if (sample === "last")
     return loggerSpan === null && messageSpan === null && !classSpans.length;
 
@@ -854,7 +862,9 @@ function usableSpans(data: Evidence, sample: Sample) {
       !Number.isInteger(span.end) ||
       span.start < cursor ||
       span.start >= span.end ||
-      span.end > data.selectedEnd
+      span.end > data.selectedEnd ||
+      !isTextBoundary(data, span.start) ||
+      !isTextBoundary(data, span.end)
     )
       return false;
     cursor = span.end;
@@ -1034,14 +1044,13 @@ function usablePage(
     data.selectedStart !== clip(first) ||
     data.selectedEnd !== clip(after) ||
     !usableSampleCoordinates(data, first, after) ||
-    !usableSpans(data, sample) ||
     !usableSampleMinute(data, index, utc)
   )
     return false;
   for (const value of bytes) {
     if (!Number.isInteger(value) || value < 0 || value > 255) return false;
   }
-  return usableTextNotices(data);
+  return usableTextNotices(data) && usableSpans(data, sample);
 }
 
 export async function readSource(

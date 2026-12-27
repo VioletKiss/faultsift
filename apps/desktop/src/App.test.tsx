@@ -796,6 +796,8 @@ describe("desktop investigation", () => {
       { loggerSpan: span },
       { messageSpan: span },
       { classSpans: [{ ...span, kind: "cause" }] },
+      { bytes: [0xe2, 0x82, 65], invalidUtf8: 0 },
+      { bytes: [0xc2, 0xa0] },
       { sampleMinuteCount: null },
       { sampleMinuteCount: undefined },
       { sampleMinuteCount: 1 },
@@ -930,7 +932,7 @@ describe("desktop investigation", () => {
   );
 
   it.each(["source_page", "source_at_byte"])(
-    "rejects inconsistent text notices and retries the exact %s request",
+    "rejects inconsistent text notices or split characters and retries the exact %s request",
     async (command) => {
       const bytes = [
         ...new TextEncoder().encode("🌐\ufffd"),
@@ -995,6 +997,16 @@ describe("desktop investigation", () => {
         fireEvent.click(next);
       }
       const damaged = [
+        // Clipped spans are ordered and in bounds, but separate decoding
+        // would insert replacement characters before the next selection.
+        { sampleStart: offset(1), selectedStart: 1, sampleEndPage: 0 },
+        { sampleEnd: offset(35), selectedEnd: 35 },
+        { loggerSpan: { start: 2, end: 4 } },
+        { loggerSpan: { start: 0, end: 5 } },
+        { messageSpan: { start: 8, end: 10 } },
+        { messageSpan: { start: 7, end: 9 } },
+        { classSpans: [{ kind: "primary", start: 32, end: 34 }] },
+        { classSpans: [{ kind: "cause", start: 36, end: 39 }] },
         { invalidUtf8Starts: [128, 40] }, // shifted into a continuation byte
         { invalidUtf8: null },
         { invalidUtf8: 4 }, // literal replacement character
@@ -1059,7 +1071,13 @@ describe("desktop investigation", () => {
         retry.focus();
         fireEvent.click(retry);
       }
-      await act(async () => reply.resolve(valid));
+      await act(async () =>
+        reply.resolve({
+          ...valid,
+          loggerSpan: { start: 34, end: 37 },
+          messageSpan: { start: 37, end: 40 }, // 0x80 starts its own chunk
+        }),
+      );
       expect(screen.queryByRole("alert")).toBeNull();
       const source = screen.getByLabelText("日志原文");
       expect(source).toHaveFocus();
@@ -1097,6 +1115,29 @@ describe("desktop investigation", () => {
       expect(invoke.mock.calls).toEqual([[command, request]]);
     },
   );
+
+  it("keeps selections after a standalone continuation at a field boundary", async () => {
+    const bytes = [0xe7, 0x95, 0x8c, 0x80, 88, 89, 90];
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      bytes,
+      invalidUtf8: 3,
+      sampleEnd: "7",
+      selectedEnd: 7,
+      loggerSpan: { start: 0, end: 3 },
+      messageSpan: { start: 3, end: 7 },
+    }));
+    const pane = screen.getByLabelText("日志原文");
+    expect(pane.textContent).toBe("界�XYZ");
+    const message = pane.querySelector("[data-message]")!.firstChild!;
+    invoke.mockClear();
+    pane.focus();
+    window.getSelection()!.setBaseAndExtent(message, 1, message, 2);
+    fireEvent.keyDown(pane, { key: "Enter", ctrlKey: true });
+    expect(byteField()).toHaveValue("4");
+    expect(pane.querySelector("[data-byte-target]")).toHaveTextContent("58");
+    expect(invoke).not.toHaveBeenCalled();
+  });
 
   it("uses nominal sample coordinates when UTF-8 moves the segment boundary", async () => {
     const start = 9007199254740992n;
