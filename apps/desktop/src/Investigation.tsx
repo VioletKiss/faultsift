@@ -311,6 +311,7 @@ function usePageTurn(
 ) {
   const previous = useRef<HTMLButtonElement>(null);
   const next = useRef<HTMLButtonElement>(null);
+  const recoveredArrow = useRef<HTMLButtonElement | null>(null);
   const range = useRef<HTMLSpanElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
   const waiting = useRef<HTMLDivElement>(null);
@@ -319,6 +320,7 @@ function usePageTurn(
         destination: -1 | 1 | "entry" | "minute" | "frequent" | "jump";
         pointerHeight?: number;
         leftHeading?: boolean;
+        keyboardRetry?: boolean;
       })
     | null
   >(null);
@@ -378,7 +380,22 @@ function usePageTurn(
     const button = target.destination === 1 ? next.current : previous.current;
     // Holding Enter at the edge must not turn the page in reverse.
     focusAndReveal(button?.disabled ? range.current : button);
+    if (target.keyboardRetry && button && document.activeElement === button) {
+      recoveredArrow.current = button;
+      return clearRecovery;
+    }
   }, [heading, page, bucket, data, error, restoreEntry]);
+  function clearRecovery() {
+    recoveredArrow.current = null;
+  }
+  function handleRetryKey(event: KeyboardEvent) {
+    // Only the Enter that started Retry can skip the recovered page.
+    // A fresh press should still allow continuous paging.
+    if (event.target !== recoveredArrow.current || event.key !== "Enter")
+      return;
+    if (event.type === "keyup" || !event.repeat) clearRecovery();
+    else preventRepeatedEnter(event);
+  }
   function focusWhileLoading(keyboard: boolean) {
     // A visible pager or retry button can have its heading above the window.
     // Reveal keyboard focus without pulling the control away from a pointer.
@@ -391,6 +408,8 @@ function usePageTurn(
     range,
     retryButton,
     waiting,
+    clearRecovery,
+    handleRetryKey,
     leaveHeading() {
       // Re-entering a heading is a new action, even during the same read.
       const target = pending.current;
@@ -429,6 +448,7 @@ function usePageTurn(
     retry(destination: "entry" | "frequent" | "minute", keyboard: boolean) {
       pending.current ??= { page, bucket, destination };
       pending.current.leftHeading = false;
+      pending.current.keyboardRetry = keyboard;
       pending.current.pointerHeight = keyboard
         ? undefined
         : retryButton.current?.parentElement?.getBoundingClientRect().height;
@@ -460,7 +480,13 @@ function Pager({
     change(page + direction);
   }
   return (
-    <nav className="pager" aria-label={label + "分页"}>
+    <nav
+      className="pager"
+      aria-label={label + "分页"}
+      onBlur={turn.clearRecovery}
+      onKeyDown={turn.handleRetryKey}
+      onKeyUp={turn.handleRetryKey}
+    >
       <span ref={turn.range} tabIndex={-1}>
         {total === 0
           ? "0"

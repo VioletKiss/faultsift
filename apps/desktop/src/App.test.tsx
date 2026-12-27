@@ -10268,21 +10268,26 @@ describe("desktop investigation", () => {
     ).toEqual([0, 6249]);
   });
 
+  function openThreePages(size: number) {
+    const total = size * 2 + 1;
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") return { ...timeline, total };
+      if (cmd === "pattern_page")
+        return { total, rows: [{ ...group, index: Number(args.page) * 20 }] };
+    });
+    render(<App />);
+    openFile();
+    return { invoke, total };
+  }
+
   it.each([
     ["时间线", "事件时间线", "timeline_page", 16],
     ["模式", "故障模式", "pattern_page", 20],
   ] as const)(
     "keeps %s paging in the same direction and stops at both edges",
     async (label, heading, command, size) => {
-      const total = size * 2 + 1;
-      const invoke = bridge((cmd, args) => {
-        if (cmd === "open_log") return doc;
-        if (cmd === "timeline_page") return { ...timeline, total };
-        if (cmd === "pattern_page")
-          return { total, rows: [{ ...group, index: Number(args.page) * 20 }] };
-      });
-      render(<App />);
-      openFile();
+      const { invoke, total } = openThreePages(size);
       await screen.findByRole("button", { name: label + "下一页" });
       const title = screen.getByRole("heading", { name: heading });
       const panel = title.closest("section")!;
@@ -10324,6 +10329,9 @@ describe("desktop investigation", () => {
           fireEvent.click(arrow());
         } else {
           expect(arrow()).toHaveFocus();
+          expect(
+            fireEvent.keyDown(arrow(), { key: "Enter", repeat: true }),
+          ).toBe(true);
         }
       };
       await turn("下一页", 1, "keyboard");
@@ -10335,6 +10343,69 @@ describe("desktop investigation", () => {
           .filter(([cmd]) => cmd === command)
           .map(([, args]) => args.page),
       ).toEqual([0, 1, 2, 1, 0]);
+    },
+  );
+
+  it.each([
+    ["时间线", "下一页", "release"],
+    ["时间线", "上一页", "blur"],
+    ["模式", "下一页", "fresh Enter"],
+    ["模式", "上一页", "click"],
+    ["时间线", "上一页", "Space"],
+    ["模式", "下一页", "pointer retry"],
+  ])(
+    "protects the recovered %s%s from a held retry key until %s",
+    async (label, direction, action) => {
+      const { invoke } = openThreePages(label === "时间线" ? 16 : 20);
+      const next = () =>
+        screen.findByRole("button", { name: label + "下一页" });
+      const previous = direction === "上一页";
+      if (previous) {
+        fireEvent.click(await next());
+        fireEvent.click(await next());
+      }
+      const arrow = () =>
+        screen.findByRole("button", { name: label + direction });
+      const start = await arrow();
+      const panel = within(start.closest("section")!);
+      invoke.mockRejectedValueOnce(temporary);
+      fireEvent.click(start);
+      const retry = await panel.findByRole("button", { name: /^重试读取/ });
+      expect(retry).toHaveFocus();
+      const pointer = action === "pointer retry";
+      const enter = { key: "Enter" };
+      const held = { ...enter, repeat: true };
+      const reads = invoke.mock.calls.length;
+      if (!pointer) expect(fireEvent.keyDown(retry, enter)).toBe(true);
+      fireEvent.click(retry, { detail: pointer ? 1 : 0 });
+      if (!pointer) fireEvent.keyDown(panel.getByRole("heading"), held);
+      const restored = await arrow();
+      expect(restored).toHaveFocus();
+      expect(fireEvent.keyDown(restored, held)).toBe(pointer);
+      expect(fireEvent.keyDown(restored, { ...held, isComposing: true })).toBe(
+        true,
+      );
+      expect(fireEvent.keyDown(restored, held)).toBe(pointer);
+      expect(restored).toHaveFocus();
+      const page = () => panel.getByLabelText(label + "页码");
+      expect(page()).toHaveValue("2");
+      expect(invoke).toHaveBeenCalledTimes(reads + 1);
+      if (action === "release") fireEvent.keyUp(restored, enter);
+      if (action === "blur") {
+        page().focus();
+        restored.focus();
+      }
+      if (action === "fresh Enter")
+        expect(fireEvent.keyDown(restored, enter)).toBe(true);
+      if (action === "Space") {
+        expect(fireEvent.keyDown(restored, { key: " " })).toBe(true);
+        fireEvent.keyUp(restored, { key: " " });
+      } else if (action !== "click")
+        expect(fireEvent.keyDown(restored, held)).toBe(true);
+      fireEvent.click(restored, { detail: action === "click" ? 1 : 0 });
+      await arrow();
+      expect(page()).toHaveValue(previous ? "1" : "3");
+      expect(invoke).toHaveBeenCalledTimes(reads + 2);
     },
   );
 
