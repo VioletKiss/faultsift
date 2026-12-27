@@ -1338,7 +1338,15 @@ async function verifyNavigation(
     recordInput,
   });
   await exerciseSource({ evaluate, wait, enter, submitByte, checks, session });
-  await exerciseOverlap({ evaluate, wait, send, checks, pickOverlap, session });
+  await exerciseOverlap({
+    evaluate,
+    wait,
+    send,
+    pressEnter,
+    checks,
+    pickOverlap,
+    session,
+  });
 }
 
 module.exports = {

@@ -4658,3 +4658,142 @@ test("WARN stays under the trusted press through delivery until one release and 
       assert.AssertionError,
     );
 });
+
+test("delayed jumps arm one page at a time and keep one extra read as evidence", async () => {
+  for (const last of ["reading", "partial"]) {
+    const { read, report, arm, held, release, restore } =
+      await timelineBridge();
+    const patterns = (bucket) => read("pattern_page", { id, page: 0, bucket });
+    const timeline = (page) => read("timeline_page", { id, page });
+    await timeline(0);
+    await patterns(null);
+    const first = timeline(1);
+    await patterns(1860);
+    assert(release());
+    assert.equal(await first, timelineReply);
+    await timeline(0);
+    assert.equal(arm(1), false);
+    await patterns(0);
+    verifyTimelineCalls(report, "done");
+
+    for (const [stage, page, bucket] of [
+      ["reading", 1, 1860],
+      ["partial", 0, 0],
+    ]) {
+      assert.equal(arm(1 - page), false);
+      assert.equal(arm(page), true);
+      assert.equal(arm(page), false);
+      let delivered = false;
+      const pending = timeline(page).then((value) => {
+        delivered = true;
+        return value;
+      });
+      await patterns(bucket);
+      await new Promise(setImmediate);
+      assert(held() && !delivered);
+      assert.equal(arm(1 - page), false);
+      verifyTimelineCalls(report, stage);
+      const { calls } = report;
+      for (const [index, patch] of [
+        [calls.length - 2, { page: 1 - page }],
+        [calls.length - 2, { id: previousId }],
+        [calls.length - 1, { bucket: 1860 - bucket }],
+      ]) {
+        const { cmd, args } = calls[index];
+        const wrong = calls.with(index, { cmd, args: { ...args, ...patch } });
+        assert.throws(
+          () => verifyTimelineCalls({ id, calls: wrong }, stage),
+          assert.AssertionError,
+        );
+      }
+      if (stage === last) {
+        const count = calls.length;
+        await patterns(bucket);
+        await patterns(bucket);
+        assert.equal(calls.length, count + 1);
+        assert.throws(
+          () => verifyTimelineCalls(report, stage),
+          assert.AssertionError,
+        );
+        restore();
+      } else {
+        assert(release());
+      }
+      assert.equal(await pending, timelineReply);
+      assert(!held() && !release());
+      if (stage === last) break;
+    }
+  }
+});
+
+test("delayed delivery preserves visible patterns or reveals the selected minute", () => {
+  const { verifyDelivery } = require("./overlap.cjs");
+  const reading = {
+    banner: 116,
+    peak: 52,
+    heading: [164, 184],
+    pattern: [247, 300],
+    exposed: false,
+    row: null,
+  };
+  const partial = { ...reading, peak: 118, exposed: true };
+  const aligned = {
+    top: -67,
+    bottom: -34,
+    list: [-178, -34],
+    hit: false,
+    tab: 0,
+  };
+  const revealed = {
+    top: 116,
+    bottom: 149,
+    list: [116, 260],
+    hit: true,
+    tab: 0,
+  };
+  for (const reveal of [false, true]) {
+    const before = reveal ? partial : reading;
+    const row = reveal ? revealed : aligned;
+    const after = { ...reading, peak: 16, row };
+    const reject = (start, end) =>
+      assert.throws(
+        () =>
+          verifyDelivery({ ...before, ...start }, { ...after, ...end }, reveal),
+        assert.AssertionError,
+      );
+    verifyDelivery(before, after, reveal);
+    reject({ banner: 0, peak: reveal ? 2 : 0 }, { banner: 0 });
+    reject({}, { banner: 115 });
+    reject({ row });
+    reject({ exposed: !reveal });
+    reject({ peak: 117 });
+    reject({}, { row: null });
+    for (const patch of [
+      { tab: -1 },
+      { bottom: row.top },
+      { list: [row.top + 1, row.bottom] },
+      { list: [row.top, row.bottom - 1] },
+    ])
+      reject({}, { row: { ...row, ...patch } });
+    if (reveal) {
+      verifyDelivery(
+        before,
+        { ...after, heading: [500, 520], pattern: [530, 583] },
+        true,
+      );
+      reject({}, { row: { ...row, hit: false } });
+      reject({}, { row: { ...row, top: 115, list: [115, 259] } });
+      reject({}, { row: { ...row, top: 488, bottom: 521, list: [488, 632] } });
+    } else {
+      verifyDelivery(
+        { ...before, peak: 116 },
+        { ...after, heading: [164.5, 184.5] },
+        false,
+      );
+      reject({}, { heading: [165, 184] });
+      reject({}, { pattern: [247, 301] });
+      for (const hidden of [{ heading: [115, 135] }, { pattern: [468, 521] }])
+        reject(hidden, hidden);
+    }
+  }
+});
