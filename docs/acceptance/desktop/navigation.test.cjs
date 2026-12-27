@@ -44,6 +44,10 @@ const {
 const { verifyPointer } = require("./pointer.cjs");
 const { verifyReaderKey } = require("./reader.cjs");
 const { holdPages, verifyCalls, verifyPending } = require("./paging.cjs");
+const {
+  faultReplies,
+  verifyCalls: verifyReplyCalls,
+} = require("./replies.cjs");
 const { holdActivity } = require("./activity.cjs");
 const { interruptOpens, verifyOpenFailure } = require("./retry.cjs");
 const {
@@ -3927,4 +3931,131 @@ test("lookup and Right move focus from the located minute to its first scoped ro
         assert.AssertionError,
       );
   }
+});
+
+const installReplies = new Function(
+  "window",
+  `return (${faultReplies})(window, ${installInvoke})`,
+);
+const timelineReply = { total: 2, rows: [{ start: 180 }, { start: 1020 }] };
+const leaderPage = { id, page: 1, bucket: null };
+const leaderRows = Array.from({ length: 20 }, (_, i) => {
+  const count = i === 19 ? "5" : "1";
+  return { index: 20 + i, count, global: count };
+});
+const patternsReply = { total: 43, rows: leaderRows };
+const lookupArgs = { id, start: 1020 };
+const exact = { start: 1020, page: 0 };
+const lookupReply = { exact, previous: null, next: null };
+
+async function replyBridge() {
+  const options = { headers: { test: "replies" } };
+  const expected = [];
+  const forwarded = [];
+  let reply;
+  const core = Object.freeze({
+    invoke(...args) {
+      assert.equal(this, core);
+      assert.equal(args[2], options);
+      forwarded.push(args);
+      return Promise.resolve(reply);
+    },
+  });
+  const host = Object.freeze({ core });
+  const win = { __TAURI__: host };
+  const { report, finish } = installReplies(win);
+  function call(cmd, args, value) {
+    expected.push([cmd, args, options]);
+    reply = value;
+    return win.__TAURI__.core.invoke(cmd, args, options);
+  }
+  await call("begin_open", sessionSteps.begin_open, null);
+  await call("open_progress", progress, null);
+  await call("open_log", sessionSteps.open_log, { id });
+  assert.equal(report.id, id);
+  assert.deepEqual(report.calls, []);
+  return {
+    call,
+    report,
+    restore() {
+      assert.equal(finish(), true);
+      assert.equal(win.__TAURI__, host);
+      assert.deepEqual(forwarded, expected);
+    },
+  };
+}
+
+test("only the first matching replies change and each retry reads the original evidence", async () => {
+  const { call, report, restore } = await replyBridge();
+  const timeline = () =>
+    call("timeline_page", sessionReads.timeline_page, timelineReply);
+  const getPage = (args = leaderPage) =>
+    call("pattern_page", args, patternsReply);
+  const locate = () => call("locate_minute", lookupArgs, lookupReply);
+  const replies = [timelineReply, patternsReply, lookupReply];
+  const originals = structuredClone(replies);
+  assert.equal(await timeline(), null);
+  assert.equal(await getPage(sessionReads.pattern_page), patternsReply);
+  assert.deepEqual(await getPage(), {
+    total: 43,
+    rows: leaderRows.with(-1, { index: 39, count: "4", global: "4" }),
+  });
+  assert.equal(await getPage(), patternsReply);
+  await call("pattern_activity", { id, index: 39 }, {});
+  await call("source_page", { ...sessionReads.source_page, index: 39 }, {});
+  assert.equal(await timeline(), timelineReply);
+  assert.deepEqual(await locate(), {
+    ...lookupReply,
+    exact: { ...exact, start: 180 },
+  });
+  assert.equal(await locate(), lookupReply);
+  await call("pattern_page", { id, page: 0, bucket: 1020 }, {});
+  assert.deepEqual(replies, originals);
+  restore();
+
+  const { calls, faults } = report;
+  const verify = (calls, injected = faults) =>
+    verifyReplyCalls({ id, calls, faults: injected }, "minute");
+  verify(calls);
+  const swap = (i) => calls.with(i, calls[i + 1]).with(i + 1, calls[i]);
+  verify(swap(0));
+  verify(swap(4));
+  assert.throws(() => verify(calls, faults.slice(1)), assert.AssertionError);
+  const change = (i, patch) =>
+    calls.with(i, { ...calls[i], args: { ...calls[i].args, ...patch } });
+  for (const wrong of [
+    calls.slice(1),
+    [...calls, calls[5]],
+    swap(6),
+    change(3, { page: 0 }),
+    change(4, { bucket: 180 }),
+    change(5, { sample: "last" }),
+    change(8, { id: previousId }),
+    change(8, { start: 180 }),
+    change(9, { bucket: null }),
+  ])
+    assert.throws(() => verify(wrong), assert.AssertionError);
+});
+
+test("rejected, malformed and late host replies pass through unchanged", async () => {
+  const { call, report, restore } = await replyBridge();
+  const read = (value) =>
+    call("timeline_page", sessionReads.timeline_page, value);
+  const failure = new Error("read failed");
+  await assert.rejects(read(Promise.reject(failure)), (e) => e === failure);
+  const fakeRows = { ...timelineReply.rows, length: 2 };
+  const rows = leaderRows.with(19, { ...leaderRows[19], global: "4" });
+  for (const [cmd, args, value] of [
+    ["timeline_page", { id: previousId, page: 0 }, timelineReply],
+    ["timeline_page", sessionReads.timeline_page, { total: 2, rows: fakeRows }],
+    ["pattern_page", leaderPage, { total: 43, rows }],
+    ["locate_minute", lookupArgs, { ...lookupReply, previous: exact }],
+  ])
+    assert.equal(await call(cmd, args, value), value);
+  const { promise, resolve } = Promise.withResolvers();
+  const late = read(promise);
+  restore();
+  resolve(timelineReply);
+  assert.equal(await late, timelineReply);
+  assert.deepEqual(report.faults, []);
 });

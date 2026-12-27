@@ -393,6 +393,9 @@ async function exerciseFrequency({
 
 module.exports = {
   frequencyFixture,
+  readScope,
+  globalTie,
+  later,
   exerciseFrequency,
   verifyPreview,
   verifySplit,
