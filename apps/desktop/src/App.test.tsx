@@ -10671,7 +10671,15 @@ describe("desktop investigation", () => {
     const invoke = bridge((cmd, args) => {
       if (cmd === "open_log")
         return { ...doc, warnPeak: { start: 60, count: "41", page: 0 } };
-      if (cmd === "timeline_page") return { ...timeline, total: 33 };
+      if (cmd === "timeline_page")
+        return {
+          total: 33,
+          rows: [
+            args.page === 0
+              ? { ...timeline.rows[0], warn: "41" }
+              : { ...timeline.rows[0], start: 1980 },
+          ],
+        };
       if (cmd === "pattern_page") {
         if (args.page === 2 && fail) {
           fail = false;
@@ -11205,9 +11213,13 @@ describe("desktop investigation", () => {
       if (cmd === "open_log")
         return { ...doc, errorPeak: { start: 0, page: 1, count: "1" } };
       if (cmd === "timeline_page") {
-        if (args.page === 0) return { ...timeline, total: 17 };
+        if (args.page === 0)
+          return { total: 17, rows: [{ ...timeline.rows[0], start: -960 }] };
         await incoming.promise;
-        return { total: 17, rows: [{ ...timeline.rows[0], start: 0 }] };
+        return {
+          total: 17,
+          rows: [{ ...timeline.rows[0], start: 0, error: "1" }],
+        };
       }
       if (cmd === "pattern_page") return patterns;
     });
@@ -12074,9 +12086,9 @@ describe("desktop investigation", () => {
     const late = deferred<void>();
     let opens = 0,
       attempts = 0;
-    const page = (start: number, previous: number) => ({
+    const page = (start: number, previous: number, error = "0") => ({
       total: 33,
-      rows: [{ ...timeline.rows[0], start, previous }],
+      rows: [{ ...timeline.rows[0], start, previous, error }],
     });
     bridge((cmd, args) => {
       if (cmd === "open_log")
@@ -12088,7 +12100,7 @@ describe("desktop investigation", () => {
         if (args.page === 1) return late.promise.then(() => page(2400, 1800));
         if (args.page === 2) {
           if (++attempts === 1) throw temporary;
-          return page(3600, 3300);
+          return page(3600, 3300, "3");
         }
         return {
           total: 33,
@@ -12369,6 +12381,153 @@ describe("desktop investigation", () => {
     act(() => button.focus());
     fireEvent.click(button, { detail: 0 });
   }
+
+  it("checks declared peaks independently on unselected timeline pages and retries", async () => {
+    const high = "9007199254740993";
+    const low = "9007199254740992";
+    const peak = { ...timeline.rows[0], start: -60, warn: "3", patterns: high };
+    const earlier = { ...peak, start: -120, warn: "2", patterns: low };
+    const later = { ...peak, start: 0 };
+    let reply = deferred<unknown>();
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log")
+        return {
+          ...doc,
+          warnPeak: { start: -60, page: 0, count: "3" },
+          patternPeak: { start: -60, page: 0, count: high },
+          errorPeak: { start: 1200, page: 1, count: "4" },
+        };
+      if (cmd === "timeline_page") return reply.promise;
+      if (cmd === "pattern_page") return patterns;
+    });
+    render(<App />);
+    openFile();
+    await screen.findByText("orders.Service");
+    const request = ["timeline_page", { id: doc.id, page: 0 }];
+    for (const invalid of [
+      { total: 0, rows: [] },
+      { total: 16, rows: [peak] },
+      { total: 17, rows: [earlier, later] },
+      { total: 17, rows: [{ ...peak, warn: "2" }] },
+      { total: 17, rows: [{ ...peak, patterns: low }] },
+      { total: 17, rows: [{ ...earlier, warn: "3" }, peak] },
+      { total: 17, rows: [{ ...earlier, patterns: high }, peak] },
+      { total: 17, rows: [peak, { ...later, warn: "4" }] },
+      { total: 17, rows: [peak, { ...later, error: "4" }] },
+      { total: 17, rows: [peak, { ...later, start: 1200 }] },
+      { total: 17, rows: [peak, { ...later, start: 1260 }] },
+    ]) {
+      await act(async () => reply.resolve(invalid));
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "未能确认时间线页内容，请重试。",
+      );
+      expect(screen.queryByRole("toolbar", { name: "时间线分钟" })).toBeNull();
+      expect(
+        invoke.mock.calls.filter(([cmd]) => cmd === "timeline_page"),
+      ).toEqual([request]);
+      invoke.mockClear();
+      reply = deferred<unknown>();
+      fireEvent.click(screen.getByRole("button", { name: "重试读取时间线" }));
+    }
+    await act(async () =>
+      reply.resolve({ total: 17, rows: [earlier, peak, later] }),
+    );
+    expect(resultRows("时间线分钟")).toHaveLength(3);
+    expect(invoke.mock.calls).toEqual([request]);
+  });
+
+  it("checks later pages and explicit previous minutes against declared peaks when paging", async () => {
+    const peak = {
+      ...timeline.rows[0],
+      start: 0,
+      patterns: "9007199254740992",
+    };
+    const later = { ...peak, start: 1200 };
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log")
+        return {
+          ...doc,
+          patternPeak: { start: 0, page: 0, count: peak.patterns },
+        };
+      if (cmd === "timeline_page") return { total: 33, rows: [peak] };
+      if (cmd === "pattern_page") return patterns;
+    });
+    render(<App />);
+    await act(async () => openFile());
+    async function read(
+      name: string,
+      row: typeof peak & { previous?: number },
+    ) {
+      invoke.mockResolvedValueOnce({ total: 33, rows: [row] });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name }));
+      });
+    }
+    const next = "时间线下一页";
+    const retry = "重试读取时间线";
+    await read(next, { ...peak, start: -60, patterns: "1" });
+    await read(retry, { ...peak, patterns: "1" });
+    await read(retry, { ...later, previous: -60 });
+    await read(retry, { ...later, patterns: "9007199254740993" });
+    await read(retry, { ...later, previous: 0 });
+    expect(resultRows("时间线分钟")).toHaveLength(1);
+    await read(next, { ...later, start: 2400, previous: 0 });
+    await read(retry, { ...later, start: 2400, previous: 2100 });
+    expect(resultRows("时间线分钟")).toHaveLength(1);
+  });
+
+  it("retries only the timeline after a keyboard jump contradicts declared peaks", async () => {
+    let attempts = 0;
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log")
+        return { ...doc, errorPeak: { start: 1200, page: 1, count: "4" } };
+      if (cmd === "timeline_page") {
+        if (args.page === 0) return { ...timeline, total: 17 };
+        const error = ["3", "5", "4"][attempts++];
+        return {
+          total: 17,
+          rows: [{ ...timeline.rows[0], start: 1200, error }],
+        };
+      }
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "pattern_neighbors") return neighbors;
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page") return evidence;
+    });
+    render(<App />);
+    openFile();
+    await screen.findByRole("toolbar", { name: "时间线分钟" });
+    await act(async () =>
+      activatePeak(screen.getByRole("button", { name: /定位 ERROR 峰值/ })),
+    );
+    const retry = () => screen.getByRole("button", { name: "重试读取时间线" });
+    expect(retry()).toHaveFocus();
+    expect(screen.queryByRole("toolbar", { name: "时间线分钟" })).toBeNull();
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === "pattern_page")).toEqual(
+      [
+        ["pattern_page", { id: doc.id, bucket: null, page: 0 }],
+        ["pattern_page", { id: doc.id, bucket: 1200, page: 0 }],
+      ],
+    );
+    fireEvent.click(screen.getByRole("button", { name: /orders.Service/ }));
+    const source = await screen.findByLabelText("日志原文");
+    invoke.mockClear();
+    await act(async () => {
+      fireEvent.click(retry());
+    });
+    expect(retry()).toHaveFocus();
+    expect(screen.queryByRole("toolbar", { name: "时间线分钟" })).toBeNull();
+    fireEvent.click(retry());
+    expect(
+      await screen.findByRole("button", {
+        name: /^1970-01-01 00:20，WARN 1 次，ERROR 4 次/,
+        pressed: true,
+      }),
+    ).toHaveFocus();
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    const request = ["timeline_page", { id: doc.id, page: 1 }];
+    expect(invoke.mock.calls).toEqual([request, request]);
+  });
 
   it("focuses a keyboard peak on the current page and preserves the last hex sample on repeat", async () => {
     const invoke = bridge((cmd, args) => {
@@ -13217,7 +13376,11 @@ describe("desktop investigation", () => {
           warnPeak: { start: -60, page: 6249, count: maxU64 },
           globalMostFrequent: { ...summaryLeader, index: 16_383, page: 819 },
         };
-      if (cmd === "timeline_page") return { ...timeline, total: 100_000 };
+      if (cmd === "timeline_page")
+        return {
+          total: 100_000,
+          rows: [{ ...timeline.rows[0], start: -6_000_000 }],
+        };
       if (cmd === "pattern_page") return { ...patterns, total: 16_384 };
     });
     render(<App />);

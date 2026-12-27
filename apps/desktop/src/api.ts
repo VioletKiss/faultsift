@@ -625,17 +625,57 @@ function usableBucket(row: Bucket, prior: number | null) {
   );
 }
 
-export async function readTimelinePage(args: Commands["timeline_page"][0]) {
-  const data = await call("timeline_page", args);
-  if (!boundedPage(data, args.page, timelinePageSize, timelineLimit))
+function matchesPeak(
+  { rows, total }: Page<Bucket>,
+  page: number,
+  series: keyof SeriesCounts,
+  peak: Peak | null,
+) {
+  if (peak === null) return true;
+  if (peak.page * timelinePageSize >= total) return false;
+
+  // With a positive total the checked page has ordered, nonempty rows.
+  if (page === peak.page) {
+    const hit = rows.find((row) => row.start === peak.start);
+    if (hit?.[series] !== peak.count) return false;
+  } else if (page < peak.page) {
+    if (rows[rows.length - 1].start >= peak.start) return false;
+  } else {
+    const { start, previous } = rows[0];
+    if (start <= peak.start) return false;
+    // The previous page's final row may itself be the peak.
+    if (
+      previous != null &&
+      (previous < peak.start ||
+        (previous === peak.start && page !== peak.page + 1))
+    )
+      return false;
+  }
+
+  // The host chooses the earliest minute among equal maxima.
+  const maximum = BigInt(peak.count);
+  return rows.every((row) => {
+    const count = BigInt(row[series]);
+    return row.start < peak.start ? count < maximum : count <= maximum;
+  });
+}
+
+export async function readTimelinePage(doc: Summary, page: number) {
+  const data = await call("timeline_page", { id: doc.id, page });
+  if (!boundedPage(data, page, timelinePageSize, timelineLimit))
     throw timelinePageFailure;
-  if (args.page === 0 && data.rows[0]?.previous != null)
-    throw timelinePageFailure;
+  if (page === 0 && data.rows[0]?.previous != null) throw timelinePageFailure;
   let prior: number | null = null;
   for (const row of data.rows) {
     if (!usableBucket(row, prior)) throw timelinePageFailure;
     prior = row.start;
   }
+  if (
+    !matchesPeak(data, page, "warn", doc.warnPeak) ||
+    !matchesPeak(data, page, "error", doc.errorPeak) ||
+    !matchesPeak(data, page, "patterns", doc.patternPeak)
+  )
+    throw timelinePageFailure;
   return data;
 }
 

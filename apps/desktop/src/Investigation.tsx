@@ -880,7 +880,7 @@ function TimelinePanel({
   const { page, bucket: selected } = position;
   const [pageScale, setPageScale] = useState(false);
   const read = useRead(
-    useCallback(() => readTimelinePage({ id: doc.id, page }), [doc.id, page]),
+    useCallback(() => readTimelinePage(doc, page), [doc, page]),
     invalidate,
   );
   // The selected minute can change while the same page is loading or
