@@ -824,7 +824,10 @@ fn is_direction_control(ch: char) -> bool {
 // Match hiddenCharacters in direction.ts. Space and Tab have separate run labels.
 fn is_preview_special(ch: char) -> bool {
     (!matches!(ch, ' ' | '\t') && (ch.is_control() || ch.is_whitespace()))
-        || matches!(ch, '\u{ad}' | '\u{200b}' | '\u{2060}' | '\u{feff}')
+        || matches!(
+            ch,
+            '\u{ad}' | '\u{200b}' | '\u{2060}'..='\u{2064}' | '\u{feff}'
+        )
 }
 
 fn preview_controls(
@@ -1007,13 +1010,15 @@ mod tests {
     }
 
     #[test]
-    fn preview_specials_cover_the_86_displayed_code_points() {
+    fn preview_specials_cover_the_90_displayed_code_points() {
         for code in (0..=8)
             .chain(10..=31)
             .chain(127..=159)
             .chain([0xa0, 0xad, 0x1680])
             .chain(0x2000..=0x200b)
-            .chain([0x2028, 0x2029, 0x202f, 0x205f, 0x2060, 0x3000, 0xfeff])
+            .chain([0x2028, 0x2029, 0x202f, 0x205f])
+            .chain(0x2060..=0x2064)
+            .chain([0x3000, 0xfeff])
         {
             let text = format!(" \t{}!\x1b", char::from_u32(code).unwrap());
             let bytes = [b"\xff\xe2\x82", text.as_bytes()].concat();

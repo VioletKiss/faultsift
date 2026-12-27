@@ -4306,6 +4306,64 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(before);
   });
 
+  it("distinguishes invisible operators from literal labels and locates both fields after decoding", async () => {
+    const logger = "orders.Service\u2061\u2062";
+    const tail = "\u2063\u2064〔U+2063〕";
+    const bytes = [
+      ...new TextEncoder().encode(logger + " "),
+      0xff,
+      ...new TextEncoder().encode(tail),
+    ];
+    const end = String(bytes.length);
+    const invoke = await openScopedSample(
+      () => ({
+        ...evidence,
+        bytes,
+        sampleEnd: end,
+        selectedEnd: bytes.length,
+        invalidUtf8: 21,
+        loggerSpan: { start: 0, end: 20 },
+        messageSpan: { start: 21, end: bytes.length },
+      }),
+      undefined,
+      {
+        ...group,
+        firstMinute: 60,
+        logger,
+        loggerRange: { start: "0", end: "20", truncated: false },
+        loggerSpecial: { offset: "14", codePoint: 0x2061 },
+        message: "�" + tail,
+        messageRange: { start: "21", end, truncated: false },
+        messageInvalidByte: "21",
+        messageSpecial: { offset: "22", codePoint: 0x2063 },
+      },
+    );
+    const row = resultRows("故障模式列表")[0];
+    expect(row.querySelector("strong")).toHaveTextContent(
+      "特殊字符 orders.Service〔U+2061〕〔U+2062〕",
+    );
+    expect(row).toHaveAccessibleName(
+      /特殊字符 �〔U\+2063〕〔U\+2064〕〔〔U\+2063〕.*Logger 预览含 2 个特殊字符，消息预览含 2 个特殊字符/,
+    );
+    const source = screen.getByLabelText("日志原文");
+    expect(source.textContent).toBe(logger + " �" + tail);
+    invoke.mockClear();
+    for (const [name, offset] of [
+      ["首个样本 Logger 预览 · U+2061", "14"],
+      ["首个样本消息预览 · U+2063", "22"],
+    ]) {
+      fireEvent.click(
+        screen.getByRole("button", { name: "定位特殊字符 · " + name }),
+      );
+      expect(byteField()).toHaveValue(offset);
+      expect(source.querySelector("[data-byte-target]")).toHaveTextContent(
+        "e2",
+      );
+      expect(source).toHaveFocus();
+    }
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it("inspects the first special byte in each global preview alongside direction and encoding actions", async () => {
     const row: Group = {
       ...group,
@@ -15767,6 +15825,11 @@ describe("desktop investigation", () => {
   it.each([
     ["订单 失败.log", "订单 失败.log"],
     ["订单\u00a0失败.log", "特殊字符 订单〔U+00A0〕失败.log"],
+    ["订单\u2063失败.log", "特殊字符 订单〔U+2063〕失败.log"],
+    [
+      "特殊字符 订单〔U+2063〕失败.log",
+      "字面文本 特殊字符 订单〔U+2063〕失败.log",
+    ],
     [
       "特殊字符 订单〔U+00A0〕失败.log",
       "字面文本 特殊字符 订单〔U+00A0〕失败.log",

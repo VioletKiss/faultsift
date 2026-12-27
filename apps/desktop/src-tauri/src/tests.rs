@@ -2033,6 +2033,31 @@ fn preview_separators_locate_the_first_sample_in_both_scopes() {
 }
 
 #[test]
+fn preview_operators_keep_first_sample_bytes_and_separate_direction_controls() {
+    let fields = "A\u{2066}\u{2061}\u{2062}B - 👩‍💻\u{2063}\u{2064}\u{2069}";
+    let line = |minute| format!("1970-01-01 00:0{minute}:00,000 [main] ERROR {fields}\n");
+    let log = line(0) + &line(1);
+    let f = Fixture::new(log.as_bytes());
+    let d = Document::open(&f.0, Profile::Logback, &OpenJob::default()).unwrap();
+    for scope in [None, Some(60)] {
+        let page = tauri::ipc::InvokeError::from(d.groups(scope, 0).unwrap()).0;
+        let group = &page["rows"][0];
+        assert_eq!(group["global"], "2");
+        for (field, ch) in [
+            ("loggerDirection", '\u{2066}'),
+            ("loggerSpecial", '\u{2061}'),
+            ("messageSpecial", '\u{2063}'),
+            ("messageDirection", '\u{2069}'),
+        ] {
+            assert_eq!(group[field]["offset"], log.find(ch).unwrap().to_string());
+            assert_eq!(group[field]["codePoint"], u32::from(ch));
+        }
+    }
+    let evidence = d.evidence(0, Sample::First, 0).unwrap();
+    assert_eq!(evidence.bytes, log.as_bytes());
+}
+
+#[test]
 fn preview_controls_respect_both_utf8_aligned_caps() {
     check_preview_caps(
         ("loggerDirection", '\u{202e}'),
@@ -2045,6 +2070,10 @@ fn preview_controls_respect_both_utf8_aligned_caps() {
     check_preview_caps(
         ("loggerSpecial", '\u{1680}'),
         ("messageSpecial", '\u{2028}'),
+    );
+    check_preview_caps(
+        ("loggerSpecial", '\u{2062}'),
+        ("messageSpecial", '\u{2064}'),
     );
     check_preview_caps(("loggerSpecial", '\u{a0}'), ("messageSpecial", '\u{a0}'));
 }

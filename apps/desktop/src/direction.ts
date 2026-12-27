@@ -11,7 +11,7 @@ export function unicodeLabel(codePoint: number) {
 
 // Match is_preview_special in document.rs. Space and Tab have separate run labels.
 export const hiddenCharacters =
-  /(?![ \t])[\p{Cc}\p{White_Space}\u00ad\u200b\u2060\ufeff]/gu;
+  /(?![ \t])[\p{Cc}\p{White_Space}\u00ad\u200b\u2060-\u2064\ufeff]/gu;
 
 // Preserve ordinary word separators. Inside mixed runs, label every part
 // so a space between two tabs cannot disappear in the rendered preview.
