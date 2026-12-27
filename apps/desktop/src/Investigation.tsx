@@ -174,6 +174,7 @@ function useRead<T>(read: () => Promise<T>, invalidate: Invalidate) {
   return {
     data: visible?.data,
     error: visible?.error,
+    rejectData: (error: DesktopFailure) => setResult({ read, attempt, error }),
     retry: () => setAttempt(attempt + 1),
   };
 }
@@ -930,23 +931,23 @@ function TimelinePanel({
 }) {
   const { page, bucket: selected } = position;
   const [pageScale, setPageScale] = useState(false);
-  const read = useRead(
+  const res = useRead(
     useCallback(() => readTimelinePage(doc, page), [doc, page]),
     invalidate,
   );
+  const data = res.data;
   // The selected minute can change while the same page is loading or
   // already visible. Check the current target without reissuing the read.
   const missingMinute = useMemo(
     () =>
       selected !== null &&
-      read.data &&
-      !read.data.rows.some((row) => row.start === selected),
-    [read.data, selected],
+      data &&
+      !data.rows.some((row) => row.start === selected),
+    [data, selected],
   );
-  const res = missingMinute
-    ? { ...read, data: undefined, error: timelinePageFailure }
-    : read;
-  const data = res.data;
+  // Discard this attempt before commit. Clearing the filter must not
+  // uncover the rejected rows, even if the next target is present.
+  if (missingMinute) res.rejectData(timelinePageFailure);
   const turn = usePageTurn(heading, page, selected, res);
   // A scope change can clear locator feedback above the list. The
   // activated button stays focused even when it is no longer selected.

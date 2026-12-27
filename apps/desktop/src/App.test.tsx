@@ -10200,9 +10200,10 @@ describe("desktop investigation", () => {
     lookup: (start: number) => unknown,
     utc = false,
     beforeLastPage?: () => Promise<void>,
+    warnPeak: Summary["warnPeak"] = null,
   ) {
     const invoke = bridge(async (cmd, args) => {
-      if (cmd === "open_log") return { ...doc, utc };
+      if (cmd === "open_log") return { ...doc, utc, warnPeak };
       if (cmd === "timeline_page") {
         if (args.page === distant.page) await beforeLastPage?.();
         const starts = [[earlier.start], [later.start], [1740, distant.start]];
@@ -10850,6 +10851,63 @@ describe("desktop investigation", () => {
       ["timeline_page", { id: doc.id, page: 0 }],
     ]);
   });
+
+  it.each(["clear", "peak"])(
+    "keeps a rejected timeline page hidden until retry after a scope change (%s)",
+    async (action) => {
+      const clear = action === "clear";
+      const page = clear ? later.page : earlier.page;
+      const { submit, requests, invoke } = await openLocator(
+        () => hit({ start: 0, page }),
+        false,
+        undefined,
+        { ...earlier, count: "1" },
+      );
+      const retry = () =>
+        screen.getByRole("button", { name: "重试读取时间线" });
+      const expectHidden = () => {
+        expect(
+          screen.queryByRole("toolbar", { name: "时间线分钟" }),
+        ).toBeNull();
+        expect(retry()).toBeEnabled();
+      };
+      const read = ["timeline_page", { id: doc.id, page }];
+      await act(async () => submit("1970-01-01 00:00"));
+      expectHidden();
+      expect(requests("timeline_page").map((args) => args.page)).toEqual(
+        clear ? [0, 1] : [0],
+      );
+      if (clear) {
+        invoke.mockClear();
+        await act(async () => fireEvent.click(retry()));
+        expectHidden();
+        expect(invoke.mock.calls).toEqual([read]);
+      }
+
+      invoke.mockClear();
+      const change = screen.getByRole("button", {
+        name: clear ? "全部时间" : /定位 WARN 峰值/,
+      });
+      change.focus();
+      await act(async () => fireEvent.click(change));
+      expectHidden();
+      const bucket = clear ? null : earlier.start;
+      expect(invoke.mock.calls).toEqual([
+        ["pattern_page", { id: doc.id, bucket, page: 0 }],
+      ]);
+
+      // The locator may have supplied the wrong page. A fresh response
+      // still lacks 00:00 but now satisfies the current scope.
+      invoke.mockClear();
+      retry().focus();
+      await act(async () => fireEvent.click(retry()));
+      expect(invoke.mock.calls).toEqual([read]);
+      const rows = screen.getByRole("toolbar", { name: "时间线分钟" });
+      expect(
+        within(rows).getByRole("button", { pressed: !clear }),
+      ).toHaveFocus();
+    },
+  );
 
   it("guards a completed minute lookup and its gap options against held Enter", async () => {
     const { field, submit, requests } = await openLocator(() => ({
