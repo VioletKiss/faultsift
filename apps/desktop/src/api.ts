@@ -575,9 +575,47 @@ export async function readTimelinePage(args: Commands["timeline_page"][0]) {
   return data;
 }
 
+// selectionContent slices the sample in this order. A span beyond the
+// highlight would render context bytes twice. Only First owns these spans.
+function usableSpans(data: Evidence, sample: Sample) {
+  const { loggerSpan, messageSpan, classSpans } = data;
+  if (!Array.isArray(classSpans) || classSpans.length > 2) return false;
+  if (sample === "last")
+    return loggerSpan === null && messageSpan === null && !classSpans.length;
+
+  let cursor = data.selectedStart;
+  function accept(span: { start: number; end: number }) {
+    if (
+      !Number.isInteger(span?.start) ||
+      !Number.isInteger(span.end) ||
+      span.start < cursor ||
+      span.start >= span.end ||
+      span.end > data.selectedEnd
+    )
+      return false;
+    cursor = span.end;
+    return true;
+  }
+  if (loggerSpan !== null && !accept(loggerSpan)) return false;
+  if (messageSpan !== null && !accept(messageSpan)) return false;
+  // Either class may be on a different page.
+  for (const [index, span] of classSpans.entries()) {
+    if (!accept(span)) return false;
+    if (span.kind === "primary" && index === 0) continue;
+    if (span.kind === "cause" && index === classSpans.length - 1) continue;
+    return false;
+  }
+  return true;
+}
+
 // The host chooses the signed page. UTF-8 alignment can shift the start
 // back by up to three bytes, so check the returned interval directly.
-function usablePage(data: Evidence, size: string, offset?: string) {
+function usablePage(
+  data: Evidence,
+  size: string,
+  sample: Sample,
+  offset?: string,
+) {
   const start = unsignedU64(data?.start);
   const limit = positiveU64(size);
   if (start === null || limit === null) return false;
@@ -590,8 +628,10 @@ function usablePage(data: Evidence, size: string, offset?: string) {
     const target = unsignedU64(offset);
     if (target === null || target < start || target >= end) return false;
   }
-  // Rendering also consumes both sample edges, at most two exception
-  // spans (primary and cause), and the first invalid byte directly.
+  // Clip both sample edges independently, including pages entirely
+  // before or after the sample. Only a page-local distance fits Number.
+  const clip = (edge: bigint) =>
+    edge <= start ? 0 : edge >= end ? bytes.length : Number(edge - start);
   const first = unsignedU64(data.sampleStart);
   const after = unsignedU64(data.sampleEnd);
   if (
@@ -599,9 +639,9 @@ function usablePage(data: Evidence, size: string, offset?: string) {
     after === null ||
     first >= after ||
     after > limit ||
-    !Array.isArray(data.classSpans) ||
-    data.classSpans.length > 2 ||
-    data.classSpans.some((span) => !span) ||
+    data.selectedStart !== clip(first) ||
+    data.selectedEnd !== clip(after) ||
+    !usableSpans(data, sample) ||
     (invalidUtf8 !== null &&
       (!Number.isInteger(invalidUtf8) ||
         invalidUtf8 < 0 ||
@@ -621,7 +661,7 @@ export async function readSource(
 ) {
   if (typeof request === "number") {
     const evidence = await call("source_page", { ...args, page: request });
-    if (!usablePage(evidence, size))
+    if (!usablePage(evidence, size, args.sample))
       throw {
         kind: "retryable",
         message: "未能确认原文段内容，请重试。",
@@ -631,7 +671,7 @@ export async function readSource(
   const result = await call("source_at_byte", { ...args, offset: request });
   if (
     !Number.isSafeInteger(result?.page) ||
-    !usablePage(result.evidence, size, request)
+    !usablePage(result.evidence, size, args.sample, request)
   )
     throw {
       kind: "retryable",

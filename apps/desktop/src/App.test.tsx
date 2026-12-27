@@ -577,6 +577,16 @@ describe("desktop investigation", () => {
       previous: true,
       next: false,
     };
+    const mixed = {
+      ...valid,
+      start: "9007199254740990",
+      sampleStart: "9007199254740990",
+      sampleEnd: "9007199254740993",
+      bytes: [65, 66, 67, 68, 69],
+      selectedEnd: 3,
+    };
+    const primary = { kind: "primary", start: 0, end: 1 };
+    const cause = { kind: "cause", start: 1, end: 2 };
     let reply = deferred<unknown>();
     const invoke = bridge((cmd) => {
       if (cmd === "open_log") return { ...doc, bytes: size };
@@ -603,6 +613,34 @@ describe("desktop investigation", () => {
       { ...evidence, bytes: Array(8196).fill(65) },
       { ...valid, bytes: [65, 66] },
       { ...valid, sampleEnd: "9007199254740996" },
+      { ...mixed, selectedStart: 1 },
+      { ...mixed, selectedEnd: 2 },
+      { ...mixed, selectedEnd: 4 },
+      { ...mixed, selectedStart: 3, selectedEnd: 1 },
+      { ...mixed, selectedStart: undefined },
+      { ...mixed, selectedEnd: 2.5 },
+      { ...mixed, loggerSpan: undefined },
+      { ...mixed, loggerSpan: { start: 0, end: 1.5 } },
+      { ...mixed, messageSpan: { start: 2 } },
+      { ...mixed, messageSpan: { start: 2, end: 4 } },
+      {
+        ...mixed,
+        loggerSpan: { start: 1, end: 2 },
+        messageSpan: { start: 0, end: 1 },
+      },
+      { ...mixed, messageSpan: { start: 0, end: 2 }, classSpans: [cause] },
+      { ...mixed, classSpans: [{ ...primary, end: 0 }] },
+      { ...mixed, classSpans: [{ ...cause, kind: "unknown" }] },
+      { ...mixed, classSpans: [primary, { ...cause, kind: "primary" }] },
+      { ...mixed, classSpans: [{ ...primary, kind: "cause" }, cause] },
+      {
+        ...mixed,
+        classSpans: [
+          { ...primary, kind: "cause" },
+          { ...cause, kind: "primary" },
+        ],
+      },
+      { ...mixed, classSpans: [{ ...primary, end: 2 }, cause] },
     ]) {
       expectSourceLoading(true);
       await act(async () => reply.resolve(invalid));
@@ -627,7 +665,66 @@ describe("desktop investigation", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByLabelText("日志原文")).toHaveFocus();
     expect(
+      screen.getByLabelText("日志原文").querySelector("mark"),
+    ).toHaveTextContent("A");
+    expect(
       screen.getByText("本段字节 [9007199254740994, 9007199254740995)"),
+    ).toBeVisible();
+  });
+
+  it("rejects representative annotations on the last sample and retries without changing scope or mode", async () => {
+    const span = { start: 0, end: 1 };
+    const valid = {
+      ...evidence,
+      start: "12",
+      sampleStart: "12",
+      sampleEnd: "13",
+      bytes: [66, 67],
+      previous: true,
+    };
+    let reply = deferred<unknown>();
+    const invoke = await openScopedSample(({ sample }) =>
+      sample === "first" ? { ...evidence, loggerSpan: span } : reply.promise,
+    );
+    expect(
+      screen.getByLabelText("日志原文").querySelector("mark [data-logger]"),
+    ).toHaveTextContent("A");
+    invoke.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+    const last = screen.getByRole("button", { name: "末个样本" });
+    last.focus();
+    fireEvent.click(last);
+    const request = [
+      "source_page",
+      { id: doc.id, index: group.index, sample: "last", page: 0 },
+    ];
+    for (const annotation of [
+      { loggerSpan: span },
+      { messageSpan: span },
+      { classSpans: [{ ...span, kind: "cause" }] },
+    ]) {
+      expectSourceLoading(true);
+      await act(async () => reply.resolve({ ...valid, ...annotation }));
+      expectSourceLoading(false);
+      expect(screen.queryByLabelText("日志原文")).toBeNull();
+      expect(last).toHaveAttribute("aria-pressed", "true");
+      expect(invoke.mock.calls).toEqual([request]);
+      invoke.mockClear();
+      reply = deferred<unknown>();
+      const retry = screen.getByRole("button", { name: "重试读取原文" });
+      retry.focus();
+      fireEvent.click(retry);
+    }
+    await act(async () => reply.resolve(valid));
+    expect(invoke.mock.calls).toEqual([request]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    const pane = screen.getByLabelText("日志原文");
+    expect(pane).toHaveFocus();
+    expect(pane.textContent).toBe("42 43");
+    expect(pane.querySelector("mark")?.textContent).toBe("42");
+    expect(screen.getByText("样本 1 字节 · 上下文 1 字节")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: /^1970-01-01 00:01/, pressed: true }),
     ).toBeVisible();
   });
 
@@ -817,6 +914,7 @@ describe("desktop investigation", () => {
     const invoke = await openScopedSample(({ page }) => ({
       ...evidence,
       start: page === 1 ? "8192" : "0",
+      selectedEnd: page === 1 ? 0 : 1,
       previous: page === 1,
       next: page === 0,
     }));
@@ -987,6 +1085,7 @@ describe("desktop investigation", () => {
     "keeps the preceding context edge only for its own retry (%s)",
     async (action) => {
       const pending = deferred<unknown>();
+      const first = { ...evidence, sampleStart: "8192", sampleEnd: "8193" };
       let attempts = 0;
       const invoke = await openScopedSample(({ page, sample }) => {
         if (sample === "last") return { ...evidence, bytes: [76] };
@@ -994,7 +1093,7 @@ describe("desktop investigation", () => {
           if (++attempts === 1) throw temporary;
           return pending.promise;
         }
-        return { ...evidence, previous: true, start: "8192" };
+        return { ...first, previous: true, start: first.sampleStart };
       });
       const height = vi
         .spyOn(HTMLPreElement.prototype, "scrollHeight", "get")
@@ -1014,7 +1113,9 @@ describe("desktop investigation", () => {
         const last = screen.getByRole("button", { name: "末个样本" });
         if (action !== "retry") last.focus();
         if (action === "replace") fireEvent.click(last);
-        await act(async () => pending.resolve({ ...evidence, bytes: [80] }));
+        await act(async () =>
+          pending.resolve({ ...first, bytes: [80], selectedStart: 1 }),
+        );
         const pane = await screen.findByLabelText("日志原文");
         expectSourceLoading(false);
         expect(action === "retry" ? pane : last).toHaveFocus();
@@ -1406,6 +1507,7 @@ describe("desktop investigation", () => {
         return {
           ...evidence,
           bytes: [67, 58],
+          sampleEnd: "2",
           selectedEnd: 2,
           classSpans: [{ kind: "cause", start: 0, end: 1 }],
         };
@@ -6240,6 +6342,24 @@ describe("desktop investigation", () => {
       { page, evidence: { ...valid.evidence, sampleEnd: "8191" } },
       { page, evidence: { ...valid.evidence, classSpans: [null] } },
       { page, evidence: { ...valid.evidence, invalidUtf8: 8195 } },
+      { page, evidence: { ...valid.evidence, selectedEnd: 1 } },
+      {
+        page,
+        evidence: {
+          ...valid.evidence,
+          messageSpan: { start: 0, end: 1 },
+        },
+      },
+      {
+        page: -1,
+        evidence: {
+          ...first,
+          start: offset,
+          sampleStart: String(size - 1n),
+          sampleEnd: String(size),
+          selectedEnd: 0, // Before the sample, both indices must be at page end.
+        },
+      },
       located(start, [65]), // The requested byte is the exclusive end.
       located(String(size - 1n), [65]),
       located("0" + start, [65, 66]),
@@ -6273,6 +6393,8 @@ describe("desktop investigation", () => {
       "f0 9f 98 80 " + "41 ".repeat(8188) + "00 42 ff",
     );
     expect(pane.querySelector("[data-byte-target]")).toHaveTextContent("42");
+    expect(pane.querySelector("mark")?.textContent).toBe("");
+    expect(screen.getByText(`字节 ${offset} · 样本外`)).toBeVisible();
     expect(resultRows("故障模式列表")[0]).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -6693,6 +6815,7 @@ describe("desktop investigation", () => {
     const long = {
       ...evidence,
       sampleEndPage: 12,
+      sampleEnd: String(12 * 8192 + 1),
       continuesNextLine: true,
       sampleMinute: minute(60),
       sampleMinuteCount: "1",
@@ -6746,6 +6869,7 @@ describe("desktop investigation", () => {
       retired.resolve({
         ...long,
         bytes: [255, 13],
+        selectedEnd: 2,
         invalidUtf8: 0,
         endsWithSplitCrlf: true,
       }),
@@ -6815,7 +6939,11 @@ describe("desktop investigation", () => {
           ...evidence,
           previous: true,
           sampleEndPage: 12,
+          sampleStart: "8192",
+          sampleEnd: String(13 * 8192 + 1),
           start: String(8192 * (page + 1)),
+          selectedStart: page < 0 ? 1 : 0,
+          selectedEnd: page > 12 ? 0 : 1,
         };
         if (page === 12) {
           if (fail) {
@@ -8439,7 +8567,7 @@ describe("desktop investigation", () => {
         };
       if (cmd === "source_page")
         return args.page
-          ? { ...evidence, start: "8192", bytes: [255] }
+          ? { ...evidence, start: "8192", bytes: [255], selectedEnd: 0 }
           : evidence;
     });
     render(<App />);
@@ -14264,6 +14392,8 @@ describe("desktop investigation", () => {
             sampleMinute: minute(-60),
             sampleMinuteCount: "1",
             sampleTime: "1969-12-31 23:59:59.450",
+            loggerSpan: null,
+            messageSpan: null,
             classSpans: [],
             firstLine: "21",
             lastLine: "23",
