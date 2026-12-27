@@ -716,13 +716,7 @@ function Neighbors({
   );
 }
 
-// Align each list independently. Only scroll the window while focus
-// remains at the jump target or the controls that initiated the step.
-function revealRow(
-  row: HTMLButtonElement | null,
-  origin?: MinuteOrigin,
-  pointerPeak?: HTMLButtonElement | null,
-) {
+function alignRowInList(row: HTMLButtonElement | null) {
   const list = row?.parentElement;
   if (!row || !list) return;
   if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop;
@@ -731,6 +725,18 @@ function revealRow(
     list.scrollTop + list.clientHeight
   )
     list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight;
+  return list;
+}
+
+// Only scroll the window while focus remains at the jump target or the
+// controls that initiated the step.
+function revealRow(
+  row: HTMLButtonElement | null,
+  origin?: MinuteOrigin,
+  pointerPeak?: HTMLButtonElement | null,
+) {
+  const list = alignRowInList(row);
+  if (!row || !list) return;
   const panel = list.closest(".panel");
   if (origin === "reader") {
     // The heading and row can be more than a window apart. Scroll only
@@ -1479,6 +1485,7 @@ function PatternPanel({
     position: TimelinePosition;
     leader: FrequentPattern;
     total: number;
+    leftHeading?: boolean;
   } | null>(null);
   const res = useRead(
     useCallback(
@@ -1528,8 +1535,10 @@ function PatternPanel({
     if (
       group?.index === target.leader.index &&
       document.activeElement === heading.current
-    )
-      focusAndReveal(selectedRow.current);
+    ) {
+      if (target.leftHeading) alignRowInList(selectedRow.current);
+      else focusAndReveal(selectedRow.current);
+    }
   }, [position, page, data, group, choose, heading, selectedRow]);
   function locateFrequent() {
     if (!frequent || !data) return;
@@ -1552,7 +1561,15 @@ function PatternPanel({
     <section className="panel patterns">
       <header>
         <div>
-          <h2 tabIndex={-1} ref={heading} onBlur={turn.leaveHeading}>
+          <h2
+            tabIndex={-1}
+            ref={heading}
+            onBlur={() => {
+              turn.leaveHeading();
+              // The leader selection outlives the page turn that fetched it.
+              if (pending.current) pending.current.leftHeading = true;
+            }}
+          >
             故障模式
           </h2>
           <p>{bucket === null ? "整个文件" : stamp(bucket) + " 起的一分钟"}</p>
@@ -1700,12 +1717,13 @@ function PatternPanel({
           error={res.error}
           retryButton={turn.retryButton}
           waiting={turn.waiting}
-          retry={(event) =>
+          retry={(event) => {
+            if (pending.current) pending.current.leftHeading = false;
             turn.retry(
               pending.current ? "frequent" : "entry",
               event.detail === 0,
-            )
-          }
+            );
+          }}
         />
       )}
       <GroupingDetails doc={doc} />

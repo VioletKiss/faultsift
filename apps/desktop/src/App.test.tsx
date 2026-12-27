@@ -11544,6 +11544,78 @@ describe("desktop investigation", () => {
     ]);
   });
 
+  it.each([
+    ["file", "jump"],
+    ["minute", "jump"],
+    ["file", "retry"],
+    ["minute", "retry"],
+    ["file", "recover"],
+    ["minute", "recover"],
+  ])(
+    "respects heading re-entry during a delayed %s leader jump (%s)",
+    async (scope, action) => {
+      const file = scope === "file";
+      const bucket = file ? null : 120;
+      const index = file ? 81 : 79;
+      const page = file ? 4 : 2;
+      const late = deferred<void>();
+      const failure = deferred<void>();
+      const read = vi.fn(() => late.promise);
+      if (action !== "jump")
+        read.mockImplementationOnce(async () => {
+          await failure.promise;
+          throw temporary;
+        });
+      const invoke = await openFrequencyFixture(
+        read,
+        file ? { index, page, count: "9007199254741001", tied: false } : null,
+      );
+      if (!file) fireEvent.click(resultRows("时间线分钟")[1]);
+      const name = file ? /定位全文件最高频/ : /定位最高频/;
+      const jump = await screen.findByRole("button", { name });
+      const heading = screen.getByRole("heading", { name: "故障模式" });
+      const before = invoke.mock.calls.length;
+      jump.focus();
+      fireEvent.click(jump);
+      const recover = action === "recover";
+      if (action !== "jump") {
+        const reveal = recover && reenterList(heading);
+        await act(async () => failure.resolve());
+        const retry = screen.getByRole("button", { name: "重试读取故障模式" });
+        if (reveal) {
+          expect(heading).toHaveFocus();
+          expect(reveal).not.toHaveBeenCalled();
+          retry.focus();
+        } else expect(retry).toHaveFocus();
+        fireEvent.click(retry);
+      }
+      const reveal = !recover && reenterList(heading);
+      await act(async () => late.resolve());
+      const source = screen.getByLabelText("日志原文");
+      const row = screen.getByRole("button", {
+        name: file ? /untimed.Worker/ : /payments.Worker/,
+        pressed: true,
+      });
+      expect(tabStops(resultRows("故障模式列表"))).toEqual([-1, 0]);
+      expect(recover ? row : heading).toHaveFocus();
+      if (reveal) expect(reveal).not.toHaveBeenCalled();
+      const again = screen.getByRole("button", { name });
+      act(() => again.focus());
+      fireEvent.click(again);
+      expect(row).toHaveFocus();
+      expect(screen.getByLabelText("日志原文")).toBe(source);
+      const id = doc.id;
+      const request = ["pattern_page", { id, page, bucket }];
+      expect(invoke.mock.calls.slice(before)).toEqual([
+        request,
+        ...(action === "jump" ? [] : [request]),
+        ...(file ? [] : [["pattern_neighbors", { id, index, bucket }]]),
+        ["pattern_activity", { id, index }],
+        ["source_page", { id, index, sample: "first", page: 0 }],
+      ]);
+    },
+  );
+
   it.each(["leader", "number", "superseded"])(
     "does not take focus from a different minute after a delayed direct jump failure (%s)",
     async (action) => {
