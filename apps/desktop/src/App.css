@@ -1153,6 +1153,12 @@ html:has(.patterns) {
 .reader-title h2 {
   scroll-margin-top: 16px;
 }
+.reader-title button:disabled {
+  opacity: 1;
+  color: var(--muted);
+  background: #f3f6fa;
+  border-color: transparent;
+}
 .reader-title kbd {
   margin-left: 3px;
   padding: 0 4px;
@@ -1172,6 +1178,9 @@ html:has(.patterns) {
   display: flex;
   flex-shrink: 0;
   gap: 3px;
+}
+.segmented button {
+  scroll-margin-block: 16px;
 }
 .activity {
   padding: 10px 16px;

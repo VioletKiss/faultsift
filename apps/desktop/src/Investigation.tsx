@@ -2999,6 +2999,14 @@ function SourcePanel({
   }
   const canRetry = res.error?.kind === "retryable";
   const loading = !data && !res.error;
+  // Long previews and exception details can push the read notice below the
+  // viewport. Keep its state visible at the existing keyboard entry point.
+  function shortcutLabel() {
+    if (loading) return "正在读取";
+    if (canRetry) return "跳到重试";
+    if (!data) return "读取失败";
+    return located ? "跳到标记" : "跳到原文";
+  }
   const space = loading ? reserved : undefined;
   const pageClass = data && !hex ? "text-page" : undefined;
   return (
@@ -3035,7 +3043,7 @@ function SourcePanel({
                   );
               }}
             >
-              {located ? "跳到标记" : canRetry ? "跳到重试" : "跳到原文"}
+              {shortcutLabel()}
             </button>
           </div>
           <p>

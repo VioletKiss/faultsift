@@ -554,6 +554,22 @@ describe("desktop investigation", () => {
     expect(current.textContent).toBe("41");
   });
 
+  function expectSourceShortcut(name: string, previous?: HTMLElement) {
+    const header = screen
+      .getByRole("heading", { name: "原文上下文" })
+      .closest("header")!;
+    const button = within(header).getByRole("button", { name });
+    if (previous) expect(button).toBe(previous);
+    expect(button).toHaveTextContent(name);
+    expect(
+      header.querySelector('[role="status"], [role="alert"], [aria-live]'),
+    ).toBeNull();
+    if (name === "正在读取" || name === "读取失败")
+      expect(button).toBeDisabled();
+    else expect(button).toBeEnabled();
+    return button;
+  }
+
   function expectSourceLoading(loading: boolean) {
     const pager = screen.getByRole("navigation", { name: "原文分页" });
     expect(pager).toHaveAttribute("aria-busy", String(loading));
@@ -1289,8 +1305,11 @@ describe("desktop investigation", () => {
     expect(pane.scrollTop).toBe(53);
     expect(pane.querySelector("[data-byte-target]")).toHaveTextContent("41");
     expect(byteField()).toHaveValue("5");
+    const skip = expectSourceShortcut("跳到标记");
     fireEvent.click(screen.getByRole("button", { name: "首个样本" }));
+    expectSourceShortcut("正在读取", skip);
     const first = await screen.findByLabelText("日志原文");
+    expectSourceShortcut("跳到原文", skip);
     expect(first.querySelector("[data-byte-target]")).toBeNull();
     expect(byteField()).toHaveValue("");
     expect(invoke.mock.calls).toEqual([
@@ -8519,23 +8538,30 @@ describe("desktop investigation", () => {
       return late.promise;
     });
     const before = invoke.mock.calls.length;
+    const skip = expectSourceShortcut("跳到原文");
     fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+    expectSourceShortcut("正在读取", skip);
     const retry = await screen.findByRole("button", { name: "重试读取原文" });
-    const skip = screen.getByRole("button", { name: "跳到重试" });
+    expectSourceShortcut("跳到重试", skip);
     skip.focus();
     fireEvent.click(skip);
     expect(retry).toHaveFocus();
     expectFreshEnter(retry);
     expect(reads).toBe(1);
     fireEvent.click(retry);
-    expect(screen.getByRole("button", { name: "跳到原文" })).toBeDisabled();
+    expectSourceShortcut("正在读取", skip);
     const last = screen.getByRole("button", { name: "末个样本" });
     last.focus();
     fireEvent.click(last);
+    expectSourceShortcut("正在读取", skip);
+    expectSourceLoading(true);
     await screen.findByText("无法读取");
+    expectSourceLoading(false);
+    expect(screen.getByRole("alert")).toHaveTextContent("原文读取失败");
+    expectSourceShortcut("读取失败", skip);
     await act(async () => late.resolve(evidence));
     expect(last).toHaveFocus();
-    expect(screen.getByRole("button", { name: "跳到原文" })).toBeDisabled();
+    expectSourceShortcut("读取失败", skip);
     expect(screen.queryByRole("button", { name: "跳到重试" })).toBeNull();
     expect(screen.queryByLabelText("日志原文")).toBeNull();
     expect(invoke).toHaveBeenCalledTimes(before + 3);
@@ -8659,7 +8685,9 @@ describe("desktop investigation", () => {
           return destination;
         },
       );
+      const skip = expectSourceShortcut("跳到原文");
       locateByte("8193");
+      expectSourceShortcut("正在读取", skip);
       const heading = screen.getByRole("heading", { name: "原文上下文" });
       if (outcome === "file alert") {
         invoke.mockResolvedValueOnce(undefined).mockRejectedValueOnce(changed);
@@ -8674,11 +8702,13 @@ describe("desktop investigation", () => {
       expect(heading).toHaveFocus();
       expect(invoke).toHaveBeenCalledTimes(before);
       if (outcome === "failure") {
-        fireEvent.click(screen.getByRole("button", { name: "跳到重试" }));
+        expectSourceShortcut("跳到重试", skip);
+        fireEvent.click(skip);
         const retry = screen.getByRole("button", { name: "重试读取原文" });
         expect(retry).toHaveFocus();
         expect(invoke).toHaveBeenCalledTimes(before);
         fireEvent.click(retry);
+        expectSourceShortcut("正在读取", skip);
         await screen.findByLabelText("日志原文");
         expect(invoke.mock.calls.slice(before)).toEqual([
           [
@@ -8690,6 +8720,7 @@ describe("desktop investigation", () => {
         fireEvent.click(screen.getByRole("button", { name: "跳到标记" }));
         expect(invoke).toHaveBeenCalledTimes(before);
       }
+      expectSourceShortcut("跳到标记", skip);
       const pane = screen.getByLabelText("日志原文");
       expect(pane).toHaveFocus();
       expect(pane.querySelector("[data-byte-target]")).toHaveTextContent("43");
@@ -8817,14 +8848,16 @@ describe("desktop investigation", () => {
     const reader = () => screen.getByRole("heading", { name: "原文上下文" });
     expect(reader()).toHaveFocus();
     expect(screen.queryByLabelText("日志原文")).toBeNull();
-    expect(screen.getByRole("button", { name: "跳到原文" })).toBeDisabled();
+    const skip = expectSourceShortcut("正在读取");
+    expectSourceLoading(true);
     expect(view).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "返回所选模式" }));
     expect(first).toHaveFocus();
     await act(async () => pending.resolve(evidence));
     expect(first).toHaveFocus();
     expect(screen.getByLabelText("日志原文")).toHaveTextContent("A");
-    expect(screen.getByRole("button", { name: "跳到原文" })).toBeEnabled();
+    expectSourceShortcut("跳到原文", skip);
+    expectSourceLoading(false);
 
     act(() => second.focus());
     fireEvent.click(second);
