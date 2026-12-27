@@ -2405,6 +2405,7 @@ describe("desktop investigation", () => {
           rows: [0, 60].map((start) => ({
             ...timeline.rows[0],
             start,
+            patterns: start === 0 ? "1" : String(rows.length),
             groups: start === 0 ? 1 : rows.length,
           })),
         };
@@ -9107,6 +9108,84 @@ describe("desktop investigation", () => {
     },
   );
 
+  it("checks the latest peak when two jumps share an in-flight timeline page", async () => {
+    const pending = deferred<unknown>();
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log")
+        return {
+          ...doc,
+          errorPeak: { start: 1200, count: "2", page: 1 },
+          warnPeak: { start: 1800, count: "3", page: 1 },
+        };
+      if (cmd === "timeline_page")
+        return args.page === 0 ? { ...timeline, total: 18 } : pending.promise;
+      if (cmd === "pattern_page") return patterns;
+    });
+    render(<App />);
+    openFile();
+    await screen.findByRole("toolbar", { name: "时间线分钟" });
+    fireEvent.click(screen.getByRole("button", { name: /定位 ERROR 峰值/ }));
+    const warn = screen.getByRole("button", { name: /定位 WARN 峰值/ });
+    warn.focus();
+    fireEvent.click(warn);
+    const first = {
+      ...timeline.rows[0],
+      start: 1200,
+      previous: 960,
+      error: "2",
+    };
+    await act(async () => pending.resolve({ total: 18, rows: [first] }));
+    const retry = screen.getByRole("button", { name: "重试读取时间线" });
+    expect(warn).toHaveFocus();
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "timeline_page"),
+    ).toHaveLength(2);
+    invoke.mockClear().mockResolvedValueOnce({
+      total: 18,
+      rows: [
+        first,
+        { ...timeline.rows[0], start: 1800, previous: 1200, warn: "3" },
+      ],
+    });
+    fireEvent.click(retry);
+    const selected = await screen.findByRole("button", {
+      name: /^1970-01-01 00:30/,
+      pressed: true,
+    });
+    expect(selected).toHaveFocus();
+    expect(invoke.mock.calls).toEqual([
+      ["timeline_page", { id: doc.id, page: 1 }],
+    ]);
+  });
+
+  it("retries a missing located minute on the loaded page without repeating the lookup or patterns", async () => {
+    const { submit, requests, invoke } = await openLocator(() =>
+      hit({ start: 0, page: 0 }),
+    );
+    submit("1970-01-01 00:00");
+    const retry = await screen.findByRole("button", { name: "重试读取时间线" });
+    expect(retry).toHaveFocus();
+    expect(screen.queryByRole("toolbar", { name: "时间线分钟" })).toBeNull();
+    expect(requests("timeline_page")).toHaveLength(1);
+    expect(requests("pattern_page").map((a) => a.bucket)).toEqual([null, 0]);
+    invoke.mockClear().mockResolvedValueOnce({
+      total: 34,
+      rows: [
+        { ...timeline.rows[0], start: -60, previous: null },
+        { ...timeline.rows[0], start: 0, previous: -60 },
+      ],
+    });
+    fireEvent.click(retry);
+    const target = await screen.findByRole("button", {
+      name: /^1970-01-01 00:00/,
+      pressed: true,
+    });
+    expect(target).toHaveFocus();
+    expect(invoke.mock.calls).toEqual([
+      ["timeline_page", { id: doc.id, page: 0 }],
+    ]);
+  });
+
   it("guards a completed minute lookup and its gap options against held Enter", async () => {
     const { field, submit, requests } = await openLocator(() => ({
       exact: null,
@@ -10338,6 +10417,59 @@ describe("desktop investigation", () => {
     },
   );
 
+  it("retries unusable initial timeline pages only on request", async () => {
+    let reply = deferred<unknown>();
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") return reply.promise;
+      if (cmd === "pattern_page") return patterns;
+    });
+    render(<App />);
+    openFile();
+    const pattern = await screen.findByRole("button", {
+      name: /orders.Service/,
+    });
+    const request = ["timeline_page", { id: doc.id, page: 0 }];
+    const row = { ...timeline.rows[0], previous: null };
+    for (const invalid of [
+      null,
+      { ...timeline, total: 100_001 },
+      {
+        total: 17,
+        rows: Array.from({ length: 17 }, (_, i) => ({ ...row, start: i * 60 })),
+      },
+      { total: 2, rows: [row, row] },
+      { total: 1, rows: [{ ...row, start: Number.MAX_SAFE_INTEGER }] },
+      { total: 1, rows: [{ ...row, start: 61 }] },
+      { total: 1, rows: [{ ...row, previous: 0 }] },
+      { total: 1, rows: [{ ...row, previous: row.start }] },
+      { total: 2, rows: [row, { ...row, start: 180, previous: 120 }] },
+      { total: 1, rows: [{ ...row, groups: 16_385 }] },
+      { total: 1, rows: [{ ...row, groups: 2 }] },
+      { total: 1, rows: [{ ...row, warn: "-1" }] },
+      { total: 1, rows: [{ ...row, error: "1.5" }] },
+      { total: 1, rows: [{ ...row, patterns: "18446744073709551616" }] },
+    ]) {
+      await act(async () => reply.resolve(invalid));
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent("未能确认时间线页内容，请重试。");
+      expect(pattern).toBeEnabled();
+      expect(screen.queryByRole("toolbar", { name: "时间线分钟" })).toBeNull();
+      expect(
+        invoke.mock.calls.filter(([cmd]) => cmd === "timeline_page"),
+      ).toEqual([request]);
+      invoke.mockClear();
+      reply = deferred<unknown>();
+      fireEvent.click(
+        within(alert).getByRole("button", { name: "重试读取时间线" }),
+      );
+    }
+    await act(async () => reply.resolve(timeline));
+    expect(resultRows("时间线分钟")[0]).toHaveFocus();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(invoke.mock.calls).toEqual([request]);
+  });
+
   it("retries unusable initial pattern pages only on request", async () => {
     let reply = deferred<unknown>();
     const invoke = bridge((cmd) => {
@@ -10653,7 +10785,13 @@ describe("desktop investigation", () => {
           if (++attempts === 1) throw temporary;
           return page(3600, 3300);
         }
-        return page(120, 0);
+        return {
+          total: 33,
+          rows: [
+            { ...timeline.rows[0], start: 0, previous: null },
+            { ...timeline.rows[0], start: 120, previous: 0 },
+          ],
+        };
       }
       if (cmd === "pattern_page") return patterns;
     });

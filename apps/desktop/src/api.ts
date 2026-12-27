@@ -228,8 +228,27 @@ export function call<K extends keyof Commands>(
 }
 
 export const patternPageSize = 20;
+export const timelinePageSize = 16;
 // ADR 0008 bounds both the list and the global identifiers in scoped rows.
 const patternLimit = 16_384;
+
+function boundedPage(
+  data: Page<unknown>,
+  page: number,
+  size: number,
+  limit: number,
+) {
+  if (!Array.isArray(data?.rows)) return false;
+  const { total, rows } = data;
+  return (
+    Number.isInteger(total) &&
+    total >= 0 &&
+    total <= limit &&
+    rows.length <= size &&
+    page * size + rows.length <= total &&
+    (rows.length === 0) === (total === 0)
+  );
+}
 
 function groupIndex(index: number) {
   return Number.isInteger(index) && index >= 0 && index < patternLimit;
@@ -259,14 +278,10 @@ function usablePatterns(
   { page, bucket }: Commands["pattern_page"][0],
   leader: FrequentPattern | null,
 ) {
-  if (!Array.isArray(data?.rows)) return false;
+  if (!boundedPage(data, page, patternPageSize, patternLimit)) return false;
   const { rows, total } = data;
-  if (!Number.isInteger(total) || total < 0 || total > patternLimit)
-    return false;
   const start = page * patternPageSize;
   const end = Math.min(total, start + patternPageSize);
-  if (start + rows.length > end || (rows.length === 0) !== (total === 0))
-    return false;
 
   // Only the whole-file page uses global identifiers as row positions.
   // A minute contains a sparse subsequence of those identifiers.
@@ -321,14 +336,67 @@ export async function readPatternPage(
   return data;
 }
 
-function byteOffset(value: unknown) {
+function unsignedU64(value: unknown) {
   return value === "0" ? 0n : positiveU64(value);
+}
+
+export const timelinePageFailure = {
+  kind: "retryable",
+  message: "未能确认时间线页内容，请重试。",
+} satisfies DesktopFailure;
+
+function minuteStart(value: number) {
+  return (
+    Number.isSafeInteger(value) &&
+    value % 60 === 0 &&
+    Number.isFinite(new Date(value * 1000).getTime())
+  );
+}
+
+function usableBucket(row: Bucket, prior: number | null) {
+  if (!minuteStart(row?.start) || (prior !== null && row.start <= prior))
+    return false;
+  // The first row can describe a gap from the preceding page.
+  const { previous, groups } = row;
+  if (
+    previous != null &&
+    (!minuteStart(previous) ||
+      previous >= row.start ||
+      (prior !== null && previous !== prior))
+  )
+    return false;
+  const patterns = unsignedU64(row.patterns);
+  return (
+    unsignedU64(row.warn) !== null &&
+    unsignedU64(row.error) !== null &&
+    patterns !== null &&
+    (row.warn !== "0" || row.error !== "0" || patterns > 0n) &&
+    Number.isInteger(groups) &&
+    groups >= 0 &&
+    groups <= patternLimit &&
+    groups <= patterns &&
+    (groups === 0) === (patterns === 0n)
+  );
+}
+
+export async function readTimelinePage(args: Commands["timeline_page"][0]) {
+  const data = await call("timeline_page", args);
+  if (!boundedPage(data, args.page, timelinePageSize, 100_000))
+    throw timelinePageFailure;
+  if (args.page === 0 && data.rows[0]?.previous != null)
+    throw timelinePageFailure;
+  let prior: number | null = null;
+  for (const row of data.rows) {
+    if (!usableBucket(row, prior)) throw timelinePageFailure;
+    prior = row.start;
+  }
+  return data;
 }
 
 // The host chooses the signed page. UTF-8 alignment can shift the start
 // back by up to three bytes, so check the returned interval directly.
 function usablePage(data: Evidence, size: string, offset?: string) {
-  const start = byteOffset(data?.start);
+  const start = unsignedU64(data?.start);
   const limit = positiveU64(size);
   if (start === null || limit === null) return false;
   const { bytes, invalidUtf8 } = data;
@@ -337,13 +405,13 @@ function usablePage(data: Evidence, size: string, offset?: string) {
   const end = start + BigInt(bytes.length);
   if (end > limit) return false;
   if (offset !== undefined) {
-    const target = byteOffset(offset);
+    const target = unsignedU64(offset);
     if (target === null || target < start || target >= end) return false;
   }
   // Rendering also consumes both sample edges, at most two exception
   // spans (primary and cause), and the first invalid byte directly.
-  const first = byteOffset(data.sampleStart);
-  const after = byteOffset(data.sampleEnd);
+  const first = unsignedU64(data.sampleStart);
+  const after = unsignedU64(data.sampleEnd);
   if (
     first === null ||
     after === null ||

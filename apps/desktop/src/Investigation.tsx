@@ -20,6 +20,9 @@ import {
   patternPageSize,
   readPatternPage,
   readSource,
+  readTimelinePage,
+  timelinePageFailure,
+  timelinePageSize,
   type ActivityMinute,
   type Bucket,
   type ClassKind,
@@ -719,7 +722,6 @@ function UntimedDetails({ doc }: { doc: Summary }) {
     </details>
   );
 }
-const timelinePageSize = 16;
 
 function timelineMaximum(doc: Summary, rows: Bucket[], pageOnly: boolean) {
   let max = 0n;
@@ -781,13 +783,22 @@ function TimelinePanel({
 }) {
   const { page, bucket: selected } = position;
   const [pageScale, setPageScale] = useState(false);
-  const res = useRead(
-    useCallback(
-      () => call("timeline_page", { id: doc.id, page }),
-      [doc.id, page],
-    ),
+  const read = useRead(
+    useCallback(() => readTimelinePage({ id: doc.id, page }), [doc.id, page]),
     invalidate,
   );
+  // The selected minute can change while the same page is loading or
+  // already visible. Check the current target without reissuing the read.
+  const missingMinute = useMemo(
+    () =>
+      selected !== null &&
+      read.data &&
+      !read.data.rows.some((row) => row.start === selected),
+    [read.data, selected],
+  );
+  const res = missingMinute
+    ? { ...read, data: undefined, error: timelinePageFailure }
+    : read;
   const data = res.data;
   const turn = usePageTurn(heading, page, selected, res);
   // A scope change can clear locator feedback above the list. The
