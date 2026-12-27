@@ -12471,6 +12471,95 @@ describe("desktop investigation", () => {
     },
   );
 
+  it.each([
+    ["file", "jump", "hidden"],
+    ["minute", "retry", "covered"],
+    ["minute", "jump", "failure"],
+    ["file", "retry", "failure"],
+    ["minute", "jump", "partial"],
+    ["file", "jump", "offscreen start"],
+    ["minute", "retry", "offscreen start"],
+  ])(
+    "respects scrolling during a delayed %s leader %s (%s)",
+    async (scope, action, outcome) => {
+      const file = scope === "file";
+      const late = deferred<void>();
+      const read = vi.fn(() => Promise.resolve());
+      if (action === "retry") read.mockRejectedValueOnce(temporary);
+      const failed = outcome === "failure";
+      read.mockImplementationOnce(async () => {
+        await late.promise;
+        if (failed) throw temporary;
+      });
+      const invoke = await openFrequencyFixture(
+        read,
+        file
+          ? { index: 81, page: 4, count: "9007199254741001", tied: false }
+          : null,
+      );
+      if (!file) fireEvent.click(resultRows("时间线分钟")[1]);
+      let button = await screen.findByRole("button", { name: /最高频/ });
+      const heading = screen.getByRole("heading", { name: "故障模式" });
+      const placeHeading = (bottom: number) => {
+        heading.getBoundingClientRect = () =>
+          new DOMRect(0, bottom - 20, 200, 20);
+      };
+      const retry = () =>
+        screen.getByRole("button", { name: "重试读取故障模式" });
+      const partial = outcome === "partial";
+      if (partial || outcome === "covered")
+        await startTimelineReplacement(invoke);
+      const offscreen = outcome === "offscreen start";
+      if (action === "retry") {
+        // A new attempt must sample its own starting position.
+        placeHeading(offscreen ? 140 : 0);
+        await act(async () => fireEvent.click(button));
+        button = retry();
+        expect(button).toHaveFocus();
+      }
+      placeHeading(offscreen ? 0 : 140);
+      button.focus();
+      fireEvent.click(button, {
+        detail: offscreen || action === "retry" ? 1 : 0,
+      });
+      expect(heading).toHaveFocus();
+      placeHeading(partial ? 78 : outcome === "covered" ? 77 : 0);
+      const reveal = trackScroll();
+      const top = vi
+        .spyOn(HTMLElement.prototype, "offsetTop", "get")
+        .mockReturnValue(180);
+      onTestFinished(() => top.mockRestore());
+      await act(async () => late.resolve());
+      const stay = !offscreen && !partial;
+      if (stay) {
+        expect(heading).toHaveFocus();
+        expect(reveal).not.toHaveBeenCalled();
+      }
+      if (failed) {
+        expect(retry()).toBeEnabled();
+        placeHeading(140);
+        retry().focus();
+        await act(async () => fireEvent.click(retry()));
+      }
+      const row = screen.getByRole("button", {
+        name: file ? /untimed.Worker/ : /payments.Worker/,
+        pressed: true,
+      });
+      expect(tabStops(resultRows("故障模式列表"))).toEqual([-1, 0]);
+      if (stay && !failed) expect(row.parentElement!.scrollTop).toBe(180);
+      else expect(row).toHaveFocus();
+      const source = screen.getByLabelText("日志原文");
+      const calls = invoke.mock.calls.length;
+      fireEvent.click(screen.getByRole("button", { name: /最高频/ }));
+      expect(row).toHaveFocus();
+      expect(screen.getByLabelText("日志原文")).toBe(source);
+      expect(invoke).toHaveBeenCalledTimes(calls);
+      expect(read).toHaveBeenCalledTimes(
+        1 + Number(action === "retry") + Number(failed),
+      );
+    },
+  );
+
   it.each(["leader", "number", "superseded"])(
     "does not take focus from a different minute after a delayed direct jump failure (%s)",
     async (action) => {

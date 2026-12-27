@@ -70,6 +70,13 @@ type TimelinePosition = {
   origin?: MinuteOrigin;
   pendingHeight?: number;
 };
+type FrequencyJump = {
+  position: TimelinePosition;
+  leader: FrequentPattern;
+  total: number;
+  leftHeading?: boolean;
+  headingVisible?: boolean;
+};
 type ScopeLink = {
   control: Ref<HTMLButtonElement>;
   key: "ArrowRight" | "ArrowLeft";
@@ -317,6 +324,7 @@ function usePageTurn(
   bucket: number | null,
   result: { data?: unknown; error?: DesktopFailure; retry: () => void },
   restoreEntry = false,
+  frequency?: RefObject<FrequencyJump | null>,
 ) {
   const previous = useRef<HTMLButtonElement>(null);
   const next = useRef<HTMLButtonElement>(null);
@@ -344,7 +352,10 @@ function usePageTurn(
     const target = pending.current;
     if (!target) return;
     const current = target.page === page && target.bucket === bucket;
+    const jump = frequency?.current;
     if (current && !data && !error) {
+      // A visible pointer action can start with its heading offscreen.
+      if (jump) jump.headingVisible = inViewport(heading.current);
       const space = waiting.current;
       if (!space || target.pointerHeight === undefined) return;
       // Keep the notice in the space vacated by the list or failure.
@@ -362,6 +373,13 @@ function usePageTurn(
       !current ||
       (target.destination === "minute" && !inViewport(heading.current))
     ) {
+      pending.current = null;
+      return;
+    }
+    if (jump?.headingVisible && !inViewport(heading.current)) {
+      // The leader is selected in a later render. Retire both focus
+      // transfers without cancelling that selection or a fresh retry.
+      jump.leftHeading = true;
       pending.current = null;
       return;
     }
@@ -393,7 +411,7 @@ function usePageTurn(
       recoveredArrow.current = button;
       return clearRecovery;
     }
-  }, [heading, page, bucket, data, error, restoreEntry]);
+  }, [heading, page, bucket, data, error, restoreEntry, frequency]);
   function clearRecovery() {
     recoveredArrow.current = null;
   }
@@ -1577,12 +1595,7 @@ function PatternPanel({
   viewSource: (g: Group) => void;
 }) {
   const { bucket } = position;
-  const pending = useRef<{
-    position: TimelinePosition;
-    leader: FrequentPattern;
-    total: number;
-    leftHeading?: boolean;
-  } | null>(null);
+  const pending = useRef<FrequencyJump | null>(null);
   // Capture the selection for each actual read. Selecting a row on an
   // already loaded page must neither refetch it nor revive a rejected page.
   const retained = useRef(group);
@@ -1606,7 +1619,7 @@ function PatternPanel({
   const hints = useMemo(() => exceptionHints(data?.rows ?? []), [data]);
   // 回到全文件 preserves the group. Ordinary page and scope changes clear it.
   const restoreEntry = bucket === null && group !== null;
-  const turn = usePageTurn(heading, page, bucket, res, restoreEntry);
+  const turn = usePageTurn(heading, page, bucket, res, restoreEntry, pending);
   const frequent =
     data && (bucket === null ? doc.globalMostFrequent : data.mostFrequent);
   const scope = bucket === null ? "全文件" : "本分钟";
