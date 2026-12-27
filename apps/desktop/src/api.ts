@@ -84,7 +84,7 @@ export type Summary = {
   globalMostFrequent: FrequentPattern | null;
 };
 export type Page<T> = { rows: T[]; total: number };
-type FrequentPattern = {
+export type FrequentPattern = {
   index: number;
   page: number;
   count: string;
@@ -225,6 +225,100 @@ export function call<K extends keyof Commands>(
       message: "请从 FaultSift 桌面应用打开本地日志。",
     });
   return host.core.invoke<Commands[K][1]>(name, args);
+}
+
+export const patternPageSize = 20;
+// ADR 0008 bounds both the list and the global identifiers in scoped rows.
+const patternLimit = 16_384;
+
+function groupIndex(index: number) {
+  return Number.isInteger(index) && index >= 0 && index < patternLimit;
+}
+
+function usableGroup(row: Group) {
+  const count = positiveU64(row?.count);
+  const global = positiveU64(row?.global);
+  return (
+    count !== null &&
+    global !== null &&
+    count <= global &&
+    groupIndex(row.index) &&
+    typeof row.logger === "string" &&
+    typeof row.message === "string" &&
+    (row.firstMinute === null ||
+      (Number.isSafeInteger(row.firstMinute) &&
+        Number.isFinite(new Date(row.firstMinute * 1000).getTime()))) &&
+    (!row.exception?.primary ||
+      typeof row.exception.primary.name === "string") &&
+    (!row.exception?.cause || typeof row.exception.cause.name === "string")
+  );
+}
+
+function usablePatterns(
+  data: Commands["pattern_page"][1],
+  { page, bucket }: Commands["pattern_page"][0],
+  leader: FrequentPattern | null,
+) {
+  if (!Array.isArray(data?.rows)) return false;
+  const { rows, total } = data;
+  if (!Number.isInteger(total) || total < 0 || total > patternLimit)
+    return false;
+  const start = page * patternPageSize;
+  const end = Math.min(total, start + patternPageSize);
+  if (start + rows.length > end || (rows.length === 0) !== (total === 0))
+    return false;
+
+  // Only the whole-file page uses global identifiers as row positions.
+  // A minute contains a sparse subsequence of those identifiers.
+  let previous = -1;
+  for (const row of rows) {
+    if (!usableGroup(row) || row.index <= previous) return false;
+    if (bucket === null && (row.index < start || row.index >= end))
+      return false;
+    previous = row.index;
+  }
+  if (leader == null) return true;
+  if (
+    total < 2 ||
+    !groupIndex(leader.index) ||
+    !Number.isSafeInteger(leader.page) ||
+    leader.page < 0 ||
+    leader.page * patternPageSize >= total ||
+    typeof leader.tied !== "boolean" ||
+    (positiveU64(leader.count) ?? 0n) < 2n
+  )
+    return false;
+  const row = rows.find((item) => item.index === leader.index);
+  if (page !== leader.page) return !row;
+  return (
+    row?.count === leader.count &&
+    (bucket !== null || row.global === leader.count)
+  );
+}
+
+export async function readPatternPage(
+  args: Commands["pattern_page"][0],
+  globalLeader: FrequentPattern | null,
+  jump: { leader: FrequentPattern; total: number } | null,
+) {
+  const data = await call("pattern_page", args);
+  const leader = args.bucket === null ? globalLeader : data?.mostFrequent;
+  // The destination must still describe the action the user chose, even
+  // when a retry returns a different but internally consistent minute page.
+  if (
+    !usablePatterns(data, args, leader) ||
+    (jump &&
+      (data.total !== jump.total ||
+        leader?.index !== jump.leader.index ||
+        leader.page !== jump.leader.page ||
+        leader.count !== jump.leader.count ||
+        leader.tied !== jump.leader.tied))
+  )
+    throw {
+      kind: "retryable",
+      message: "未能确认故障模式页内容，请重试。",
+    } satisfies DesktopFailure;
+  return data;
 }
 
 function byteOffset(value: unknown) {

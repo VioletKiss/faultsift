@@ -2144,8 +2144,10 @@ describe("desktop investigation", () => {
           total: 17,
           rows: [{ ...timeline.rows[0], start: args.page === 0 ? -3600 : 0 }],
         };
-      if (cmd === "pattern_page")
+      if (cmd === "pattern_page") {
+        if (args.bucket === null) return { ...patterns, total: 21 };
         return { total: args.bucket === 0 ? 21 : 1, rows: [row] };
+      }
       if (cmd === "pattern_activity")
         return {
           activeMinutes: 2,
@@ -2350,7 +2352,8 @@ describe("desktop investigation", () => {
     const invoke = bridge((cmd, args) => {
       if (cmd === "open_log") return { ...doc, bytes: "18446744073709551615" };
       if (cmd === "timeline_page") return timeline;
-      if (cmd === "pattern_page") return { ...patterns, rows: [row] };
+      if (cmd === "pattern_page")
+        return { total: args.bucket === null ? row.index + 1 : 1, rows: [row] };
       if (cmd === "pattern_neighbors") return neighbors;
       if (cmd === "pattern_activity") return activity;
       if (cmd === "source_page") return read(args);
@@ -9242,10 +9245,11 @@ describe("desktop investigation", () => {
     "keeps %s paging in the same direction and stops at both edges",
     async (label, heading, command, size) => {
       const total = size * 2 + 1;
-      const invoke = bridge((cmd) => {
+      const invoke = bridge((cmd, args) => {
         if (cmd === "open_log") return doc;
         if (cmd === "timeline_page") return { ...timeline, total };
-        if (cmd === "pattern_page") return { ...patterns, total };
+        if (cmd === "pattern_page")
+          return { total, rows: [{ ...group, index: Number(args.page) * 20 }] };
       });
       render(<App />);
       openFile();
@@ -9316,7 +9320,10 @@ describe("desktop investigation", () => {
             await pending.promise;
             if (outcome !== "success") throw temporary;
           }
-          return { ...patterns, total: 41 };
+          return {
+            total: 41,
+            rows: [{ ...group, index: Number(args.page) * 20 }],
+          };
         }
       });
       render(<App />);
@@ -9359,10 +9366,11 @@ describe("desktop investigation", () => {
   );
 
   it("keeps the global pattern page when browsing unfiltered timeline pages", async () => {
-    const invoke = bridge((cmd) => {
+    const invoke = bridge((cmd, args) => {
       if (cmd === "open_log") return { ...doc, groups: 21 };
       if (cmd === "timeline_page") return { ...timeline, total: 17 };
-      if (cmd === "pattern_page") return { ...patterns, total: 21 };
+      if (cmd === "pattern_page")
+        return { total: 21, rows: [{ ...group, index: args.page ? 20 : 0 }] };
     });
     render(<App />);
     openFile();
@@ -10329,6 +10337,144 @@ describe("desktop investigation", () => {
       ).toHaveLength(0);
     },
   );
+
+  it("retries unusable initial pattern pages only on request", async () => {
+    let reply = deferred<unknown>();
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return reply.promise;
+    });
+    render(<App />);
+    openFile();
+    const minute = await screen.findByRole("button", { name: /^1970-01-01/ });
+    const request = ["pattern_page", { id: doc.id, bucket: null, page: 0 }];
+    for (const invalid of [
+      null,
+      { ...patterns, total: -1 },
+      { ...patterns, total: 16_385 },
+      { ...patterns, rows: [] },
+      { ...patterns, rows: [null] },
+      { ...patterns, rows: [{ ...group, index: 99 }] },
+      { total: 21, rows: [{ ...group, index: 20 }] },
+      { ...patterns, rows: [{ ...group, index: 16_384 }] },
+      {
+        ...patterns,
+        rows: [{ ...group, firstMinute: Number.MAX_SAFE_INTEGER }],
+      },
+      { ...patterns, rows: [{ ...group, logger: 1 }] },
+      { ...patterns, rows: [{ ...group, count: "1.5" }] },
+      { ...patterns, rows: [{ ...group, global: "18446744073709551616" }] },
+    ]) {
+      await act(async () => reply.resolve(invalid));
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent("未能确认故障模式页内容，请重试。");
+      expect(minute).toBeEnabled();
+      expect(
+        screen.queryByRole("toolbar", { name: "故障模式列表" }),
+      ).toBeNull();
+      expect(
+        invoke.mock.calls.filter(([cmd]) => cmd === "pattern_page"),
+      ).toEqual([request]);
+      invoke.mockClear();
+      reply = deferred<unknown>();
+      fireEvent.click(
+        within(alert).getByRole("button", { name: "重试读取故障模式" }),
+      );
+    }
+    await act(async () => reply.resolve(patterns));
+    expect(
+      screen.getByRole("button", { name: /orders.Service/ }),
+    ).toHaveFocus();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(invoke.mock.calls).toEqual([request]);
+  });
+
+  it("rejects whole-file pattern indices outside the requested page or total", async () => {
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return { ...doc, groups: 21 };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page")
+        return { total: 21, rows: [{ ...group, index: args.page ? 20 : 0 }] };
+    });
+    render(<App />);
+    openFile();
+    let action = await screen.findByRole("button", { name: "模式下一页" });
+    for (const index of [0, 21]) {
+      invoke.mockClear().mockResolvedValueOnce({
+        total: 21,
+        rows: [{ ...group, index }],
+      });
+      fireEvent.click(action);
+      action = await screen.findByRole("button", { name: "重试读取故障模式" });
+      expect(action).toHaveFocus();
+      expect(invoke.mock.calls).toEqual([
+        ["pattern_page", { id: doc.id, bucket: null, page: 1 }],
+      ]);
+    }
+    fireEvent.click(action);
+    expect(await screen.findByText("21–21 / 21")).toHaveFocus();
+  });
+
+  it("retries unusable minute leader pages against the original identity and exact count", async () => {
+    const invoke = await openFrequencyFixture();
+    fireEvent.click(resultRows("时间线分钟")[1]);
+    let action = await screen.findByRole("button", { name: /定位最高频/ });
+    const count = "9007199254740993";
+    const target = { index: 79, page: 2, count, tied: false };
+    const leader = { ...group, index: 79, count, global: "9007199254740996" };
+    const other = { ...group, index: 75 };
+    const rounded = { ...leader, count: "9007199254740992" };
+    const request = ["pattern_page", { id: doc.id, bucket: 120, page: 2 }];
+    for (const invalid of [
+      { rows: [other, { ...leader, index: 80 }], mostFrequent: target },
+      { rows: [leader, leader], mostFrequent: target },
+      { rows: [other, leader], mostFrequent: null },
+      { rows: [other, leader], mostFrequent: { ...target, tied: true } },
+      {
+        rows: [
+          { ...leader, index: 75 },
+          { ...leader, count: "1" },
+        ],
+        mostFrequent: { ...target, index: 75 },
+      },
+      { rows: [other, rounded], mostFrequent: target },
+      {
+        rows: [other, rounded],
+        mostFrequent: { ...target, count: rounded.count },
+      },
+    ]) {
+      invoke.mockClear().mockResolvedValueOnce({ total: 42, ...invalid });
+      fireEvent.click(action);
+      action = await screen.findByRole("button", { name: "重试读取故障模式" });
+      expect(action).toHaveFocus();
+      expect(
+        screen.queryByRole("toolbar", { name: "故障模式列表" }),
+      ).toBeNull();
+      expect(invoke.mock.calls).toEqual([request]);
+    }
+    invoke.mockClear();
+    fireEvent.click(action);
+    await screen.findByLabelText("日志原文");
+    const selected = screen.getByRole("button", {
+      name: /payments.Worker/,
+      pressed: true,
+    });
+    expect(selected).toHaveFocus();
+    expect(selected).toHaveTextContent(
+      "9,007,199,254,740,993 / 9,007,199,254,740,996",
+    );
+    const key = { id: doc.id, index: 79 };
+    expect(invoke.mock.calls).toHaveLength(4);
+    expect(invoke.mock.calls).toEqual(
+      expect.arrayContaining([
+        request,
+        ["pattern_activity", key],
+        ["pattern_neighbors", { ...key, bucket: 120 }],
+        ["source_page", { ...key, sample: "first", page: 0 }],
+      ]),
+    );
+  });
 
   it("leaves the retry destination to the scoped leader even after another failure", async () => {
     let attempts = 0;

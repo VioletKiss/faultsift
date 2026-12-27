@@ -17,12 +17,15 @@ import {
 import {
   call,
   desktopFailure,
+  patternPageSize,
+  readPatternPage,
   readSource,
   type ActivityMinute,
   type Bucket,
   type ClassKind,
   type DesktopFailure,
   type Evidence,
+  type FrequentPattern,
   type Group,
   type Peak,
   type PreviewCharacter,
@@ -1364,10 +1367,20 @@ function PatternPanel({
   viewSource: (g: Group) => void;
 }) {
   const { bucket } = position;
+  const pending = useRef<{
+    position: TimelinePosition;
+    leader: FrequentPattern;
+    total: number;
+  } | null>(null);
   const res = useRead(
     useCallback(
-      () => call("pattern_page", { id: doc.id, bucket, page }),
-      [doc.id, bucket, page],
+      () =>
+        readPatternPage(
+          { id: doc.id, bucket, page },
+          doc.globalMostFrequent,
+          pending.current,
+        ),
+      [doc.id, doc.globalMostFrequent, bucket, page],
     ),
     invalidate,
   );
@@ -1379,11 +1392,6 @@ function PatternPanel({
   const frequent =
     data && (bucket === null ? doc.globalMostFrequent : data.mostFrequent);
   const scope = bucket === null ? "全文件" : "本分钟";
-  const pending = useRef<{
-    position: TimelinePosition;
-    page: number;
-    index: number;
-  } | null>(null);
   useLayoutEffect(() => {
     revealRow(selectedRow.current);
   }, [position, data, selectedRow]);
@@ -1391,13 +1399,13 @@ function PatternPanel({
     const target = pending.current;
     if (!target) return;
     // A minute can be revisited while an earlier request is in flight.
-    if (target.position !== position || target.page !== page) {
+    if (target.position !== position || target.leader.page !== page) {
       pending.current = null;
       return;
     }
     if (!data) return;
     if (!group) {
-      const row = data.rows.find((g) => g.index === target.index);
+      const row = data.rows.find((g) => g.index === target.leader.index);
       if (row) {
         choose(row);
         return;
@@ -1405,7 +1413,7 @@ function PatternPanel({
     }
     pending.current = null;
     if (
-      group?.index === target.index &&
+      group?.index === target.leader.index &&
       document.activeElement === heading.current
     )
       focusAndReveal(selectedRow.current);
@@ -1419,7 +1427,7 @@ function PatternPanel({
     }
     heading.current?.focus({ preventScroll: true });
     if (page !== destination) turn.jump(destination, bucket);
-    pending.current = { position, page: destination, index };
+    pending.current = { position, leader: frequent, total: data.total };
     choose(
       page === destination
         ? (data.rows.find((g) => g.index === index) ?? null)
@@ -1557,7 +1565,7 @@ function PatternPanel({
           </ResultRows>
           <Pager
             label="模式"
-            size={20}
+            size={patternPageSize}
             total={data.total}
             page={page}
             turn={turn}
