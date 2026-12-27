@@ -909,6 +909,80 @@ function usableSampleCoordinates(data: Evidence, start: bigint, end: bigint) {
   );
 }
 
+// Compare one bitmap word at a time, without expanding notices into a
+// list. A sequence that crosses a word boundary belongs to its first byte.
+function usableTextNotices(data: Evidence) {
+  const { bytes, invalidUtf8, invalidUtf8Starts, directionControl } = data;
+  const directions = directionControl?.starts;
+  const words = Math.ceil(bytes.length / 32);
+  for (const starts of [invalidUtf8Starts, directions]) {
+    if (
+      starts !== undefined &&
+      (!Array.isArray(starts) || starts.length !== words)
+    )
+      return false;
+  }
+
+  let invalidCount = 0;
+  let directionCount = 0;
+  let i = 0;
+  for (let word = 0; word < words; word++) {
+    let invalidBits = 0;
+    let directionBits = 0;
+    const end = Math.min(bytes.length, (word + 1) * 32);
+    while (i < end) {
+      const start = i;
+      const lead = bytes[i++];
+      if (lead < 0x80) continue;
+
+      // Match utf8_chunks: consume only the valid prefix of a broken
+      // sequence. Restrict the first continuation to exclude overlong
+      // encodings, surrogate code points and values above U+10FFFF.
+      const width =
+        lead < 0xc2 || lead > 0xf4 ? 0 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+      let scalar = lead & (0x7f >> width);
+      let low = lead === 0xe0 ? 0xa0 : lead === 0xf0 ? 0x90 : 0x80;
+      let high = lead === 0xed ? 0x9f : lead === 0xf4 ? 0x8f : 0xbf;
+      while (i < start + width && i < bytes.length) {
+        const next = bytes[i];
+        if (next < low || next > high) break;
+        scalar = (scalar << 6) | (next & 63);
+        i++;
+        low = 0x80;
+        high = 0xbf;
+      }
+
+      if (i - start !== width) {
+        if (invalidCount === 0 && start !== invalidUtf8) return false;
+        invalidCount++;
+        invalidBits |= 1 << start % 32;
+      } else if (
+        (lead === 0xd8 || lead === 0xe2) &&
+        /\p{Bidi_Control}/u.test(String.fromCodePoint(scalar))
+      ) {
+        if (
+          directionCount === 0 &&
+          (directionControl?.index !== start ||
+            directionControl.codePoint !== scalar)
+        )
+          return false;
+        directionCount++;
+        directionBits |= 1 << start % 32;
+      }
+    }
+    // Unsigned equality also checks unused tail bits and bit 31.
+    if (invalidUtf8Starts && invalidUtf8Starts[word] !== invalidBits >>> 0)
+      return false;
+    if (directions && directions[word] !== directionBits >>> 0) return false;
+  }
+  return (
+    (invalidCount === 0) === (invalidUtf8 === null) &&
+    (directionCount === 0) === (directionControl === null) &&
+    invalidCount > 1 === (invalidUtf8Starts !== undefined) &&
+    directionCount > 1 === (directions !== undefined)
+  );
+}
+
 // The host chooses the signed page. UTF-8 alignment can shift the start
 // back by up to three bytes, so check the returned interval directly.
 function usablePage(
@@ -920,7 +994,7 @@ function usablePage(
   const start = unsignedU64(data?.start);
   const limit = positiveU64(size);
   if (start === null || limit === null) return false;
-  const { bytes, invalidUtf8 } = data;
+  const { bytes } = data;
   if (
     !Array.isArray(bytes) ||
     !bytes.length ||
@@ -948,17 +1022,13 @@ function usablePage(
     data.selectedEnd !== clip(after) ||
     !usableSampleCoordinates(data, first, after) ||
     !usableSpans(data, sample) ||
-    !usableSampleMinute(data, index, utc) ||
-    (invalidUtf8 !== null &&
-      (!Number.isInteger(invalidUtf8) ||
-        invalidUtf8 < 0 ||
-        invalidUtf8 >= bytes.length))
+    !usableSampleMinute(data, index, utc)
   )
     return false;
   for (const value of bytes) {
     if (!Number.isInteger(value) || value < 0 || value > 255) return false;
   }
-  return true;
+  return usableTextNotices(data);
 }
 
 export async function readSource(

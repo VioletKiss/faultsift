@@ -302,6 +302,46 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(reads);
   });
 
+  it("counts malformed UTF-8 chunks at scalar boundaries and a truncated page end", async () => {
+    const valid = String.fromCodePoint(
+      0x80,
+      0x7ff,
+      0x800,
+      0xd7ff,
+      0xe000,
+      0xffff,
+      0x10000,
+      0x10ffff,
+    );
+    const bytes = [
+      ...new TextEncoder().encode(valid + "abcdefgh"), // first 32 bytes
+      // Each illegal lead or out-of-range continuation starts a new chunk.
+      ...[0xc0, 0xaf, 0xc1, 0xbf],
+      ...[0xe0, 0x9f, 0xbf, 0xed, 0xa0, 0x80],
+      ...[0xf0, 0x8f, 0xbf, 0xbf, 0xf4, 0x90, 0x80, 0x80],
+      ...[0xf5, 0x80, 0x80, 0x80],
+      ...[0xf0, 0x9f, 0x92], // a single incomplete chunk at byte 54
+    ];
+    const invoke = await openScopedSample(() => ({
+      ...evidence,
+      bytes,
+      selectedEnd: bytes.length,
+      sampleEnd: String(bytes.length),
+      invalidUtf8: 32,
+      invalidUtf8Starts: [0, 0x7fffff],
+    }));
+    const source = screen.getByLabelText("日志原文");
+    expect(source.textContent).toBe(valid + "abcdefgh" + "�".repeat(23));
+    const reads = invoke.mock.calls.length;
+    locateByte("53");
+    const next = screen.getByRole("button", { name: "下一处无效 UTF-8" });
+    fireEvent.click(next);
+    expect(byteField()).toHaveValue("54");
+    expect(source.querySelector("[data-byte-target]")).toHaveTextContent("f0");
+    expect(next).toBeDisabled();
+    expect(invoke).toHaveBeenCalledTimes(reads);
+  });
+
   it("keeps a dense page bounded and reaches the final bit of the adjusted page", async () => {
     const invoke = await openScopedSample(() => ({
       ...evidence,
@@ -629,6 +669,17 @@ describe("desktop investigation", () => {
       undefined,
       { ...valid, bytes: [] },
       { ...valid, bytes: [256] },
+      { ...valid, invalidUtf8: undefined },
+      { ...valid, invalidUtf8: 0 },
+      { ...valid, invalidUtf8Starts: [0] },
+      { ...valid, directionControl: undefined },
+      { ...valid, directionControl: { index: 0, codePoint: 0x061c } },
+      { ...valid, bytes: [255], invalidUtf8: 0, invalidUtf8Starts: [1] },
+      {
+        ...evidence,
+        bytes: [0xd8, 0x9c],
+        directionControl: { index: 0, codePoint: 0x061c, starts: [1] },
+      },
       { ...evidence, bytes: Array(8196).fill(65) },
       { ...valid, bytes: [65, 66] },
       { ...valid, sampleEnd: "9007199254740996" },
@@ -878,6 +929,175 @@ describe("desktop investigation", () => {
     },
   );
 
+  it.each(["source_page", "source_at_byte"])(
+    "rejects inconsistent text notices and retries the exact %s request",
+    async (command) => {
+      const bytes = [
+        ...new TextEncoder().encode("🌐\ufffd"),
+        0xf0,
+        0x90,
+        0x80, // one malformed prefix at 7
+        0xd8,
+        0x9c, // U+061C at 10
+        ...Array(19).fill(65),
+        0xe2,
+        0x80,
+        0xae, // U+202E at 31
+        0xe2,
+        0x82,
+        65,
+        0x80, // malformed at 34 and 37
+        0xd8,
+        0x9c, // U+061C at 38
+      ];
+      const base = BigInt(maxU64) - 40n;
+      const offset = (index: number) => String(base + BigInt(index));
+      const first = {
+        ...evidence,
+        start: offset(-8192),
+        sampleStart: offset(-8192),
+        sampleEnd: maxU64,
+        sampleEndPage: 1,
+      };
+      const direction = {
+        index: 10,
+        codePoint: 0x061c,
+        starts: [0x80000400, 64],
+      };
+      const valid = {
+        ...first,
+        start: offset(0),
+        bytes,
+        selectedEnd: bytes.length,
+        previous: true,
+        next: false,
+        invalidUtf8: 7,
+        invalidUtf8Starts: [128, 36],
+        directionControl: direction,
+      };
+      let reply = deferred<unknown>();
+      const invoke = await openScopedSample(
+        ({ page }) => (page === 0 ? first : reply.promise),
+        () => reply.promise.then((evidence) => ({ page: 1, evidence })),
+      );
+      const absolute = command === "source_at_byte";
+      const request = {
+        id: doc.id,
+        index: group.index,
+        sample: "first",
+        ...(absolute ? { offset: offset(34) } : { page: 1 }),
+      };
+      invoke.mockClear();
+      const next = screen.getByRole("button", { name: /下一段/ });
+      if (absolute) locateByte(offset(34));
+      else {
+        next.focus();
+        fireEvent.click(next);
+      }
+      const damaged = [
+        { invalidUtf8Starts: [128, 40] }, // shifted into a continuation byte
+        { invalidUtf8: null },
+        { invalidUtf8: 4 }, // literal replacement character
+        { invalidUtf8: "7" },
+        { invalidUtf8: 34 },
+        ...[
+          undefined,
+          null,
+          "128,36",
+          [128],
+          [128, 36, 0],
+          [0, 36],
+          [128, 4],
+          [128, 37],
+          [128, 292], // first, last, extra, padding
+          [128, "36"],
+          [128, 36.5],
+          [128, 0x100000024],
+        ].map((invalidUtf8Starts) => ({ invalidUtf8Starts })),
+        { directionControl: null },
+        { directionControl: [] },
+        { directionControl: {} },
+        { directionControl: { ...direction, index: "10" } },
+        { directionControl: { ...direction, index: 38 } },
+        { directionControl: { ...direction, codePoint: 0x202e } },
+        { directionControl: { ...direction, codePoint: null } },
+        ...[
+          undefined,
+          null,
+          {},
+          [0x80000400],
+          [0x80000400, 64, 0],
+          [0x80000000, 64],
+          [1024, 64],
+          [0x80000400, 32],
+          [0x80000400, 320],
+          [-2147482624, 64], // bit 31 set, but serialized as signed
+        ].map((starts) => ({ directionControl: { ...direction, starts } })),
+      ];
+      for (const [attempt, invalid] of damaged.entries()) {
+        await act(async () => reply.resolve({ ...valid, ...invalid }));
+        expect(
+          screen.queryByLabelText("日志原文"),
+          JSON.stringify(invalid),
+        ).toBeNull();
+        expect(screen.queryByLabelText("原文字节范围")).toBeNull();
+        expect(screen.queryByLabelText("本段无效 UTF-8 序列")).toBeNull();
+        expect(screen.queryByLabelText("本段方向控制符")).toBeNull();
+        const alert = screen.getByRole("alert");
+        expect(alert).toHaveTextContent(
+          absolute
+            ? "未能确认目标字节所在的原文段，请重试。"
+            : "未能确认原文段内容，请重试。",
+        );
+        const retry = within(alert).getByRole("button", {
+          name: "重试读取原文",
+        });
+        expect(!absolute && attempt === 0 ? next : retry).toHaveFocus();
+        expect(invoke.mock.calls).toEqual([[command, request]]);
+        invoke.mockClear();
+        reply = deferred<unknown>();
+        retry.focus();
+        fireEvent.click(retry);
+      }
+      await act(async () => reply.resolve(valid));
+      expect(screen.queryByRole("alert")).toBeNull();
+      const source = screen.getByLabelText("日志原文");
+      expect(source).toHaveFocus();
+      expect(resultRows("故障模式列表")[0]).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      expect(screen.getByLabelText("本段方向控制符")).toHaveTextContent(
+        "本段共 3 处",
+      );
+      expect(screen.getByLabelText("本段无效 UTF-8 序列")).toHaveTextContent(
+        "本段共 3 处",
+      );
+      if (absolute) {
+        expect(byteField()).toHaveValue(offset(34));
+        expect(source.querySelector("[data-byte-target]")).toHaveTextContent(
+          "e2",
+        );
+      } else {
+        expect(source.textContent).toBe(
+          new TextDecoder().decode(Uint8Array.from(bytes)),
+        );
+        locateByte(offset(34));
+      }
+      fireEvent.click(screen.getByRole("button", { name: "下一处方向控制符" }));
+      expect(byteField()).toHaveValue(offset(38));
+      expect(source.querySelector("[data-byte-target]")).toHaveTextContent(
+        "d8",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "上一处无效 UTF-8" }));
+      expect(byteField()).toHaveValue(offset(37));
+      expect(source.querySelector("[data-byte-target]")).toHaveTextContent(
+        "80",
+      );
+      expect(invoke.mock.calls).toEqual([[command, request]]);
+    },
+  );
+
   it("uses nominal sample coordinates when UTF-8 moves the segment boundary", async () => {
     const start = 9007199254740992n;
     const first = {
@@ -915,6 +1135,7 @@ describe("desktop investigation", () => {
   it.each([
     ["sample coordinates", { firstLine: "2", lastLine: "2" }],
     ["empty bytes", { bytes: [] }],
+    ["missing direction notice", { bytes: [0xd8, 0x9c] }],
     [
       "wrong minute",
       {
@@ -4477,7 +4698,11 @@ describe("desktop investigation", () => {
             bytes,
             selectedEnd: bytes.length,
             sampleEnd: String(bytes.length),
-            directionControl: { index: 7, codePoint: 0x202e },
+            directionControl: {
+              index: 7,
+              codePoint: 0x202e,
+              ...(both ? { starts: [0x10000080, 0] } : {}),
+            },
           };
       });
       render(<App />);
@@ -4554,7 +4779,11 @@ describe("desktop investigation", () => {
         sampleEnd: String(bytes.length),
         selectedEnd: bytes.length,
         messageSpan: { start: 1, end: bytes.length },
-        directionControl: { index, codePoint: 0x061c },
+        directionControl: {
+          index,
+          codePoint: 0x061c,
+          starts: [0, 0x4924924a, 0x12],
+        },
       }),
       undefined,
       {
@@ -6199,6 +6428,7 @@ describe("desktop investigation", () => {
       selectedStart: 3,
       selectedEnd: 17,
       invalidUtf8: 11,
+      invalidUtf8Starts: [(1 << 11) | (1 << 21)],
       messageSpan: { start: 4, end: 13 },
       classSpans: [{ kind: "primary", start: 15, end: 17 }],
     }));
@@ -6753,20 +6983,26 @@ describe("desktop investigation", () => {
       sampleTime: "1970-01-01 00:01:12.010",
       previous: true,
     };
-    const located = (start: string, bytes: unknown) => ({
+    const located = (
+      start: string,
+      bytes: unknown,
+      invalidUtf8: number | null = null,
+    ) => ({
       page,
-      evidence: { ...first, start, bytes, next: false, selectedEnd: 0 },
+      evidence: {
+        ...first,
+        start,
+        bytes,
+        invalidUtf8,
+        next: false,
+        selectedEnd: 0,
+      },
     });
-    const valid = located(String(size - 8195n), [
-      0xf0,
-      0x9f,
-      0x98,
-      0x80,
-      ...Array(8188).fill(65),
-      0,
-      66,
-      255,
-    ]);
+    const valid = located(
+      String(size - 8195n),
+      [0xf0, 0x9f, 0x98, 0x80, ...Array(8188).fill(65), 0, 66, 255],
+      8194,
+    );
     let reply = deferred<unknown>();
     const invoke = await openScopedSample(
       () => first,
@@ -7419,7 +7655,7 @@ describe("desktop investigation", () => {
             fail = false;
             throw temporary;
           }
-          return { ...base, bytes: [255, 66] };
+          return { ...base, bytes: [255, 66], invalidUtf8: 0 };
         }
         return base;
       }
@@ -9150,7 +9386,13 @@ describe("desktop investigation", () => {
         };
       if (cmd === "source_page")
         return args.page
-          ? { ...evidence, start: "8192", bytes: [255], selectedEnd: 0 }
+          ? {
+              ...evidence,
+              start: "8192",
+              bytes: [255],
+              invalidUtf8: 0,
+              selectedEnd: 0,
+            }
           : evidence;
     });
     render(<App />);
@@ -15880,6 +16122,7 @@ describe("desktop investigation", () => {
             sampleEnd: "9007199254740994",
             bytes: [65, 0, 255],
             invalidUtf8: 2,
+            directionControl: null,
             selectedStart: 0,
             selectedEnd: 1,
             sampleEndPage: 0,
