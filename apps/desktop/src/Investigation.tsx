@@ -1583,9 +1583,21 @@ function PatternPanel({
     total: number;
     leftHeading?: boolean;
   } | null>(null);
+  // Capture the selection for each actual read. Selecting a row on an
+  // already loaded page must neither refetch it nor revive a rejected page.
+  const retained = useRef(group);
+  useLayoutEffect(() => {
+    retained.current = group;
+  }, [group]);
   const res = useRead(
     useCallback(
-      () => readPatternPage({ id: doc.id, bucket, page }, doc, pending.current),
+      () =>
+        readPatternPage(
+          { id: doc.id, bucket, page },
+          doc,
+          pending.current,
+          retained.current,
+        ),
       [doc, bucket, page],
     ),
     invalidate,

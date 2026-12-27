@@ -444,6 +444,7 @@ function usablePatterns(
   data: Commands["pattern_page"][1],
   { page, bucket }: Commands["pattern_page"][0],
   leader: FrequentPattern | null,
+  retained: Group | null,
   fileSize: bigint,
 ) {
   if (!boundedPage(data, page, patternPageSize, patternLimit)) return false;
@@ -454,12 +455,23 @@ function usablePatterns(
   // Only the whole-file page uses global identifiers as row positions.
   // A minute contains a sparse subsequence of those identifiers.
   let previous = -1;
+  let confirmed = retained === null;
   for (const row of rows) {
     if (!usableGroup(row, fileSize) || row.index <= previous) return false;
     if (bucket === null && (row.index < start || row.index >= end))
       return false;
+    if (row.index === retained?.index) {
+      // Only the scoped count may change between pages of the same session.
+      if (
+        row.global !== retained.global ||
+        (bucket === null && row.count !== retained.global)
+      )
+        return false;
+      confirmed = true;
+    }
     previous = row.index;
   }
+  if (!confirmed) return false;
   if (leader == null) return true;
   if (!usableLeader(leader, total)) return false;
   const row = rows.find((item) => item.index === leader.index);
@@ -474,6 +486,7 @@ export async function readPatternPage(
   args: Commands["pattern_page"][0],
   doc: Summary,
   jump: { leader: FrequentPattern; total: number } | null,
+  retained: Group | null,
 ) {
   const data = await call("pattern_page", args);
   const leader =
@@ -481,7 +494,7 @@ export async function readPatternPage(
   // The destination must still describe the action the user chose, even
   // when a retry returns a different but internally consistent minute page.
   if (
-    !usablePatterns(data, args, leader, BigInt(doc.bytes)) ||
+    !usablePatterns(data, args, leader, retained, BigInt(doc.bytes)) ||
     (jump &&
       (data.total !== jump.total ||
         leader?.index !== jump.leader.index ||

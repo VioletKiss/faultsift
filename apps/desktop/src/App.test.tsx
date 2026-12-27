@@ -3083,7 +3083,9 @@ describe("desktop investigation", () => {
       if (cmd === "open_log") return { ...doc, bytes: "18446744073709551615" };
       if (cmd === "timeline_page") return timeline;
       if (cmd === "pattern_page")
-        return { total: args.bucket === null ? row.index + 1 : 1, rows: [row] };
+        return args.bucket === null
+          ? { total: row.index + 1, rows: [{ ...row, count: row.global }] }
+          : { total: 1, rows: [row] };
       if (cmd === "pattern_neighbors") return neighbors;
       if (cmd === "pattern_activity") return activity;
       if (cmd === "source_page") return read(args);
@@ -8158,6 +8160,172 @@ describe("desktop investigation", () => {
     ...activity,
     range: { ...activity.range, ...changes },
   });
+  it("keeps a rejected whole-file page hidden when timeline paging clears the selection", async () => {
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "timeline_page")
+        return {
+          total: 17,
+          rows: [{ ...timeline.rows[0], start: args.page ? 1020 : 60 }],
+        };
+      if (cmd === "pattern_page")
+        return args.bucket === null
+          ? { total: 1, rows: [{ ...group, count: group.global }] }
+          : patterns;
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "pattern_neighbors") return neighbors;
+      if (cmd === "source_page") return evidence;
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(await screen.findByRole("button", { name: /00:01，WARN/ }));
+    fireEvent.click(await screen.findByText("orders.Service"));
+    await screen.findByLabelText("日志原文");
+    invoke.mockResolvedValueOnce({
+      total: 1,
+      rows: [{ ...group, count: "2" }],
+    });
+    fireEvent.click(screen.getByRole("button", { name: "回到全文件" }));
+    const error = "未能确认故障模式页内容，请重试。";
+    expect(await screen.findByRole("alert")).toHaveTextContent(error);
+    expect(screen.queryByLabelText("故障模式列表")).toBeNull();
+
+    invoke.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "时间线下一页" }));
+    await screen.findByRole("button", { name: /00:17，WARN/ });
+    expect(screen.queryByLabelText("日志原文")).toBeNull();
+    expect(invoke.mock.calls).toEqual([
+      ["timeline_page", { id: doc.id, page: 1 }],
+    ]);
+    expect(screen.queryByLabelText("故障模式列表")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent(error);
+    invoke.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "重试读取故障模式" }));
+    const row = await screen.findByRole("button", {
+      name: /orders.Service/,
+      pressed: false,
+    });
+    expect(within(row).getByText("3")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(invoke.mock.calls).toEqual([
+      ["pattern_page", { id: doc.id, bucket: null, page: 0 }],
+    ]);
+  });
+
+  const retained = { ...group, index: 25, firstMinute: -60, global: exact };
+  const sibling = { ...group, index: 23, logger: "other.Service", global: "1" };
+  it.each([
+    [/定位此模式最早/, -60, 1, { total: 22, rows: [sibling] }],
+    [/定位样本分钟/, -60, 0, { total: 0, rows: [] }],
+    [
+      /上一活跃分钟/,
+      -60,
+      1,
+      { total: 22, rows: [sibling, { ...retained, global: rounded }] },
+    ],
+    [
+      /回到全文件/,
+      null,
+      1,
+      { total: 26, rows: [sibling, { ...retained, count: rounded }] },
+    ],
+  ] as const)(
+    "retries an inconsistent retained pattern destination for %s",
+    async (name, bucket, page, invalid) => {
+      const whole = bucket === null;
+      const first = minute(-60, 0, page);
+      const total = whole ? 26 : page * 20 + 2;
+      let reply = deferred<unknown>();
+      const invoke = bridge((cmd, args) => {
+        if (cmd === "open_log") return { ...doc, groups: 26 };
+        if (cmd === "timeline_page")
+          return {
+            total: 2,
+            rows: [{ ...timeline.rows[0], start: -60 }, timeline.rows[0]],
+          };
+        if (cmd === "pattern_page") {
+          if (args.bucket === 60) return { total: 1, rows: [retained] };
+          if (args.bucket === null && !args.page)
+            return { ...patterns, total: 26 };
+          return reply.promise;
+        }
+        if (cmd === "pattern_activity")
+          return withRange({ first, peak: first, firstCount: "2", count: "2" });
+        if (cmd === "pattern_neighbors")
+          return {
+            ...neighbors,
+            globalPage: 1,
+            previous: args.bucket === 60 ? neighbor(first, "2") : null,
+          };
+        if (cmd === "source_page")
+          return {
+            ...evidence,
+            sampleMinute: first,
+            sampleMinuteCount: "2",
+            sampleTime: "1969-12-31 23:59:00.000",
+          };
+      });
+      render(<App />);
+      openFile();
+      fireEvent.click(
+        await screen.findByRole("button", { name: /00:01，WARN/ }),
+      );
+      fireEvent.click(await screen.findByText("orders.Service"));
+      const source = await screen.findByLabelText("日志原文");
+      fireEvent.click(screen.getByRole("button", { name: "十六进制" }));
+      locateByte("0");
+      invoke.mockClear();
+      fireEvent.click(screen.getByRole("button", { name }));
+      const request = ["pattern_page", { id: doc.id, bucket, page }];
+      expect(invoke.mock.calls).toHaveLength(whole ? 1 : 2);
+      expect(invoke.mock.calls).toContainEqual(request);
+      if (!whole)
+        expect(invoke.mock.calls).toContainEqual([
+          "pattern_neighbors",
+          { id: doc.id, bucket, index: retained.index },
+        ]);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        invoke.mockClear();
+        await act(async () => reply.resolve(invalid));
+        const alert = screen.getByRole("alert");
+        expect(alert).toHaveTextContent("未能确认故障模式页内容，请重试。");
+        expect(screen.queryByLabelText("故障模式列表")).toBeNull();
+        expect(screen.getByLabelText("日志原文")).toBe(source);
+        expect(source.querySelector("[data-byte-target]")).toHaveTextContent(
+          "41",
+        );
+        expect(invoke).not.toHaveBeenCalled();
+        const retry = within(alert).getByRole("button", {
+          name: "重试读取故障模式",
+        });
+        if (whole || attempt) expect(retry).toHaveFocus();
+        if (!whole)
+          expect(resultRows("时间线分钟")[0]).toHaveAttribute(
+            "aria-pressed",
+            "true",
+          );
+        reply = deferred<unknown>();
+        fireEvent.click(retry);
+        expect(invoke.mock.calls).toEqual([request]);
+      }
+      if (!whole) source.focus();
+      const recovered = { ...retained, count: whole ? exact : "2" };
+      await act(async () =>
+        reply.resolve({ total, rows: [sibling, recovered] }),
+      );
+      const selected = screen.getByRole("button", {
+        name: /orders.Service/,
+        pressed: true,
+      });
+      expect(whole ? selected : source).toHaveFocus();
+      expect(selected).toHaveTextContent(
+        (whole ? "" : "2 / ") + "9,007,199,254,740,993",
+      );
+      expect(screen.getByLabelText("日志原文")).toBe(source);
+      expect(invoke.mock.calls).toEqual([request]);
+    },
+  );
+
   it.each([
     {
       cmd: "pattern_activity",
