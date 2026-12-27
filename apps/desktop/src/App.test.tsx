@@ -7313,6 +7313,209 @@ describe("desktop investigation", () => {
       ]);
   });
 
+  const far = minute(6_000_060, 6249);
+  const exact = "9007199254740993";
+  const rounded = "9007199254740992";
+  const maxU64 = "18446744073709551615";
+  const withRange = (changes: Partial<typeof activity.range>) => ({
+    ...activity,
+    range: { ...activity.range, ...changes },
+  });
+  it.each([
+    {
+      cmd: "pattern_activity",
+      label: "模式活动",
+      region: "模式活动",
+      other: "所选模式的活跃分钟",
+      invalid: [
+        null,
+        { activeMinutes: 0, untimed: "1" },
+        { activeMinutes: 0, untimed: "0", range: null },
+        { ...activity, range: null },
+        { ...activity, untimed: "01" },
+        { ...activity, untimed: maxU64 },
+        { ...activity, activeMinutes: 1 },
+        { ...activity, activeMinutes: 4 },
+        { ...withRange({ last: minute(3600) }), activeMinutes: 17 },
+        { ...withRange({ last: far }), activeMinutes: 100_001 },
+        withRange({ last: minute(900, 2) }),
+        withRange({ last: minute(61) }),
+        withRange({ last: minute(8_640_000_000_060) }),
+        withRange({ last: minute(far.start, 6250) }),
+        withRange({ last: minute(60, 0, 1) }),
+        withRange({ last: minute(-120) }),
+        {
+          ...withRange({ last: minute(-60), lastCount: "2" }),
+          activeMinutes: 1,
+        },
+        {
+          ...withRange({
+            first: minute(0),
+            peak: minute(60, 1),
+            last: minute(120, 2),
+            count: "2",
+          }),
+          activeMinutes: 3,
+        },
+        withRange({ peak: minute(0), count: "2" }),
+        withRange({ peak: minute(-60, 1) }),
+        withRange({ peak: minute(60) }),
+        withRange({ firstCount: exact, count: rounded }),
+        withRange({ firstCount: rounded, count: rounded, lastCount: exact }),
+      ],
+      valid: withRange({
+        last: far,
+        peak: far,
+        firstCount: rounded,
+        count: exact,
+        lastCount: exact,
+      }),
+    },
+    {
+      cmd: "pattern_neighbors",
+      label: "相邻活跃分钟",
+      region: "所选模式的活跃分钟",
+      other: "模式活动",
+      invalid: [
+        null,
+        { count: "1", globalPage: 0, next: null },
+        { ...neighbors, globalPage: 1 },
+        { ...neighbors, globalPage: "0" },
+        { ...neighbors, count: "0" },
+        { ...neighbors, count: "18446744073709551616" },
+        { ...neighbors, previous: neighbor(minute(60)) },
+        { ...neighbors, previous: neighbor(minute(120)) },
+        { ...neighbors, next: neighbor(minute(60, 1)) },
+        { ...neighbors, next: neighbor(minute(0, 1)) },
+        { ...neighbors, next: neighbor(minute(121, 1)) },
+        { ...neighbors, previous: neighbor(minute(-3600, 2)) },
+        { ...neighbors, next: neighbor(minute(3600, 0)) },
+        { ...neighbors, next: neighbor(minute(1020, 3)) },
+        {
+          ...neighbors,
+          previous: neighbor(minute(0)),
+          next: neighbor(minute(120, 2)),
+        },
+        { ...neighbors, next: neighbor(minute(3600, 1.5)) },
+        { ...neighbors, next: neighbor(minute(3600, 1, 1)) },
+        { ...neighbors, previous: neighbor(minute(0, 1), "-1") },
+        { ...neighbors, next: neighbor(far, maxU64) },
+      ],
+      valid: {
+        ...neighbors,
+        previous: neighbor(minute(-3600)),
+        next: neighbor(far, exact),
+      },
+    },
+  ])(
+    "retries unusable $cmd destinations only on request",
+    async ({ cmd, label, region, other, invalid, valid }) => {
+      let reply = deferred<unknown>();
+      const invoke = bridge((command, args) => {
+        if (command === "open_log") return doc;
+        if (command === "timeline_page")
+          return {
+            total: 100_000,
+            rows: [{ ...timeline.rows[0], start: args.page ? 60 : -3600 }],
+          };
+        if (command === "pattern_page") return patterns;
+        if (command === "source_page") return evidence;
+        if (command === cmd) return reply.promise;
+        if (command === "pattern_activity") return activity;
+        if (command === "pattern_neighbors") return neighbors;
+      });
+      render(<App />);
+      openFile();
+      fireEvent.click(
+        await screen.findByRole("button", { name: "时间线下一页" }),
+      );
+      fireEvent.click(
+        await screen.findByRole("button", { name: /^1970-01-01/ }),
+      );
+      fireEvent.click(await screen.findByText("orders.Service"));
+      const source = await screen.findByLabelText("日志原文");
+      const sibling = screen.getByLabelText(other);
+      const request = [
+        cmd,
+        cmd === "pattern_activity"
+          ? { id: doc.id, index: 0 }
+          : { id: doc.id, index: 0, bucket: 60 },
+      ];
+      expect(invoke.mock.calls.filter(([name]) => name === cmd)).toEqual([
+        request,
+      ]);
+      invoke.mockClear();
+      for (const value of invalid) {
+        source.focus();
+        await act(async () => reply.resolve(value));
+        const panel = within(
+          screen.getByLabelText(
+            cmd === "pattern_activity" ? "模式活动状态" : region,
+          ),
+        );
+        expect(panel.getByRole("alert")).toHaveTextContent(
+          "未能确认" + label + "，请重试。",
+        );
+        const retry = panel.getByRole("button");
+        expect(retry).toHaveAccessibleName("重试读取" + label);
+        expect(screen.getByLabelText(other)).toBe(sibling);
+        expect(source).toHaveFocus();
+        expect(invoke).not.toHaveBeenCalled();
+        reply = deferred<unknown>();
+        retry.focus();
+        fireEvent.click(retry);
+        expect(invoke.mock.calls).toEqual([request]);
+        invoke.mockClear();
+      }
+      await act(async () => reply.resolve(valid));
+      expect(screen.getByLabelText(region)).toHaveFocus();
+      expect(screen.getByLabelText(region)).toHaveTextContent(
+        "9,007,199,254,740,993 次",
+      );
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByLabelText(other)).toBe(sibling);
+      expect(screen.getByLabelText("日志原文")).toBe(source);
+      expect(invoke).not.toHaveBeenCalled();
+    },
+  );
+
+  it("retires both unusable activity retries when the selected pattern changes", async () => {
+    const late = deferred<null>();
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log") return { ...doc, groups: 2 };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page")
+        return {
+          total: 2,
+          rows: [group, { ...group, index: 1, logger: "other.Service" }],
+        };
+      if (cmd === "source_page") return evidence;
+      if (cmd === "pattern_activity" || cmd === "pattern_neighbors") {
+        if (args.index === 0) return null;
+        return cmd === "pattern_activity" ? activity : neighbors;
+      }
+    });
+    render(<App />);
+    openFile();
+    fireEvent.click(await screen.findByRole("button", { name: /^1970-01-01/ }));
+    fireEvent.click(await screen.findByText("orders.Service"));
+    await screen.findByLabelText("日志原文");
+    for (const label of ["模式活动", "相邻活跃分钟"]) {
+      invoke.mockReturnValueOnce(late.promise);
+      fireEvent.click(screen.getByRole("button", { name: "重试读取" + label }));
+    }
+    fireEvent.click(screen.getByText("other.Service"));
+    const source = await screen.findByLabelText("日志原文");
+    source.focus();
+    const before = invoke.mock.calls.length;
+    await act(async () => late.resolve(null));
+    expect(source).toHaveFocus();
+    expect(screen.getByLabelText("模式活动")).toBeVisible();
+    expect(screen.getByRole("button", { name: "回到全文件" })).toBeEnabled();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(invoke).toHaveBeenCalledTimes(before);
+  });
+
   it.each([
     ["pattern_activity", "模式活动", "模式活动"],
     ["pattern_neighbors", "相邻活跃分钟", "所选模式的活跃分钟"],
@@ -8220,7 +8423,7 @@ describe("desktop investigation", () => {
               ],
             };
       }
-      if (cmd === "pattern_neighbors") return neighbors;
+      if (cmd === "pattern_neighbors") return { ...neighbors, globalPage: 2 };
       if (cmd === "pattern_activity")
         return {
           activeMinutes: 2,
@@ -9740,7 +9943,11 @@ describe("desktop investigation", () => {
           range: null,
         };
       if (cmd === "pattern_activity") return activity;
-      if (cmd === "pattern_neighbors") return neighbors;
+      if (cmd === "pattern_neighbors")
+        return {
+          ...neighbors,
+          globalPage: Math.floor(Number(args.index) / 20),
+        };
       if (cmd === "source_page")
         return { ...evidence, bytes: [args.sample === "last" ? 76 : 65] };
     });

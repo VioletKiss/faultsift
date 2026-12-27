@@ -28,11 +28,12 @@ export function desktopFailure(reason: unknown): DesktopFailure {
   return { kind: "retryable", message: "未能与桌面应用通信，请重试。" };
 }
 
+const maxU64 = 0xffff_ffff_ffff_ffffn;
 export function positiveU64(input: unknown): bigint | null {
   if (typeof input !== "string" || !/^[1-9][0-9]{0,19}$/.test(input))
     return null;
   const value = BigInt(input);
-  return value <= 0xffff_ffff_ffff_ffffn ? value : null;
+  return value <= maxU64 ? value : null;
 }
 
 // A recovered publication must advance the host's checked u64 sequence.
@@ -231,6 +232,7 @@ export const patternPageSize = 20;
 export const timelinePageSize = 16;
 // ADR 0008 bounds both the list and the global identifiers in scoped rows.
 const patternLimit = 16_384;
+const timelineLimit = 100_000;
 
 function boundedPage(
   data: Page<unknown>,
@@ -353,6 +355,141 @@ function minuteStart(value: number) {
   );
 }
 
+function activityTarget(target: ActivityMinute, index: number) {
+  // A minute's group list is a sorted subsequence of the whole file.
+  return (
+    minuteStart(target?.start) &&
+    Number.isInteger(target.timelinePage) &&
+    target.timelinePage >= 0 &&
+    target.timelinePage * timelinePageSize < timelineLimit &&
+    Number.isInteger(target.patternPage) &&
+    target.patternPage >= 0 &&
+    target.patternPage <= Math.floor(index / patternPageSize)
+  );
+}
+
+type ActivityPosition = Pick<ActivityMinute, "start" | "timelinePage">;
+
+function precedes(a: ActivityPosition, b: ActivityPosition) {
+  const pages = b.timelinePage - a.timelinePage;
+  // Each intervening page needs 16 distinct minutes. A pattern can skip
+  // arbitrarily many of them, including whole pages.
+  return (
+    pages >= 0 &&
+    (b.start - a.start) / 60 > Math.max(0, pages - 1) * timelinePageSize
+  );
+}
+
+function usableActivity(data: PatternActivity, index: number) {
+  const untimed = unsignedU64(data?.untimed);
+  if (untimed === null) return false;
+  const { activeMinutes, range } = data;
+  if (activeMinutes === 0) return range === null && untimed > 0n;
+  if (!Number.isInteger(activeMinutes) || activeMinutes < 1 || !range)
+    return false;
+  const { first, peak, last } = range;
+  if (![first, peak, last].every((target) => activityTarget(target, index)))
+    return false;
+  const firstCount = positiveU64(range.firstCount);
+  const peakCount = positiveU64(range.count);
+  const lastCount = positiveU64(range.lastCount);
+  if (firstCount === null || peakCount === null || lastCount === null)
+    return false;
+
+  function samePeak(target: ActivityMinute) {
+    return (
+      target.timelinePage === peak.timelinePage &&
+      target.patternPage === peak.patternPage
+    );
+  }
+  // The earliest minute wins a tie. A distinct last minute may tie.
+  const atFirst = first.start === peak.start;
+  const atLast = last.start === peak.start;
+  if (
+    atFirst
+      ? !samePeak(first) || firstCount !== peakCount
+      : !precedes(first, peak) || firstCount >= peakCount
+  )
+    return false;
+  if (
+    atLast
+      ? !samePeak(last) || lastCount !== peakCount
+      : !precedes(peak, last) || lastCount > peakCount
+  )
+    return false;
+
+  const distinct = 1 + Number(!atFirst) + Number(!atLast);
+  if (activeMinutes < distinct) return false;
+  // Each remaining active minute contributes at least one occurrence.
+  const minimum =
+    untimed +
+    peakCount +
+    (atFirst ? 0n : firstCount) +
+    (atLast ? 0n : lastCount) +
+    BigInt(activeMinutes - distinct);
+  if (minimum > maxU64) return false;
+  if (distinct === 1) return activeMinutes === 1;
+  if (!precedes(first, last)) return false;
+
+  // Bound the occupied span both by elapsed minutes and by row positions.
+  // The peak can further constrain either end when near it in time.
+  const before = (peak.start - first.start) / 60;
+  const after = (last.start - peak.start) / 60;
+  const peakRow = peak.timelinePage * timelinePageSize;
+  const earliest = Math.max(
+    first.timelinePage * timelinePageSize,
+    peakRow - before,
+  );
+  const latest =
+    Math.min(last.timelinePage * timelinePageSize, peakRow + after) +
+    timelinePageSize -
+    1;
+  return activeMinutes <= 1 + Math.min(before + after, latest - earliest);
+}
+
+export async function readPatternActivity(
+  args: Commands["pattern_activity"][0],
+) {
+  const data = await call("pattern_activity", args);
+  if (!usableActivity(data, args.index))
+    throw {
+      kind: "retryable",
+      message: "未能确认模式活动，请重试。",
+    } satisfies DesktopFailure;
+  return data;
+}
+
+export async function readPatternNeighbors(
+  args: Commands["pattern_neighbors"][0],
+  timelinePage: number,
+) {
+  const data = await call("pattern_neighbors", args);
+  const current = { start: args.bucket, timelinePage };
+  function neighborCount(target: NeighborMinute | null, previous: boolean) {
+    if (target === null) return 0n;
+    if (!activityTarget(target, args.index)) return null;
+    if (previous ? !precedes(target, current) : !precedes(current, target))
+      return null;
+    return positiveU64(target.count);
+  }
+  const count = positiveU64(data?.count);
+  const previous = neighborCount(data?.previous, true);
+  const next = neighborCount(data?.next, false);
+  if (
+    data?.globalPage !== Math.floor(args.index / patternPageSize) ||
+    count === null ||
+    previous === null ||
+    next === null ||
+    count + previous + next > maxU64 ||
+    (data.previous && data.next && !precedes(data.previous, data.next))
+  )
+    throw {
+      kind: "retryable",
+      message: "未能确认相邻活跃分钟，请重试。",
+    } satisfies DesktopFailure;
+  return data;
+}
+
 function usableLookup(result: MinuteLookup, start: number, total: number) {
   if (!result) return false;
   const { exact, previous, next } = result;
@@ -426,7 +563,7 @@ function usableBucket(row: Bucket, prior: number | null) {
 
 export async function readTimelinePage(args: Commands["timeline_page"][0]) {
   const data = await call("timeline_page", args);
-  if (!boundedPage(data, args.page, timelinePageSize, 100_000))
+  if (!boundedPage(data, args.page, timelinePageSize, timelineLimit))
     throw timelinePageFailure;
   if (args.page === 0 && data.rows[0]?.previous != null)
     throw timelinePageFailure;

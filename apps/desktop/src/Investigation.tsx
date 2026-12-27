@@ -15,9 +15,10 @@ import {
   useState,
 } from "react";
 import {
-  call,
   desktopFailure,
   patternPageSize,
+  readPatternActivity,
+  readPatternNeighbors,
   readPatternPage,
   readSource,
   readTimelinePage,
@@ -538,6 +539,7 @@ function Neighbors({
   id,
   index,
   bucket,
+  timelinePage,
   utc,
   selectedMinute,
   invalidate,
@@ -547,6 +549,7 @@ function Neighbors({
   id: string;
   index: number;
   bucket: number;
+  timelinePage: number;
   utc: boolean;
   selectedMinute: RefObject<HTMLButtonElement | null>;
   invalidate: Invalidate;
@@ -556,8 +559,8 @@ function Neighbors({
   const description = useId();
   const { data, error, region, recovery } = useActivityRead(
     useCallback(
-      () => call("pattern_neighbors", { id, index, bucket }),
-      [id, index, bucket],
+      () => readPatternNeighbors({ id, index, bucket }, timelinePage),
+      [id, index, bucket, timelinePage],
     ),
     invalidate,
   );
@@ -2006,7 +2009,7 @@ function Activity({
 }) {
   const { data, error, region, recovery } = useActivityRead(
     useCallback(
-      () => call("pattern_activity", { id: doc.id, index }),
+      () => readPatternActivity({ id: doc.id, index }),
       [doc.id, index],
     ),
     invalidate,
@@ -3345,6 +3348,7 @@ export function Investigation({
                 utc={doc.utc}
                 index={group.index}
                 bucket={position.bucket}
+                timelinePage={position.page}
                 selectedMinute={selectedMinute}
                 invalidate={setInvalid}
                 step={step}
