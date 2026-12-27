@@ -397,6 +397,7 @@ module.exports = {
   globalTie,
   later,
   exerciseFrequency,
+  verifyEvidence,
   verifyPreview,
   verifySplit,
   verifyGlobal,

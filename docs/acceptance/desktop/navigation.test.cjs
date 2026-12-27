@@ -44,6 +44,7 @@ const {
 const { verifyPointer } = require("./pointer.cjs");
 const { verifyReaderKey } = require("./reader.cjs");
 const { holdPages, verifyCalls, verifyPending } = require("./paging.cjs");
+const { holdPeak, verifyPeakCalls } = require("./peaks.cjs");
 const {
   faultReplies,
   verifyCalls: verifyReplyCalls,
@@ -4058,4 +4059,154 @@ test("rejected, malformed and late host replies pass through unchanged", async (
   resolve(timelineReply);
   assert.equal(await late, timelineReply);
   assert.deepEqual(report.faults, []);
+});
+
+const installPeak = new Function(
+  "window",
+  "id",
+  `return (${holdPeak})(window, ${installInvoke}, id)`,
+);
+const peakPage = { id, page: 0, bucket: 1020 };
+const peakReply = { total: 1, rows: [{ index: 0, count: "1", global: "3" }] };
+
+test("only the first real peak page waits for release in the active session", async () => {
+  const options = { headers: {} };
+  const expected = [];
+  const hostReply = Promise.withResolvers();
+  let forwarded = 0;
+  const core = Object.freeze({
+    invoke(cmd, args, config) {
+      const call = expected[forwarded++];
+      assert.equal(this, core);
+      assert.equal(cmd, call.cmd);
+      assert.equal(args, call.args);
+      assert.equal(config, options);
+      return args === peakPage ? hostReply.promise : Promise.resolve(peakReply);
+    },
+  });
+  const host = Object.freeze({ core });
+  const win = { __TAURI__: host };
+  const hold = installPeak(win, id);
+  const read = (args, cmd = "pattern_page") => {
+    expected.push({ cmd, args });
+    return win.__TAURI__.core.invoke(cmd, args, options);
+  };
+  for (const args of [
+    { ...peakPage, id: previousId },
+    { ...peakPage, page: 1 },
+    { ...peakPage, bucket: 180 },
+  ])
+    assert.equal(await read(args), peakReply);
+  assert.equal(
+    await read(sessionReads.pattern_activity, "pattern_activity"),
+    peakReply,
+  );
+  let delivered = false;
+  const pending = read(peakPage).then((value) => {
+    delivered = true;
+    return value;
+  });
+  assert(!hold.held() && !hold.release());
+  hostReply.resolve(peakReply);
+  await new Promise(setImmediate);
+  assert(hold.held() && !delivered);
+  assert.equal(await read({ ...peakPage }), peakReply);
+  assert(hold.release());
+  assert.equal(await pending, peakReply);
+  assert.equal(await read({ ...peakPage }), peakReply);
+  assert(!hold.held() && !hold.release());
+  assert.equal(forwarded, expected.length);
+  assert.deepEqual(hold.calls, expected.slice(0, 6));
+  assert(hold.finish());
+  assert.equal(win.__TAURI__, host);
+});
+
+test("rejected and empty peak pages pass through without a pause", async () => {
+  const failure = new Error("read failed");
+  for (const value of [
+    failure,
+    null,
+    { total: 0, rows: [] },
+    { rows: { length: 1 } },
+  ]) {
+    const core = {
+      async invoke() {
+        if (value === failure) throw failure;
+        return value;
+      },
+    };
+    const hold = installPeak({ __TAURI__: { core } }, id);
+    const pending = core.invoke("pattern_page", peakPage);
+    if (value === failure)
+      await assert.rejects(pending, (error) => error === failure);
+    else assert.equal(await pending, value);
+    assert(!hold.held() && !hold.release());
+    assert(hold.finish());
+  }
+});
+
+test("peak cleanup frees a held response and cannot strand a late one", async () => {
+  for (const early of [true, false]) {
+    const { promise, resolve } = Promise.withResolvers();
+    const invoke = () => promise;
+    const core = { invoke };
+    const hold = installPeak({ __TAURI__: { core } }, id);
+    const pending = core.invoke("pattern_page", peakPage);
+    if (!early) {
+      resolve(peakReply);
+      await promise;
+      assert(hold.held());
+    }
+    assert(hold.finish());
+    assert.equal(core.invoke, invoke);
+    if (early) resolve(peakReply);
+    assert.equal(await pending, peakReply);
+    assert(!hold.held() && !hold.release());
+  }
+});
+
+test("peak navigation requires two ordered pages and only the three selection reads", () => {
+  const pages = [180, 1020].map((bucket) => ({
+    cmd: "pattern_page",
+    args: { id, page: 0, bucket },
+  }));
+  const details = [
+    { cmd: "pattern_neighbors", args: { id, index: 0, bucket: 1020 } },
+    { cmd: "pattern_activity", args: sessionReads.pattern_activity },
+    { cmd: "source_page", args: sessionReads.source_page },
+  ];
+  const calls = [...pages, ...details];
+  verifyPeakCalls(id, pages, false);
+  verifyPeakCalls(id, calls, true);
+  verifyPeakCalls(id, [...pages, ...details.toReversed()], true);
+  for (const wrong of [
+    pages.toReversed(),
+    pages.slice(1),
+    [...pages, pages[1]],
+    calls,
+  ])
+    assert.throws(
+      () => verifyPeakCalls(id, wrong, false),
+      assert.AssertionError,
+    );
+  const change = (i, patch) =>
+    calls.with(i, { ...calls[i], args: { ...calls[i].args, ...patch } });
+  for (const wrong of [
+    calls.slice(0, -1),
+    [...calls, details[0]],
+    calls.with(2, details[1]),
+    [...pages.toReversed(), ...details],
+    change(0, { id: previousId }),
+    change(1, { page: 1 }),
+    change(2, { bucket: 180 }),
+    change(3, { index: 1 }),
+    change(3, { bucket: 1020 }),
+    change(4, { id: previousId }),
+    change(4, { sample: "last" }),
+    change(4, { page: 1 }),
+  ])
+    assert.throws(
+      () => verifyPeakCalls(id, wrong, true),
+      assert.AssertionError,
+    );
 });

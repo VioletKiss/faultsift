@@ -13,6 +13,7 @@ const { exerciseClasses } = require("./classes.cjs");
 const { exerciseBreaks } = require("./breaks.cjs");
 const { exerciseFrequency } = require("./frequency.cjs");
 const { exerciseReplies } = require("./replies.cjs");
+const { exercisePeaks } = require("./peaks.cjs");
 const { exercisePreviews } = require("./preview.cjs");
 const {
   checkActivity,
@@ -1314,7 +1315,7 @@ async function verifyNavigation(
     submitByte,
     checks,
   });
-  await exerciseReplies({
+  const session = await exerciseReplies({
     evaluate,
     wait,
     enter,
@@ -1322,6 +1323,16 @@ async function verifyNavigation(
     pressEnter,
     pickFrequency,
     checks,
+  });
+  await exercisePeaks({
+    evaluate,
+    wait,
+    enter,
+    send,
+    pressEnter,
+    checks,
+    session,
+    recordInput,
   });
 }
 

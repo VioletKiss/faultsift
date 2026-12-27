@@ -135,6 +135,7 @@ async function exerciseReplies({
   const read = () => evaluate("(" + readScope + ")()");
   const verify = async (phase) =>
     verifyCalls(await evaluate("window.replyProbe.report"), phase);
+  let session;
   await evaluate(
     `window.replyProbe = (${faultReplies})(window, ${installInvoke}); true`,
   );
@@ -219,6 +220,7 @@ async function exerciseReplies({
     );
     verifyLocated(await read(), true);
     await verify("minute");
+    session = await evaluate("window.replyProbe.report.id");
   } finally {
     assert(
       await evaluate("window.replyProbe.finish() && delete window.replyProbe"),
@@ -226,6 +228,7 @@ async function exerciseReplies({
     );
   }
   checks.push({ name: "reply recovery minute" });
+  return session;
 }
 
 module.exports = { faultReplies, verifyCalls, exerciseReplies };
