@@ -10338,6 +10338,113 @@ describe("desktop investigation", () => {
     },
   );
 
+  function reenterList(heading: HTMLElement) {
+    expect(heading).toHaveFocus();
+    const close = screen.getByRole("button", { name: "关闭文件" });
+    act(() => close.focus());
+    expect(close).toHaveFocus();
+    act(() => heading.focus());
+    expect(heading).toHaveFocus();
+    return trackScroll();
+  }
+
+  it.each([
+    ["时间线", "下一页", "turn", "success"],
+    ["模式", "上一页", "turn", "success"],
+    ["时间线", "上一页", "retry", "success"],
+    ["模式", "下一页", "retry", "success"],
+    ["时间线", "下一页", "turn", "failure"],
+    ["模式", "上一页", "turn", "failure"],
+    ["时间线", "上一页", "retry", "failure"],
+    ["模式", "下一页", "retry", "failure"],
+  ])(
+    "preserves heading re-entry during %s%s (%s, %s)",
+    async (label, direction, action, outcome) => {
+      const time = label === "时间线";
+      const previous = direction === "上一页";
+      const command = time ? "timeline_page" : "pattern_page";
+      const page = (index: number) =>
+        time
+          ? { ...timeline, total: 33 }
+          : { total: 41, rows: [{ ...group, index: index * 20 }] };
+      const invoke = bridge((cmd, args) => {
+        if (cmd === "open_log") return doc;
+        if (cmd === command) return page(Number(args.page));
+        if (cmd === "timeline_page") return timeline;
+        if (cmd === "pattern_page") return patterns;
+      });
+      render(<App />);
+      openFile();
+      const next = await screen.findByRole("button", {
+        name: label + "下一页",
+      });
+      if (previous) fireEvent.click(next);
+      const arrow = await screen.findByRole("button", {
+        name: label + direction,
+      });
+      const panel = arrow.closest("section")!;
+      const title = within(panel).getByRole("heading");
+      const retry = () =>
+        within(panel).getByRole("button", { name: /^重试读取/ });
+      vi.spyOn(panel, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 0, 600, 372),
+      );
+      const late = deferred<void>();
+      if (action === "retry") invoke.mockRejectedValueOnce(temporary);
+      invoke.mockImplementationOnce(async (_, args) => {
+        await late.promise;
+        if (outcome === "failure") throw temporary;
+        return page(Number(args.page));
+      });
+      arrow.focus();
+      fireEvent.click(arrow, { detail: time ? 0 : 1 });
+      expect(panel.style.minHeight).toBe("372px");
+      if (action === "retry") {
+        await within(panel).findByRole("alert");
+        expect(retry()).toHaveFocus();
+        fireEvent.click(retry(), { detail: time ? 1 : 0 });
+      }
+      const status = within(panel).getByRole("status");
+      const pointer = action === "retry" ? time : !time;
+      expect(Boolean(status.closest(".page-wait"))).toBe(pointer);
+      const reveal = reenterList(title);
+      await act(async () => late.resolve());
+      expect(status).not.toBeInTheDocument();
+      expect(panel.style.minHeight).toBe("");
+      expect(panel.querySelector(".page-wait")).toBeNull();
+      expect(title).toHaveFocus();
+      expect(reveal).not.toHaveBeenCalled();
+      if (outcome === "failure") {
+        expect(within(panel).getByRole("alert")).toHaveTextContent(
+          temporary.message,
+        );
+        retry().focus();
+        fireEvent.click(retry());
+      }
+      const range = await within(panel).findByText(/^\d+–\d+ \/ \d+$/);
+      expect(within(panel).getByLabelText(label + "页码")).toHaveValue(
+        previous ? "1" : "2",
+      );
+      if (outcome === "failure") {
+        expect(
+          previous
+            ? range
+            : within(panel).getByRole("button", { name: label + direction }),
+        ).toHaveFocus();
+      }
+      const attempts =
+        1 + Number(action === "retry") + Number(outcome === "failure");
+      expect(
+        invoke.mock.calls
+          .filter(([cmd]) => cmd === command)
+          .map(([, args]) => args.page),
+      ).toEqual([
+        ...(previous ? [0, 1] : [0]),
+        ...Array(attempts).fill(previous ? 0 : 1),
+      ]);
+    },
+  );
+
   it.each(["success", "failure", "scope"])(
     "leaves a newer focus alone during a delayed pattern turn (%s)",
     async (outcome) => {
@@ -10411,6 +10518,38 @@ describe("desktop investigation", () => {
     expect(screen.getByRole("textbox", { name: "模式页码" })).toHaveValue("2");
     expect(
       invoke.mock.calls.filter(([cmd]) => cmd === "pattern_page"),
+    ).toHaveLength(2);
+  });
+
+  it("preserves heading re-entry during a direct timeline jump failure", async () => {
+    const late = deferred<void>();
+    const invoke = bridge(async (cmd, args) => {
+      if (cmd === "open_log") return doc;
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "timeline_page") {
+        if (args.page === 1) {
+          await late.promise;
+          throw temporary;
+        }
+        return { ...timeline, total: 17 };
+      }
+    });
+    render(<App />);
+    openFile();
+    const input = await screen.findByLabelText("时间线页码");
+    input.focus();
+    fireEvent.change(input, { target: { value: "2" } });
+    fireEvent.submit(input.closest("form")!);
+    const heading = screen.getByRole("heading", { name: "事件时间线" });
+    const reveal = reenterList(heading);
+    await act(async () => late.resolve());
+    expect(heading).toHaveFocus();
+    expect(reveal).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", { name: "重试读取时间线" }),
+    ).toBeEnabled();
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "timeline_page"),
     ).toHaveLength(2);
   });
 

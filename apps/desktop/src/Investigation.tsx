@@ -318,12 +318,15 @@ function usePageTurn(
     | (TimelinePosition & {
         destination: -1 | 1 | "entry" | "minute" | "frequent" | "jump";
         pointerHeight?: number;
+        leftHeading?: boolean;
       })
     | null
   >(null);
   const { data, error } = result;
   useLayoutEffect(() => {
-    const focused = document.activeElement === heading.current;
+    const focused =
+      !pending.current?.leftHeading &&
+      document.activeElement === heading.current;
     if (restoreEntry && focused && !data && !error) {
       pending.current ??= { page, bucket, destination: "entry" };
     }
@@ -390,9 +393,14 @@ function usePageTurn(
     waiting,
     leaveHeading() {
       // Re-entering a heading is a new action, even during the same read.
-      const destination = pending.current?.destination;
-      if (destination === "entry" || destination === "minute")
+      const target = pending.current;
+      if (!target) return;
+      if (target.destination === "entry" || target.destination === "minute") {
         pending.current = null;
+      } else {
+        // Keep the turn for height cleanup and directional recovery on retry.
+        target.leftHeading = true;
+      }
     },
     locateMinute(page: number, bucket: number) {
       pending.current = { page, bucket, destination: "minute" };
@@ -420,6 +428,7 @@ function usePageTurn(
     },
     retry(destination: "entry" | "frequent" | "minute", keyboard: boolean) {
       pending.current ??= { page, bucket, destination };
+      pending.current.leftHeading = false;
       pending.current.pointerHeight = keyboard
         ? undefined
         : retryButton.current?.parentElement?.getBoundingClientRect().height;
