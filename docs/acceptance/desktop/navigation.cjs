@@ -14,6 +14,7 @@ const { exerciseBreaks } = require("./breaks.cjs");
 const { exerciseFrequency } = require("./frequency.cjs");
 const { exerciseReplies } = require("./replies.cjs");
 const { exercisePeaks } = require("./peaks.cjs");
+const { exerciseSource } = require("./source.cjs");
 const { exercisePreviews } = require("./preview.cjs");
 const {
   checkActivity,
@@ -1334,6 +1335,7 @@ async function verifyNavigation(
     session,
     recordInput,
   });
+  await exerciseSource({ evaluate, wait, enter, submitByte, checks, session });
 }
 
 module.exports = {

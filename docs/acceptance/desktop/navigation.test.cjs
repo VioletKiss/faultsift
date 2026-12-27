@@ -45,6 +45,7 @@ const { verifyPointer } = require("./pointer.cjs");
 const { verifyReaderKey } = require("./reader.cjs");
 const { holdPages, verifyCalls, verifyPending } = require("./paging.cjs");
 const { holdPeak, verifyPeakCalls } = require("./peaks.cjs");
+const { faultSource, verifySourceCalls } = require("./source.cjs");
 const {
   faultReplies,
   verifyCalls: verifyReplyCalls,
@@ -4209,4 +4210,165 @@ test("peak navigation requires two ordered pages and only the three selection re
       () => verifyPeakCalls(id, wrong, true),
       assert.AssertionError,
     );
+});
+
+const installSource = new Function(
+  "window",
+  "id",
+  `return (${faultSource})(window, ${installInvoke}, id)`,
+);
+const sourceReads = [
+  {
+    cmd: "source_at_byte",
+    args: { id, index: 0, sample: "first", offset: "8192" },
+    reply: {
+      page: 1,
+      evidence: {
+        start: "8192",
+        selectedStart: 0,
+        selectedEnd: 1,
+        bytes: [10],
+      },
+    },
+  },
+  {
+    cmd: "source_page",
+    args: { ...sessionReads.source_page, sample: "last" },
+    reply: {
+      start: "11224",
+      sampleMinute: { start: 180 },
+      sampleMinuteCount: "2",
+    },
+  },
+  {
+    cmd: "source_page",
+    args: sessionReads.source_page,
+    reply: { start: "0", sampleEnd: "8193", sampleEndPage: 1 },
+  },
+];
+
+async function sourceBridge(step = 0) {
+  const options = { headers: {} };
+  const requests = [];
+  let forwarded = 0;
+  const core = Object.freeze({
+    async invoke(cmd, args, config) {
+      const expected = requests[forwarded++];
+      assert.equal(this, core);
+      assert.equal(cmd, expected.cmd);
+      assert.equal(args, expected.args);
+      assert.equal(config, options);
+      return expected.reply;
+    },
+  });
+  const host = Object.freeze({ core });
+  const win = { __TAURI__: host };
+  const { report, finish } = installSource(win, id);
+  function read(request) {
+    requests.push(request);
+    return win.__TAURI__.core.invoke(request.cmd, request.args, options);
+  }
+  for (const prior of sourceReads.slice(0, step)) {
+    await read(prior);
+    await read(prior);
+  }
+  return {
+    read,
+    report,
+    restore() {
+      assert(finish());
+      assert.equal(win.__TAURI__, host);
+      assert.equal(forwarded, requests.length);
+    },
+  };
+}
+
+test("source retries preserve the original highlight, minute and segment replies", async () => {
+  const { read, report, restore } = await sourceBridge();
+  const originals = structuredClone(sourceReads);
+  const [byte, last, first] = sourceReads.map(({ reply }) => reply);
+  const changed = [
+    { ...byte, evidence: { ...byte.evidence, selectedEnd: 0 } },
+    { ...last, sampleMinuteCount: "0" },
+    { ...first, sampleEndPage: 0 },
+  ];
+  for (const [i, request] of sourceReads.entries()) {
+    assert.deepEqual(await read(request), changed[i]);
+    verifySourceCalls(id, report, i * 2 + 1);
+    assert.equal(await read(request), request.reply);
+    verifySourceCalls(id, report, i * 2 + 2);
+  }
+  assert.deepEqual(sourceReads, originals);
+  const { calls, faults } = report;
+  assert.deepEqual(faults, ["highlight", "minute", "segments"]);
+  const change = (i, patch) =>
+    calls.with(i, { ...calls[i], args: { ...calls[i].args, ...patch } });
+  for (const wrong of [
+    { calls: calls.slice(1), faults },
+    { calls: calls.with(2, calls[1]), faults },
+    { calls: change(1, { offset: "8193" }), faults },
+    { calls: change(3, { id: previousId }), faults },
+    { calls: change(5, { page: 1 }), faults },
+    { calls, faults: faults.slice(0, -1) },
+    { calls, faults: faults.toReversed() },
+  ])
+    assert.throws(() => verifySourceCalls(id, wrong, 6), assert.AssertionError);
+  for (const request of sourceReads)
+    assert.equal(await read(request), request.reply);
+  assert.equal(calls.length, 7);
+  assert.throws(() => verifySourceCalls(id, report, 6), assert.AssertionError);
+  restore();
+});
+
+test("incorrect source reads and unrecognized host evidence never trigger a fault", async () => {
+  const [byte, last, first] = sourceReads.map(({ reply }) => reply);
+  const malformed = [
+    { ...byte, evidence: { ...byte.evidence, bytes: [13] } },
+    { ...last, sampleMinute: { start: 1020 } },
+    { ...first, sampleEnd: "8192" },
+  ];
+  for (const [i, request] of sourceReads.entries()) {
+    const { args } = request;
+    for (const patch of [
+      { cmd: "pattern_page" },
+      { args: { ...args, id: previousId } },
+      { args: { ...args, index: 1 } },
+      { args: { ...args, sample: args.sample === "last" ? "first" : "last" } },
+      { args: i ? { ...args, page: 1 } : { ...args, offset: "8193" } },
+      { reply: null },
+      { reply: malformed[i] },
+    ]) {
+      const { read, report, restore } = await sourceBridge(i);
+      const wrong = { ...request, ...patch };
+      assert.equal(await read(wrong), wrong.reply);
+      assert.equal(await read(request), request.reply);
+      assert.equal(report.faults.length, i);
+      assert.throws(
+        () => verifySourceCalls(id, report, i * 2 + 2),
+        assert.AssertionError,
+      );
+      restore();
+    }
+  }
+});
+
+test("source rejection and delivery after cleanup preserve the native result", async () => {
+  for (const [i, request] of sourceReads.entries()) {
+    const rejected = await sourceBridge(i);
+    const error = new Error("source read failed");
+    await assert.rejects(
+      rejected.read({ ...request, reply: Promise.reject(error) }),
+      (e) => e === error,
+    );
+    assert.equal(rejected.report.faults.length, i);
+    rejected.restore();
+
+    const late = await sourceBridge(i);
+    const { promise, resolve } = Promise.withResolvers();
+    const pending = late.read({ ...request, reply: promise });
+    late.restore();
+    resolve(request.reply);
+    assert.equal(await pending, request.reply);
+    assert.equal(late.report.faults.length, i);
+  }
 });
