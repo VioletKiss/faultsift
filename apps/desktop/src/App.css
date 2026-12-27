@@ -167,10 +167,11 @@ button.primary:enabled:hover {
    shift the investigation. Leave room above keyboard scroll destinations. */
 html:has(.replacement-progress) {
   --scan-height: 5.5rem;
-  scroll-padding-top: calc(var(--scan-height) + 6px);
+  --scan-inset: calc(var(--scan-height) + 6px);
+  scroll-padding-top: var(--scan-inset);
 }
 html:has(.replacement-progress [role="alert"]) {
-  scroll-padding-top: calc(var(--scan-height) + 4rem + 6px);
+  --scan-inset: calc(var(--scan-height) + 4rem + 6px);
 }
 .replacement-progress {
   position: sticky;
@@ -998,6 +999,22 @@ html:has(.patterns) {
 .no-source {
   padding: 15px;
   color: var(--muted);
+}
+/* Let the loading text follow the visible part of the reserved list area.
+   Clip at the panel edge without making it a scroll container. */
+.panel:has(> .page-wait) {
+  display: flex;
+  flex-direction: column;
+  overflow: clip;
+  /* Removing the minute field can otherwise anchor the window to a moving peak. */
+  overflow-anchor: none;
+}
+.page-wait {
+  flex: 1 0 auto;
+}
+.page-wait > .notice {
+  position: sticky;
+  top: var(--scan-inset, 0px);
 }
 .pager,
 .source-nav,

@@ -261,9 +261,11 @@ function usePageTurn(
   const next = useRef<HTMLButtonElement>(null);
   const range = useRef<HTMLSpanElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
+  const waiting = useRef<HTMLDivElement>(null);
   const pending = useRef<
     | (TimelinePosition & {
         destination: -1 | 1 | "entry" | "minute" | "frequent" | "jump";
+        pointerHeight?: number;
       })
     | null
   >(null);
@@ -276,7 +278,18 @@ function usePageTurn(
     const target = pending.current;
     if (!target) return;
     const current = target.page === page && target.bucket === bucket;
-    if (current && !data && !error) return;
+    if (current && !data && !error) {
+      const space = waiting.current;
+      if (!space || target.pointerHeight === undefined) return;
+      // Keep the notice in the space vacated by the list or failure.
+      // A superseding read can reuse this node without settling first.
+      space.classList.add("page-wait");
+      space.style.minHeight = target.pointerHeight + "px";
+      return () => {
+        space.classList.remove("page-wait");
+        space.style.minHeight = "";
+      };
+    }
     const panel = heading.current?.closest("section");
     if (panel) panel.style.minHeight = "";
     if (
@@ -322,6 +335,7 @@ function usePageTurn(
     next,
     range,
     retryButton,
+    waiting,
     leaveHeading() {
       // Re-entering a heading is a new action, even during the same read.
       const destination = pending.current?.destination;
@@ -348,11 +362,15 @@ function usePageTurn(
         page: page + direction,
         bucket: destinationBucket,
         destination: direction,
+        pointerHeight: keyboard ? undefined : 0,
       };
       focusWhileLoading(keyboard);
     },
     retry(destination: "entry" | "frequent", keyboard: boolean) {
       pending.current ??= { page, bucket, destination };
+      pending.current.pointerHeight = keyboard
+        ? undefined
+        : retryButton.current?.parentElement?.getBoundingClientRect().height;
       focusWhileLoading(keyboard);
       result.retry();
     },
@@ -435,18 +453,22 @@ function LoadState({
   error,
   retry,
   retryButton,
+  waiting,
 }: {
   label: string;
   error?: DesktopFailure;
   retry: MouseEventHandler<HTMLButtonElement>;
   retryButton?: Ref<HTMLButtonElement>;
+  waiting?: Ref<HTMLDivElement>;
 }) {
-  if (!error)
-    return (
+  if (!error) {
+    const status = (
       <p className="notice" role="status">
         正在读取{label}…
       </p>
     );
+    return waiting ? <div ref={waiting}>{status}</div> : status;
+  }
   return (
     <div className="notice read-failure" role="alert">
       <div>
@@ -986,6 +1008,7 @@ function TimelinePanel({
           error={res.error}
           retry={(event) => turn.retry("entry", event.detail === 0)}
           retryButton={turn.retryButton}
+          waiting={turn.waiting}
         />
       )}
       {/* Keep the same minute under the pointer when the hint appears. */}
@@ -1561,6 +1584,7 @@ function PatternPanel({
           label="故障模式"
           error={res.error}
           retryButton={turn.retryButton}
+          waiting={turn.waiting}
           retry={(event) =>
             turn.retry(
               pending.current ? "frequent" : "entry",

@@ -9209,6 +9209,7 @@ describe("desktop investigation", () => {
       openFile();
       await screen.findByRole("button", { name: label + "下一页" });
       const title = screen.getByRole("heading", { name: heading });
+      const panel = title.closest("section")!;
       const focus = vi.spyOn(title, "focus");
       const turn = async (
         direction: string,
@@ -9223,6 +9224,12 @@ describe("desktop investigation", () => {
         fireEvent.click(arrow(), { detail: input === "keyboard" ? 0 : 1 });
         expect(title).toHaveFocus();
         expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
+        const status = within(panel).getByRole("status");
+        expect(status).toHaveTextContent(
+          label === "模式" ? "正在读取故障模式…" : "正在读取时间线…",
+        );
+        expect(Boolean(status.closest(".page-wait"))).toBe(input === "pointer");
+        expect(within(panel).queryByRole("toolbar")).toBeNull();
         if (input === "keyboard")
           expect(reveal).toHaveBeenCalledExactlyOnceWith({
             block: "nearest",
@@ -9232,6 +9239,8 @@ describe("desktop investigation", () => {
         const range = await screen.findByText(
           `${page * size + 1}–${Math.min((page + 1) * size, total)} / ${total}`,
         );
+        expect(panel.querySelector(".page-wait")).toBeNull();
+        expect(status).not.toBeInTheDocument();
         if (page === 0 || page === 2) {
           expect(range).toHaveFocus();
           expect(range.tabIndex).toBe(-1);
@@ -13869,17 +13878,28 @@ describe("desktop investigation", () => {
       const focus = vi.spyOn(title, "focus");
       const reveal = vi.fn();
       title.scrollIntoView = reveal;
+      const panel = title.closest("section")!;
+      vi.spyOn(
+        within(panel).getByRole("alert"),
+        "getBoundingClientRect",
+      ).mockReturnValue(new DOMRect(0, 0, 360, 126));
       first.focus();
       fireEvent.click(first, { detail: 1 });
       expect(title).toHaveFocus();
       expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
       expect(reveal).not.toHaveBeenCalled();
+      const status = within(panel).getByRole("status");
+      expect(status).toHaveTextContent(`正在读取${label}…`);
+      expect(status.closest(".page-wait")).toHaveStyle({ minHeight: "126px" });
       const next = await retry();
+      expect(panel.querySelector(".page-wait")).toBeNull();
+      expect(status).not.toBeInTheDocument();
       expect(next).toHaveFocus();
       expectFreshEnter(next);
       fireEvent.click(next, { detail: 0 });
       expect(title).toHaveFocus();
       expect(screen.getByText(`正在读取${label}…`)).toBeVisible();
+      expect(panel.querySelector(".page-wait")).toBeNull();
       expect(reveal).toHaveBeenCalledExactlyOnceWith({
         block: "nearest",
         inline: "nearest",
@@ -13919,9 +13939,18 @@ describe("desktop investigation", () => {
     expect(attempts).toBe(2);
   });
 
-  it.each(["success", "error", "scope", "replacement"])(
-    "retires list retry focus when the user moves on (%s)",
-    async (outcome) => {
+  it.each([
+    ["success", "keyboard"],
+    ["error", "keyboard"],
+    ["scope", "keyboard"],
+    ["replacement", "keyboard"],
+    ["success", "pointer"],
+    ["error", "pointer"],
+    ["scope", "pointer"],
+    ["replacement", "pointer"],
+  ])(
+    "retires list retry focus when the user moves on (%s, %s)",
+    async (outcome, input) => {
       const late = deferred<void>();
       let reads = 0,
         opens = 0;
@@ -13950,18 +13979,33 @@ describe("desktop investigation", () => {
       const title = screen.getByRole("heading", { name: "故障模式" });
       const reveal = vi.fn();
       title.scrollIntoView = reveal;
+      const panel = title.closest("section")!;
+      const keyboard = input === "keyboard";
+      vi.spyOn(
+        within(panel).getByRole("alert"),
+        "getBoundingClientRect",
+      ).mockReturnValue(new DOMRect(0, 0, 300, 103));
       retry.focus();
-      fireEvent.click(retry, { detail: 0 });
+      fireEvent.click(retry, { detail: keyboard ? 0 : 1 });
       expect(title).toHaveFocus();
-      expect(reveal).toHaveBeenCalledTimes(1);
+      expect(reveal).toHaveBeenCalledTimes(keyboard ? 1 : 0);
       const minute = screen.getByRole("button", { name: /00:01，WARN/ });
       minute.focus();
+      const status = within(panel).getByRole("status");
+      if (!keyboard)
+        expect(status.closest(".page-wait")).toHaveStyle({
+          minHeight: "103px",
+        });
       if (outcome === "scope") fireEvent.click(minute);
       if (outcome === "replacement") openFile();
       const changed = outcome === "scope" || outcome === "replacement";
       if (changed) await screen.findByText("current.Service");
+      if (changed) expect(document.querySelector(".page-wait")).toBeNull();
       await act(async () => late.resolve());
-      expect(reveal).toHaveBeenCalledTimes(1);
+      expect(status).not.toBeInTheDocument();
+      expect(document.querySelector(".page-wait")).toBeNull();
+      expect(panel.style.minHeight).toBe("");
+      expect(reveal).toHaveBeenCalledTimes(keyboard ? 1 : 0);
       expect(
         outcome === "replacement"
           ? screen.getByRole("heading", { name: "other.log" })
