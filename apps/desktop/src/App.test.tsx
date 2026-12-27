@@ -1075,7 +1075,7 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(before);
   });
 
-  it("clears a confirmed first-page range at the top without moving the pager or reading again", async () => {
+  it("keeps a confirmed range on sample reselection and clears it only on an explicit return", async () => {
     const invoke = await openScopedSample(() => ({
       ...evidence,
       bytes: [65, 66, 67],
@@ -1088,6 +1088,17 @@ describe("desktop investigation", () => {
     pane.focus();
     window.getSelection()!.selectAllChildren(pane);
     fireEvent.keyDown(pane, { key: "Enter", ctrlKey: true });
+    fireEvent.change(byteField(), { target: { value: "2" } });
+    const first = screen.getByRole("button", {
+      name: "首个样本",
+      pressed: true,
+    });
+    first.focus();
+    fireEvent.click(first, { detail: 1 });
+    expect(first).toHaveFocus();
+    expect(screen.getByLabelText("日志原文")).toBe(pane);
+    expect(pane.querySelector("[data-byte-target]")).toHaveTextContent("41");
+    expect(byteField()).toHaveValue("2");
     pane.scrollTop = 0;
     fireEvent.scroll(pane);
     expect(screen.getByText("原文选区 [0, 3) · 3 字节")).toBeVisible();
@@ -1102,6 +1113,159 @@ describe("desktop investigation", () => {
     expect(home).toHaveFocus();
     expect(home).toHaveAttribute("aria-disabled", "true");
     expect(invoke).toHaveBeenCalledTimes(before);
+  });
+
+  it("keeps later text, a pending byte and preceding hex context on last sample reselection", async () => {
+    const pending = deferred<unknown>();
+    const lastPage = {
+      ...evidence,
+      start: "8192",
+      sampleStart: "8192",
+      sampleEnd: "8193",
+      previous: true,
+    };
+    const invoke = await openScopedSample(
+      ({ sample, page }) => {
+        if (sample === "first") return evidence;
+        return page
+          ? { ...lastPage, start: "16384", selectedEnd: 0 }
+          : lastPage;
+      },
+      () => pending.promise,
+    );
+    const last = screen.getByRole("button", { name: "末个样本" });
+    last.focus();
+    fireEvent.click(last);
+    await screen.findByLabelText("日志原文");
+    fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
+    const later = await screen.findByLabelText("日志原文");
+    invoke.mockClear();
+    fireEvent.click(last);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("日志原文")).toBe(later);
+    expect(later.textContent).toBe("A");
+    locateByte("0");
+    last.focus();
+    fireEvent.click(last);
+    expectSourceLoading(true);
+    await act(async () =>
+      pending.resolve({
+        page: -1,
+        evidence: {
+          ...lastPage,
+          start: "0",
+          previous: false,
+          selectedStart: 1,
+        },
+      }),
+    );
+    const pane = screen.getByLabelText("日志原文");
+    expect(last).toHaveFocus();
+    pane.scrollTop = 53;
+    fireEvent.scroll(pane);
+    fireEvent.change(byteField(), { target: { value: "5" } });
+    fireEvent.click(last);
+    expect(screen.getByLabelText("日志原文")).toBe(pane);
+    expect(pane.scrollTop).toBe(53);
+    expect(pane.querySelector("[data-byte-target]")).toHaveTextContent("41");
+    expect(byteField()).toHaveValue("5");
+    fireEvent.click(screen.getByRole("button", { name: "首个样本" }));
+    const first = await screen.findByLabelText("日志原文");
+    expect(first.querySelector("[data-byte-target]")).toBeNull();
+    expect(byteField()).toHaveValue("");
+    expect(invoke.mock.calls).toEqual([
+      ["source_at_byte", { id: doc.id, index: 0, sample: "last", offset: "0" }],
+      ["source_page", { id: doc.id, index: 0, sample: "first", page: 0 }],
+    ]);
+  });
+
+  it.each(["relative", "absolute"])(
+    "allows deliberate sample reselection after a failed %s read, including single occurrences",
+    async (kind) => {
+      const head = {
+        ...evidence,
+        start: "1",
+        sampleStart: "1",
+        sampleEnd: "2",
+        previous: true,
+      };
+      const fail = () => {
+        throw temporary;
+      };
+      const invoke = await openScopedSample(
+        ({ page }) => (page === 0 ? head : fail()),
+        fail,
+        { ...group, global: "1" },
+      );
+      const first = screen.getByRole("button", { name: "首个样本" });
+      expect(screen.getByRole("button", { name: "末个样本" })).toBeDisabled();
+      invoke.mockClear();
+      if (kind === "relative")
+        fireEvent.click(screen.getByRole("button", { name: /上一段/ }));
+      else locateByte("0");
+      first.focus();
+      const retry = await screen.findByRole("button", { name: "重试读取原文" });
+      expect(first).toHaveFocus();
+      expectFreshEnter(first);
+      fireEvent.click(retry);
+      await screen.findByRole("button", { name: "重试读取原文" });
+      first.focus();
+      fireEvent.click(first);
+      await screen.findByLabelText("日志原文");
+      expect(first).toHaveFocus();
+      expect(byteField()).toHaveValue("");
+      const key = { id: doc.id, index: 0, sample: "first" };
+      const request =
+        kind === "relative"
+          ? ["source_page", { ...key, page: -1 }]
+          : ["source_at_byte", { ...key, offset: "0" }];
+      expect(invoke.mock.calls).toEqual([
+        request,
+        request,
+        ["source_page", { ...key, page: 0 }],
+      ]);
+    },
+  );
+
+  it("keeps the failed page-zero class jump for manual retry on sample reselection", async () => {
+    const primary = { name: "A", page: 0 };
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(evidence)
+      .mockResolvedValueOnce(evidence)
+      .mockRejectedValueOnce(temporary)
+      .mockResolvedValue({
+        ...evidence,
+        classSpans: [{ kind: "primary", start: 0, end: 1 }],
+      });
+    await openScopedSample(read, undefined, {
+      ...group,
+      exception: { primary, cause: null, partial: false },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "末个样本" }));
+    await screen.findByLabelText("日志原文");
+    fireEvent.click(
+      screen.getByRole("button", { name: /首个样本 · 主异常 A/ }),
+    );
+    const retry = await screen.findByRole("button", { name: "重试读取原文" });
+    fireEvent.click(
+      screen.getByRole("button", { name: "首个样本", pressed: true }),
+    );
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(retry).toBeVisible();
+    const measure = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.matches("[data-class=primary]")
+          ? new DOMRect(0, 500, 30, 20)
+          : new DOMRect();
+      });
+    onTestFinished(() => measure.mockRestore());
+    fireEvent.click(retry);
+    const pane = await screen.findByLabelText("日志原文");
+    expect(pane).toHaveFocus();
+    expect(pane.scrollTop).toBeGreaterThan(0);
+    expect(read).toHaveBeenCalledTimes(4);
   });
 
   it("returns locally after an absolute first-page read and ignores a retired pane", async () => {

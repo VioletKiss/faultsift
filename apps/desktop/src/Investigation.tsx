@@ -3053,12 +3053,20 @@ function SourcePanel({
               key={s}
               aria-pressed={sample === s}
               disabled={s === "last" && group.global === "1"}
+              title={
+                s === sample && res.error && request !== 0
+                  ? "改为读取当前样本的首段"
+                  : undefined
+              }
+              onKeyDown={preventRepeatedEnter}
               onClick={() => {
+                // Preserve the read and its exact destination. After a failed
+                // jump or page turn the pager is disabled, so allow a return.
+                if (s === sample && (!res.error || request === 0)) return;
                 pending.current = null;
                 setMarker(null);
                 setSample(s);
-                if (s !== sample || !data || page !== 0)
-                  navigate({ request: 0 });
+                navigate({ request: 0 });
               }}
             >
               {s === "first" ? "首个样本" : "末个样本"}
