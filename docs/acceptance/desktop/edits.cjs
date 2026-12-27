@@ -1,9 +1,53 @@
 const assert = require("node:assert/strict");
 const { controlReplacement, installInvoke } = require("./replacement.cjs");
 
+// Input commands are queued on the socket. Observe delivery independently
+// of the expected field value so a bad edit still fails the next assertion.
+function watchEditKeys(doc) {
+  let stroke;
+  function observe(event) {
+    if (!stroke) return;
+    stroke.valid &&=
+      stroke.count < 2 &&
+      event.type === (stroke.count === 0 ? "keydown" : "keyup") &&
+      event.isTrusted &&
+      !event.repeat &&
+      !event.isComposing &&
+      event.target === stroke.field &&
+      event.key === stroke.key &&
+      event.shiftKey === stroke.shift &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey;
+    stroke.count++;
+  }
+  doc.addEventListener("keydown", observe, true);
+  doc.addEventListener("keyup", observe, true);
+  return {
+    arm(field, key, shift = false) {
+      if (stroke || !field || doc.activeElement !== field)
+        throw Error("Cannot start edit key " + key);
+      stroke = { field, key, shift, count: 0, valid: true };
+    },
+    released() {
+      if (!stroke) return false;
+      if (!stroke.valid)
+        throw Error("Unexpected edit key delivery for " + stroke.key);
+      if (stroke.count !== 2) return false;
+      stroke = undefined;
+      return true;
+    },
+    stop() {
+      doc.removeEventListener("keydown", observe, true);
+      doc.removeEventListener("keyup", observe, true);
+      stroke = undefined;
+    },
+  };
+}
+
 // This runs in the isolated WebView2 document. Keep the actual nodes so an
 // accidental reload cannot pass just by returning identical sample bytes.
-function watchEdits(control, install) {
+function watchEdits(control, install, watchKeys) {
   const $ = (selector) => document.querySelector(selector);
   const byte = $(".byte-jump input");
   const segment = $(".source-nav input");
@@ -17,16 +61,12 @@ function watchEdits(control, install) {
       return invoke(cmd, ...args);
     }),
   );
-  let submitted = false;
-  const release = (event) => {
-    if (event.isTrusted && event.key === "Enter") submitted = true;
-  };
-  segment.addEventListener("keyup", release);
+  const keys = watchKeys(document);
   window.navigationEdit = {
     byte,
     segment,
     bridge,
-    released: () => submitted,
+    keys,
     state(field) {
       const id = field.getAttribute("aria-describedby");
       const error = id && document.getElementById(id);
@@ -53,7 +93,7 @@ function watchEdits(control, install) {
       };
     },
     finish() {
-      segment.removeEventListener("keyup", release);
+      keys.stop();
       delete window.navigationEdit;
       return bridge.restore();
     },
@@ -93,6 +133,17 @@ async function exerciseEdits({ send, wait, evaluate, pressEnter, check }) {
         modifiers,
       });
   }
+  async function editKey(field, name, code, shift = false) {
+    await evaluate(
+      `navigationEdit.keys.arm(navigationEdit.${field}, "${name}", ${shift})`,
+    );
+    if (name === "Enter") pressEnter();
+    else key(name, name, code, shift ? 8 : 0);
+    await wait(
+      `${field} ${shift ? "Shift+" : ""}${name}`,
+      "navigationEdit.keys.released()",
+    );
+  }
   const insert = (text) => send("Input.insertText", { text });
   const verify = async (field, step) =>
     verifyEdit(
@@ -100,16 +151,18 @@ async function exerciseEdits({ send, wait, evaluate, pressEnter, check }) {
       step,
     );
   assert(
-    await evaluate(`(${watchEdits})(${controlReplacement}, ${installInvoke})`),
+    await evaluate(
+      `(${watchEdits})(${controlReplacement}, ${installInvoke}, ${watchEditKeys})`,
+    ),
   );
   let restored;
   try {
     await evaluate("navigationEdit.byte.focus()");
     insert("307");
     await wait("byte draft", "navigationEdit.byte.value === '307'");
-    key("End", "End", 35);
-    key("ArrowLeft", "ArrowLeft", 37);
-    key("ArrowLeft", "ArrowLeft", 37, 8);
+    await editKey("byte", "End", 35);
+    await editKey("byte", "ArrowLeft", 37);
+    await editKey("byte", "ArrowLeft", 37, true);
     await verify("byte", "selected");
     key("o", "KeyO", 79, 2);
     await wait(
@@ -132,7 +185,7 @@ async function exerciseEdits({ send, wait, evaluate, pressEnter, check }) {
     insert("5");
     await wait("correct draft", "navigationEdit.byte.value !== '307'");
     await verify("byte", "corrected");
-    key("Escape", "Escape", 27);
+    await editKey("byte", "Escape", 27);
     await verify("byte", "discarded");
     await check("edit byte after cancellation", "17");
 
@@ -140,10 +193,9 @@ async function exerciseEdits({ send, wait, evaluate, pressEnter, check }) {
     insert("2🚀");
     await wait("segment edit", "navigationEdit.segment.value !== '1'");
     await verify("segment", "rejected");
-    pressEnter();
-    await wait("segment Enter", "navigationEdit.released()");
+    await editKey("segment", "Enter");
     await verify("segment", "rejected");
-    key("Escape", "Escape", 27);
+    await editKey("segment", "Escape", 27);
     await verify("segment", "reset");
     await check("edit segment overflow", "17");
   } finally {
@@ -152,4 +204,4 @@ async function exerciseEdits({ send, wait, evaluate, pressEnter, check }) {
   assert(restored, "restore edit bridge and validate calls");
 }
 
-module.exports = { exerciseEdits, verifyEdit };
+module.exports = { exerciseEdits, verifyEdit, watchEditKeys };

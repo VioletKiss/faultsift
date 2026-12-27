@@ -20,7 +20,7 @@ const {
   verifyPlainMode,
 } = require("./breaks.cjs");
 const { verifyDrag } = require("./drag.cjs");
-const { verifyEdit } = require("./edits.cjs");
+const { verifyEdit, watchEditKeys } = require("./edits.cjs");
 const { verifyFeedback, visible } = require("./feedback.cjs");
 const { patternFixture, verifyRows, verifyPage } = require("./patterns.cjs");
 const {
@@ -3438,6 +3438,96 @@ test("a held cancellation retry must reach the old button without activating it"
     assert.throws(() => verifyRestored({ ...state, ...change }), {
       code: "ERR_ASSERTION",
     });
+});
+
+function editKeys() {
+  const field = {};
+  const listeners = new Map();
+  const keys = watchEditKeys({
+    activeElement: field,
+    addEventListener(type, listener, capture) {
+      assert.equal(capture, true);
+      assert(!listeners.has(type));
+      listeners.set(type, listener);
+    },
+    removeEventListener(type, listener, capture) {
+      assert.equal(capture, true);
+      assert.equal(listeners.get(type), listener);
+      listeners.delete(type);
+    },
+  });
+  function send(type, key, shiftKey = false, patch) {
+    listeners.get(type)({
+      type,
+      key,
+      target: field,
+      isTrusted: true,
+      repeat: false,
+      shiftKey,
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      ...patch,
+    });
+  }
+  return { keys, field, send, listeners };
+}
+
+test("each edit waits for its own key press and consumes the release once", () => {
+  const { keys, field, send, listeners } = editKeys();
+  assert.throws(() => keys.arm({}, "Escape"), /Cannot start/);
+  send("keyup", "End");
+  assert.equal(keys.released(), false);
+  for (const [key, shift] of [
+    ["End"],
+    ["ArrowLeft"],
+    ["ArrowLeft", true],
+    ["ArrowRight"],
+    ["ArrowRight", true],
+    ["Escape"],
+    ["Enter"],
+  ]) {
+    keys.arm(field, key, shift);
+    assert.throws(() => keys.arm(field, key, shift), /Cannot start/);
+    assert.equal(keys.released(), false);
+    send("keydown", key, shift);
+    assert.equal(keys.released(), false);
+    send("keyup", key, shift);
+    assert.equal(keys.released(), true);
+    assert.equal(keys.released(), false);
+  }
+  keys.arm(field, "Escape");
+  send("keydown", "Escape");
+  send("keyup", "Escape");
+  send("keyup", "Escape");
+  assert.throws(() => keys.released(), /Unexpected edit key/);
+  keys.stop();
+  assert.equal(listeners.size, 0);
+});
+
+test("either half of an edit key pair fails on wrong order, target or key state", () => {
+  for (const type of ["keydown", "keyup"]) {
+    for (const patch of [
+      { target: {} },
+      { key: "ArrowRight" },
+      { isTrusted: false },
+      { isComposing: true },
+      { repeat: true },
+      { shiftKey: false },
+      { altKey: true },
+      { ctrlKey: true },
+      { metaKey: true },
+      { type: type === "keydown" ? "keyup" : "keydown" },
+    ]) {
+      const { keys, field, send, listeners } = editKeys();
+      keys.arm(field, "ArrowLeft", true);
+      if (type === "keyup") send("keydown", "ArrowLeft", true);
+      send(patch.type ?? type, "ArrowLeft", true, patch);
+      assert.throws(() => keys.released(), /Unexpected edit key/);
+      keys.stop();
+      assert.equal(listeners.size, 0);
+    }
+  }
 });
 
 function checkEdit(step, draft, changes) {
