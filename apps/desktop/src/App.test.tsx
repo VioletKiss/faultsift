@@ -8067,6 +8067,7 @@ describe("desktop investigation", () => {
   ])(
     "keeps focus in %s across failed and successful retries",
     async (name, label, region) => {
+      const isActivity = name === "pattern_activity";
       const recovered = deferred<unknown>();
       let calls = 0;
       const invoke = bridge((cmd) => {
@@ -8085,31 +8086,63 @@ describe("desktop investigation", () => {
       );
       const row = await screen.findByRole("button", { name: /orders.Service/ });
       row.focus();
+      const reveal = trackScroll();
       fireEvent.click(row);
       const source = await screen.findByLabelText("日志原文");
       const retry = () =>
         screen.findByRole("button", { name: "重试读取" + label });
       const first = await retry();
       expect(row).toHaveFocus();
+      const pending = screen.getByLabelText(
+        isActivity ? "模式活动状态" : region,
+      );
+      expect(reveal.mock.contexts).not.toContain(pending);
+      function retryAndCheckReading(button: HTMLElement, detail: number) {
+        const alert = within(pending).getByRole("alert");
+        reveal.mockClear();
+        reveal.mockImplementationOnce(() => {
+          const message = within(pending).queryByText(
+            isActivity ? "正在读取模式活动…" : /读取中…/,
+          );
+          return {
+            focused: document.activeElement === pending,
+            failed: alert.isConnected,
+            reading: !!message && !message.closest("[hidden]"),
+          };
+        });
+        fireEvent.click(button, { detail });
+        expect(pending).toHaveFocus();
+        expect(reveal.mock.contexts[0]).toBe(pending);
+        expect(reveal).toHaveBeenCalledExactlyOnceWith({
+          block: "nearest",
+          inline: "nearest",
+        });
+        expect(reveal).toHaveReturnedWith({
+          focused: true,
+          failed: false,
+          reading: true,
+        });
+        reveal.mockClear();
+      }
       const before = invoke.mock.calls.length;
       first.focus();
-      fireEvent.click(first);
+      retryAndCheckReading(first, 0);
       const again = await retry();
       expect(again).not.toBe(first);
-      expect(again).toHaveFocus();
+      expectRetryReveal(reveal, again);
       expectFreshEnter(again);
-      fireEvent.click(again);
-      const pending = document.activeElement;
+      within(pending).getByRole("alert").getBoundingClientRect = () =>
+        new DOMRect(0, 0, 460, window.innerHeight + 100);
+      retryAndCheckReading(again, 1);
       expect(pending).toHaveAttribute("tabindex", "-1");
-      expect(pending).toHaveTextContent("读取");
       await act(async () =>
-        recovered.resolve(name === "pattern_activity" ? activity : neighbors),
+        recovered.resolve(isActivity ? activity : neighbors),
       );
       const summary = screen.getByLabelText(region);
       expect(summary).toBe(pending);
       expect(summary).toHaveFocus();
+      expect(reveal.mock.contexts).toEqual([summary]);
       expect(within(summary).getAllByRole("button").length).toBeGreaterThan(0);
-      const isActivity = name === "pattern_activity";
       expect(fireEvent.keyDown(summary, { key: "Escape" })).toBe(!isActivity);
       expect(isActivity ? row : summary).toHaveFocus();
       expect(screen.getByLabelText("日志原文")).toBe(source);

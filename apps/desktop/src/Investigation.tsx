@@ -186,9 +186,9 @@ function useActivityRead<T>(read: () => Promise<T>, invalidate: Invalidate) {
     if (!panel) return;
     if (error && panel.contains(document.activeElement)) {
       focusReadRetry(retryButton.current, panel);
-    } else if (data && document.activeElement === panel) {
-      // A held Enter must not activate a restored minute action.
-      focusAndReveal(panel);
+    } else if (document.activeElement === panel) {
+      // Both pending and ready layouts can differ from the outgoing alert.
+      panel.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     }
   }, [data, error]);
   return {
@@ -199,7 +199,8 @@ function useActivityRead<T>(read: () => Promise<T>, invalidate: Invalidate) {
       error,
       retryButton,
       retry() {
-        focusAndReveal(region.current);
+        // Keep Enter off the restored minute actions while Retry unmounts.
+        region.current?.focus({ preventScroll: true });
         retry();
       },
     },
