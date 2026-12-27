@@ -9414,7 +9414,7 @@ describe("desktop investigation", () => {
     fireEvent.click(screen.getByRole("button", { name: /定位 ERROR 峰值/ }));
     const warn = screen.getByRole("button", { name: /定位 WARN 峰值/ });
     warn.focus();
-    fireEvent.click(warn);
+    fireEvent.click(warn, { detail: 1 });
     const first = {
       ...timeline.rows[0],
       start: 1200,
@@ -11351,6 +11351,160 @@ describe("desktop investigation", () => {
     ).toEqual([null, 0, null]);
   });
 
+  function activatePeak(button: HTMLElement) {
+    act(() => button.focus());
+    fireEvent.click(button, { detail: 0 });
+  }
+
+  it("focuses a keyboard peak on the current page and preserves the last hex sample on repeat", async () => {
+    const invoke = bridge((cmd, args) => {
+      if (cmd === "open_log")
+        return { ...doc, warnPeak: { start: 60, page: 0, count: "1" } };
+      if (cmd === "timeline_page") return timeline;
+      if (cmd === "pattern_page") return patterns;
+      if (cmd === "pattern_neighbors") return neighbors;
+      if (cmd === "pattern_activity") return activity;
+      if (cmd === "source_page")
+        return { ...evidence, bytes: [args.sample === "last" ? 76 : 65] };
+    });
+    render(<App />);
+    openFile();
+    const row = await screen.findByRole("button", {
+      name: /^1970-01-01 00:01/,
+    });
+    const jump = screen.getByRole("button", { name: /定位 WARN 峰值/ });
+    invoke.mockClear();
+    activatePeak(jump);
+    expect(row).toHaveFocus();
+    expectFreshEnter(row);
+    expect(row).toHaveAttribute("aria-pressed", "true");
+    const pattern = await screen.findByRole("button", {
+      name: /orders.Service/,
+    });
+    fireEvent.keyDown(row, { key: "ArrowRight" });
+    expect(pattern).toHaveFocus();
+    fireEvent.keyDown(pattern, { key: "ArrowLeft" });
+    expect(row).toHaveFocus();
+    expect(invoke.mock.calls).toEqual([
+      ["pattern_page", { id: doc.id, page: 0, bucket: 60 }],
+    ]);
+    fireEvent.click(pattern);
+    const last = await screen.findByRole("button", { name: "末个样本" });
+    fireEvent.click(last);
+    fireEvent.click(await screen.findByRole("button", { name: "十六进制" }));
+    const source = screen.getByLabelText("日志原文");
+    source.scrollTop = 47;
+    invoke.mockClear();
+    activatePeak(jump);
+    expect(row).toHaveFocus();
+    expect(pattern).toHaveAttribute("aria-pressed", "true");
+    expect(last).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByLabelText("日志原文")).toBe(source);
+    expect(source.textContent).toBe("4c");
+    expect(source.scrollTop).toBe(47);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "stay",
+    "repeat",
+    "leave",
+    "scroll",
+    "retry scroll",
+    "other peak",
+    "return to peak",
+  ])(
+    "respects focus during a delayed keyboard peak jump (%s)",
+    async (action) => {
+      const pending = deferred<void>();
+      let fail = action === "retry scroll";
+      const invoke = bridge(async (cmd, args) => {
+        if (cmd === "open_log")
+          return {
+            ...doc,
+            errorPeak: { start: 1800, page: 1, count: "3" },
+            warnPeak: { start: 60, page: 0, count: "1" },
+          };
+        if (cmd === "timeline_page") {
+          if (args.page === 0) return { ...timeline, total: 18 };
+          if (fail) {
+            fail = false;
+            throw temporary;
+          }
+          await pending.promise;
+          return {
+            total: 18,
+            rows: [
+              { ...timeline.rows[0], start: 1200 },
+              { ...timeline.rows[0], start: 1800, error: "3" },
+            ],
+          };
+        }
+        if (cmd === "pattern_page") return patterns;
+      });
+      render(<App />);
+      openFile();
+      await screen.findByRole("toolbar", { name: "时间线分钟" });
+      const jump = screen.getByRole("button", { name: /定位 ERROR 峰值/ });
+      const heading = screen.getByRole("heading", { name: "事件时间线" });
+      const close = screen.getByRole("button", { name: "关闭文件" });
+      activatePeak(jump);
+      expect(heading).toHaveFocus();
+      if (action === "retry scroll") {
+        const retry = await screen.findByRole("button", {
+          name: "重试读取时间线",
+        });
+        expect(retry).toHaveFocus();
+        fireEvent.click(retry);
+        expect(heading).toHaveFocus();
+      }
+      invoke.mockClear();
+      if (action === "repeat") {
+        activatePeak(jump);
+        expect(heading).toHaveFocus();
+      }
+      if (action === "leave") act(() => close.focus());
+      const scrolled = action === "scroll" || action === "retry scroll";
+      if (scrolled)
+        heading.getBoundingClientRect = () => new DOMRect(0, -100, 200, 20);
+      const browsing = action === "other peak" || action === "return to peak";
+      const owner =
+        action === "other peak"
+          ? screen.getByRole("button", { name: /定位 WARN 峰值/ })
+          : jump;
+      if (browsing) act(() => owner.focus());
+      // The destination row mounts and can scroll in the same commit.
+      const buttons = HTMLButtonElement.prototype;
+      const original = Object.getOwnPropertyDescriptor(
+        buttons,
+        "scrollIntoView",
+      );
+      const reveal = vi.fn();
+      Object.defineProperty(buttons, "scrollIntoView", {
+        configurable: true,
+        value: reveal,
+      });
+      onTestFinished(() => {
+        if (original)
+          Object.defineProperty(buttons, "scrollIntoView", original);
+        else Reflect.deleteProperty(buttons, "scrollIntoView");
+      });
+      await act(async () => pending.resolve());
+      const row = screen.getByRole("button", {
+        name: /^1970-01-01 00:30/,
+        pressed: true,
+      });
+      if (action === "leave") expect(close).toHaveFocus();
+      else if (scrolled) expect(heading).toHaveFocus();
+      else if (browsing) expect(owner).toHaveFocus();
+      else expect(row).toHaveFocus();
+      expect(reveal.mock.contexts).toEqual(
+        action === "stay" || action === "repeat" ? [row] : [],
+      );
+      expect(invoke).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["ERROR 峰值", "模式次数峰值"])(
     "jumps directly to a sparse %s page, reveals its row and keeps evidence on a repeated jump",
     exercisePeakJump,
@@ -11395,7 +11549,7 @@ describe("desktop investigation", () => {
     expect(jump).toHaveTextContent(label);
     expect(screen.getByText("整个文件")).toBeVisible();
     jump.focus();
-    fireEvent.click(jump);
+    fireEvent.click(jump, { detail: 1 });
     const row = (
       await screen.findByText("1970-01-02 01:35", {
         selector: ".bucket time",
@@ -11423,13 +11577,16 @@ describe("desktop investigation", () => {
     const reveal = vi.fn();
     Object.defineProperty(row, "scrollIntoView", { value: reveal });
     jump.focus();
-    fireEvent.click(jump);
+    fireEvent.click(jump, { detail: 1 });
+    expect(jump).toHaveFocus();
     expect(reveal).toHaveBeenCalledWith({
       block: "nearest",
       inline: "nearest",
     });
-    screen.getByRole("button", { name: "十六进制" }).focus();
+    const hex = screen.getByRole("button", { name: "十六进制" });
+    hex.focus();
     fireEvent.click(jump);
+    expect(hex).toHaveFocus();
     expect(reveal).toHaveBeenCalledTimes(1);
     expect(row.parentElement!.scrollTop).toBe(360);
     expect(screen.getByLabelText("日志原文")).toBe(source);
@@ -11459,7 +11616,7 @@ describe("desktop investigation", () => {
     };
     let opens = 0,
       reads = 0;
-    bridge((cmd, args) => {
+    const invoke = bridge((cmd, args) => {
       if (cmd === "open_log")
         return ++opens === 1 ? { ...doc, ...peaks } : { ...doc, id: "13" };
       if (cmd === "timeline_page") {
@@ -11489,7 +11646,7 @@ describe("desktop investigation", () => {
       await screen.findByRole("button", { name: /orders.Service/ }),
     );
     expect(await screen.findByLabelText("日志原文")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: /定位 ERROR 峰值/ }));
+    activatePeak(screen.getByRole("button", { name: /定位 ERROR 峰值/ }));
     expect(screen.queryByLabelText("日志原文")).toBeNull();
     const warn = screen.getByRole("button", {
       name: /定位 WARN 峰值，9 次.*日志本地时间/,
@@ -11497,12 +11654,18 @@ describe("desktop investigation", () => {
     const pattern = screen.getByRole("button", {
       name: "定位 模式次数峰值，7 次，1970-01-01 00:40 日志本地时间",
     });
-    fireEvent.click(series === "WARN" ? warn : pattern);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "重试读取时间线" }),
-    );
+    activatePeak(series === "WARN" ? warn : pattern);
+    const retry = await screen.findByRole("button", { name: "重试读取时间线" });
+    expect(retry).toHaveFocus();
+    invoke.mockClear();
+    activatePeak(series === "WARN" ? pattern : warn);
+    expect(retry).toHaveFocus();
+    expectFreshEnter(retry);
+    expect(invoke).not.toHaveBeenCalled();
+    fireEvent.click(retry);
     await act(async () => late.resolve());
     expect(await screen.findByText("33–33 / 33")).toBeVisible();
+    expect(resultRows("时间线分钟")[0]).toHaveFocus();
     fireEvent.click(series === "WARN" ? pattern : warn);
     expect(reads).toBe(2);
     expect(screen.getByText("1970-01-01 00:40:00 起的一分钟")).toBeVisible();

@@ -253,8 +253,8 @@ function PageJump({
     </>
   );
 }
-function headingVisible(heading?: Element | null) {
-  const box = heading?.getBoundingClientRect();
+function inViewport(element?: Element | null) {
+  const box = element?.getBoundingClientRect();
   return box && box.bottom >= 0 && box.top < window.innerHeight;
 }
 function usePageTurn(
@@ -301,7 +301,7 @@ function usePageTurn(
     if (panel) panel.style.minHeight = "";
     if (
       !current ||
-      (target.destination === "minute" && !headingVisible(heading.current))
+      (target.destination === "minute" && !inViewport(heading.current))
     ) {
       pending.current = null;
       return;
@@ -373,7 +373,7 @@ function usePageTurn(
       };
       focusWhileLoading(keyboard);
     },
-    retry(destination: "entry" | "frequent", keyboard: boolean) {
+    retry(destination: "entry" | "frequent" | "minute", keyboard: boolean) {
       pending.current ??= { page, bucket, destination };
       pending.current.pointerHeight = keyboard
         ? undefined
@@ -664,7 +664,11 @@ function Neighbors({
 
 // Align each list independently. Only scroll the window while focus
 // remains at the jump target or the controls that initiated the step.
-function revealRow(row: HTMLButtonElement | null, origin?: MinuteOrigin) {
+function revealRow(
+  row: HTMLButtonElement | null,
+  origin?: MinuteOrigin,
+  pointerPeak?: HTMLButtonElement | null,
+) {
   const list = row?.parentElement;
   if (!row || !list) return;
   if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop;
@@ -677,11 +681,14 @@ function revealRow(row: HTMLButtonElement | null, origin?: MinuteOrigin) {
   if (origin === "reader") {
     // The heading and row can be more than a window apart. Scroll only
     // as far as needed to keep the scoped pattern alongside the minute.
-    if (headingVisible(panel?.querySelector("h2:focus"))) focusAndReveal(row);
+    if (inViewport(panel?.querySelector("h2:focus"))) focusAndReveal(row);
   } else if (
     origin
       ? revealStepControl(origin)
-      : panel?.querySelector(".peaks button:focus, .patterns h2:focus")
+      : (pointerPeak &&
+          pointerPeak === document.activeElement &&
+          inViewport(pointerPeak)) ||
+        panel?.querySelector(".patterns h2:focus")
   ) {
     row.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }
@@ -807,13 +814,28 @@ function TimelinePanel({
   // A scope change can clear locator feedback above the list. The
   // activated button stays focused even when it is no longer selected.
   const activated = useRef<HTMLButtonElement | null>(null);
+  // Merely tabbing to a peak during a pending read never owns its reveal.
+  const pointerPeak = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
-    revealRow(selectedRow.current, position.origin);
+    revealRow(selectedRow.current, position.origin, pointerPeak.current);
     const button = activated.current;
     activated.current = null;
     if (button && button === document.activeElement && !rowInView(button))
       button.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [position, data, selectedRow]);
+  function locateMinute(start: number, targetPage: number) {
+    if (start === selected) {
+      // Another peak can point at this same minute while the page is
+      // still loading. Reclaim the destination without clearing evidence.
+      if (data) focusAndReveal(selectedRow.current);
+      else if (res.error)
+        focusAndReveal(turn.retryButton.current ?? heading.current);
+      else turn.locateMinute(page, start);
+      return;
+    }
+    turn.locateMinute(targetPage, start);
+    select(start, targetPage);
+  }
   const peakButton = (
     series: "error" | "warn" | "pattern",
     peak: Peak | null,
@@ -832,12 +854,19 @@ function TimelinePanel({
             ? "定位到全文件中故障模式匹配次数最多的一分钟，并列时取最早一分钟"
             : "定位到全文件中该级别事件最多的一分钟，并列时取最早一分钟"
         }
-        onClick={() => {
-          if (selected === peak.start) {
-            revealRow(selectedRow.current);
+        onBlur={() => {
+          pointerPeak.current = null;
+        }}
+        onClick={(event) => {
+          const focused = document.activeElement === event.currentTarget;
+          if (event.detail === 0 && focused) {
+            locateMinute(peak.start, peak.page);
             return;
           }
-          select(peak.start, peak.page);
+          pointerPeak.current = focused ? event.currentTarget : null;
+          if (selected === peak.start)
+            revealRow(selectedRow.current, undefined, pointerPeak.current);
+          else select(peak.start, peak.page);
         }}
       >
         <span>{label}</span>
@@ -902,14 +931,7 @@ function TimelinePanel({
           utc={doc.utc}
           selected={selected}
           invalidate={invalidate}
-          locate={(target) => {
-            if (target.start === selected) {
-              focusAndReveal(selectedRow.current);
-              return;
-            }
-            turn.locateMinute(target.page, target.start);
-            select(target.start, target.page);
-          }}
+          locate={(target) => locateMinute(target.start, target.page)}
         />
       )}
       {(doc.errorPeak || doc.warnPeak || doc.patternPeak) && (
@@ -1024,7 +1046,13 @@ function TimelinePanel({
         <LoadState
           label="时间线"
           error={res.error}
-          retry={(event) => turn.retry("entry", event.detail === 0)}
+          retry={(event) => {
+            const keyboard = event.detail === 0;
+            turn.retry(
+              keyboard && selected !== null ? "minute" : "entry",
+              keyboard,
+            );
+          }}
           retryButton={turn.retryButton}
           waiting={turn.waiting}
         />
