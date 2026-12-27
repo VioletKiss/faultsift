@@ -13058,13 +13058,61 @@ describe("desktop investigation", () => {
     },
   );
 
-  it.each([undefined, 13, "0", "013", "18446744073709551616", "9", doc.id])(
-    "confirms an invalid direct session ID (%s) before loading any evidence",
-    async (id) => {
-      const replacing = id === "9" || id === doc.id;
+  const summaryPeak = { start: -60, page: 0, count: "1" };
+  const summaryLeader = { index: 0, page: 0, count: "2", tied: false };
+  const beyondU64 = "18446744073709551616";
+  it.each([
+    ...[undefined, 13, "0", "013", beyondU64, "9", doc.id].map((id) => ({
+      id,
+    })),
+    { release: false },
+    { name: 12 },
+    { profile: "constructor" },
+    { noHeaders: 0 },
+    { utc: "false" },
+    { bytes: "00" },
+    { events: "invalid" },
+    { missing: -1 },
+    { invalid: beyondU64 },
+    { groups: -1 },
+    { groups: 1.5 },
+    { groups: 16_385 },
+    { grouping: null },
+    ...Object.keys(zeroGrouping).map((key) => ({
+      grouping: { ...zeroGrouping, [key]: undefined },
+    })),
+    { missingSeries: { ...zeroSeries, patterns: "01" } },
+    { invalidSeries: { ...zeroSeries, warn: 0 } },
+    { errorPeak: undefined },
+    { errorPeak: { ...summaryPeak, start: 8_640_000_000_060 } },
+    { warnPeak: { ...summaryPeak, start: -1 } },
+    { patternPeak: { ...summaryPeak, page: 6250 } },
+    { errorPeak: { ...summaryPeak, page: -1 } },
+    { warnPeak: { ...summaryPeak, page: 0.5 } },
+    { patternPeak: { ...summaryPeak, count: "0" } },
+    { globalMostFrequent: undefined },
+    { globalMostFrequent: summaryLeader },
+    ...[
+      { index: 21, page: 1 },
+      { index: 20, page: 0 },
+      { index: 0.5 },
+      { count: "1" },
+      { count: beyondU64 },
+      { tied: 0 },
+    ].map((fields) => ({
+      groups: 21,
+      globalMostFrequent: { ...summaryLeader, ...fields },
+    })),
+  ])(
+    "confirms an invalid direct summary (%#) before loading any evidence",
+    async (fields) => {
+      const replacing =
+        "release" in fields ||
+        ("id" in fields && (fields.id === "9" || fields.id === doc.id));
       const published = { ...doc, id: "14", name: "published.log" };
       const invoke = bridge((cmd) => {
-        if (cmd === "open_log") return { ...doc, id, name: "unverified.log" };
+        if (cmd === "open_log")
+          return { ...doc, id: "13", name: "unverified.log", ...fields };
         if (cmd === "recover_open") return published;
         if (cmd === "timeline_page") return timeline;
         if (cmd === "pattern_page") return patterns;
@@ -13158,9 +13206,43 @@ describe("desktop investigation", () => {
     }
   });
 
+  it("accepts exact summary counts and the last legal peak and leader pages", async () => {
+    const invoke = bridge((cmd) => {
+      if (cmd === "open_log")
+        return {
+          ...doc,
+          bytes: maxU64,
+          events: maxU64,
+          groups: 16_384,
+          warnPeak: { start: -60, page: 6249, count: maxU64 },
+          globalMostFrequent: { ...summaryLeader, index: 16_383, page: 819 },
+        };
+      if (cmd === "timeline_page") return { ...timeline, total: 100_000 };
+      if (cmd === "pattern_page") return { ...patterns, total: 16_384 };
+    });
+    render(<App />);
+    await act(async () => openFile());
+    expect(
+      screen.getByRole("button", {
+        name: /定位 WARN 峰值，18,446,744,073,709,551,615 次，1969-12-31 23:59/,
+      }),
+    ).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "定位全文件最高频 · 2 次" }),
+    ).toBeEnabled();
+    expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+      "begin_open",
+      "open_log",
+      "timeline_page",
+      "pattern_page",
+    ]);
+  });
+
   it.each([
     undefined,
     doc,
+    { ...doc, id: "13", name: "unverified.log", grouping: null },
+    { ...doc, id: "13", name: "unverified.log", groups: 16_385 },
     ...[
       13,
       "0",
@@ -13344,6 +13426,7 @@ describe("desktop investigation", () => {
     doc,
     { ...doc, id: "9" },
     { ...doc, id: "18446744073709551616" },
+    { ...doc, id: "13", patternPeak: { ...summaryPeak, count: beyondU64 } },
   ])(
     "keeps manual confirmation through transport loss but retires it on a terminal response (%#)",
     async (reply) => {

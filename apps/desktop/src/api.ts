@@ -1,6 +1,12 @@
 import { stamp } from "./minute";
 
-export type Profile = "springModern" | "springClassic" | "logback" | "log4j2";
+const profiles = [
+  "springModern",
+  "springClassic",
+  "logback",
+  "log4j2",
+] as const;
+export type Profile = (typeof profiles)[number];
 export type Sample = "first" | "last";
 export type Progress = { scanned: string; total: string; name?: string };
 export type DesktopFailure = {
@@ -38,8 +44,8 @@ export function positiveU64(input: unknown): bigint | null {
   return value <= maxU64 ? value : null;
 }
 
-// A recovered publication must advance the host's checked u64 sequence.
-export function isNewerSession(id: unknown, previousId?: string): id is string {
+// A new publication must advance the host's checked u64 sequence.
+function isNewerSession(id: unknown, previousId?: string): id is string {
   const value = positiveU64(id);
   const previous = previousId === undefined ? 0n : positiveU64(previousId);
   return value !== null && previous !== null && value > previous;
@@ -277,6 +283,18 @@ function usableGroup(row: Group) {
   );
 }
 
+function usableLeader(leader: FrequentPattern, total: number) {
+  return (
+    total >= 2 &&
+    groupIndex(leader?.index) &&
+    Number.isSafeInteger(leader.page) &&
+    leader.page >= 0 &&
+    leader.page * patternPageSize < total &&
+    typeof leader.tied === "boolean" &&
+    (positiveU64(leader.count) ?? 0n) >= 2n
+  );
+}
+
 function usablePatterns(
   data: Commands["pattern_page"][1],
   { page, bucket }: Commands["pattern_page"][0],
@@ -297,16 +315,7 @@ function usablePatterns(
     previous = row.index;
   }
   if (leader == null) return true;
-  if (
-    total < 2 ||
-    !groupIndex(leader.index) ||
-    !Number.isSafeInteger(leader.page) ||
-    leader.page < 0 ||
-    leader.page * patternPageSize >= total ||
-    typeof leader.tied !== "boolean" ||
-    (positiveU64(leader.count) ?? 0n) < 2n
-  )
-    return false;
+  if (!usableLeader(leader, total)) return false;
   const row = rows.find((item) => item.index === leader.index);
   if (page !== leader.page) return !row;
   return (
@@ -354,6 +363,59 @@ function minuteStart(value: number) {
     Number.isSafeInteger(value) &&
     value % 60 === 0 &&
     Number.isFinite(new Date(value * 1000).getTime())
+  );
+}
+
+function usablePeak(peak: Peak | null) {
+  return (
+    peak === null ||
+    (minuteStart(peak?.start) &&
+      Number.isInteger(peak.page) &&
+      peak.page >= 0 &&
+      peak.page * timelinePageSize < timelineLimit &&
+      positiveU64(peak.count) !== null)
+  );
+}
+
+function usableSeries(series: SeriesCounts) {
+  return (
+    unsignedU64(series?.warn) !== null &&
+    unsignedU64(series.error) !== null &&
+    unsignedU64(series.patterns) !== null
+  );
+}
+
+export function usableSummary(data: Summary, previousId?: string) {
+  // App uses the presence of release to distinguish close-only sessions.
+  if (!isNewerSession(data?.id, previousId) || "release" in data) return false;
+  const { grouping, groups, globalMostFrequent: leader } = data;
+  return (
+    typeof data.name === "string" &&
+    profiles.includes(data.profile) &&
+    typeof data.noHeaders === "boolean" &&
+    typeof data.utc === "boolean" &&
+    Number.isInteger(groups) &&
+    groups >= 0 &&
+    groups <= patternLimit &&
+    unsignedU64(data.bytes) !== null &&
+    unsignedU64(data.events) !== null &&
+    unsignedU64(grouping?.eligible) !== null &&
+    unsignedU64(grouping.fallback) !== null &&
+    unsignedU64(grouping.missingLogger) !== null &&
+    unsignedU64(grouping.emptyLogger) !== null &&
+    unsignedU64(grouping.invalidLogger) !== null &&
+    unsignedU64(grouping.noFailureEvidence) !== null &&
+    unsignedU64(data.missing) !== null &&
+    unsignedU64(data.invalid) !== null &&
+    usableSeries(data.missingSeries) &&
+    usableSeries(data.invalidSeries) &&
+    usablePeak(data.errorPeak) &&
+    usablePeak(data.warnPeak) &&
+    usablePeak(data.patternPeak) &&
+    (leader === null ||
+      (usableLeader(leader, groups) &&
+        leader.index < groups &&
+        leader.page === Math.floor(leader.index / patternPageSize)))
   );
 }
 

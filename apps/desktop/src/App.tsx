@@ -11,10 +11,10 @@ import {
   type DesktopFailure,
   desktopFailure,
   isDesktopFailure,
-  isNewerSession,
   type Profile,
   stalePublicationId,
   type Summary,
+  usableSummary,
 } from "./api";
 import { Investigation, replacementReadout } from "./Investigation";
 import { OpenProgress } from "./OpenProgress";
@@ -228,7 +228,7 @@ export default function App() {
         previousId: previous?.id ?? null,
       });
       if (next === null) return "unchanged";
-      if (isNewerSession(next?.id, previous?.id)) {
+      if (usableSummary(next, previous?.id)) {
         setSession(next);
         return "opened";
       }
@@ -298,8 +298,8 @@ export default function App() {
         const next = await call("open_log", { request, profile });
         if (next === null) return;
         // An unusable reply can still follow a successful host publication.
-        if (!isNewerSession(next?.id, session?.id))
-          throw new Error("Invalid open_log session ID");
+        if (!usableSummary(next, session?.id))
+          throw new Error("Invalid open_log summary");
         setSession(next);
       } catch (e) {
         if (registeredWithHost && !isDesktopFailure(e)) {
