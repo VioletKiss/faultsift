@@ -6722,7 +6722,7 @@ describe("desktop investigation", () => {
     ];
     invoke.mockClear();
     locateByte(offset);
-    const reveal = trackSourceScroll();
+    const reveal = trackScroll();
     for (const invalid of [
       null,
       { page },
@@ -8166,7 +8166,9 @@ describe("desktop investigation", () => {
       expectGuardedEscape(panel);
       expect(fireEvent.keyDown(panel, { key: "Escape" })).toBe(false);
       expect(row).toHaveFocus();
+      const reveal = trackScroll();
       await act(async () => late.resolve());
+      expect(reveal).not.toHaveBeenCalled();
       if (outcome === "failure")
         expect(screen.getByRole("button", retry)).toBeVisible();
       else expect(screen.getByLabelText("模式活动")).toBeVisible();
@@ -8377,18 +8379,21 @@ describe("desktop investigation", () => {
       expect(within(next).getByText("7 次")).toBeVisible();
       next.focus();
       fireEvent.click(next);
+      const reveal = trackScroll();
       const retry = { name: "重试读取相邻活跃分钟" };
       const failed = await screen.findByRole("button", retry);
       expect(next).not.toHaveTextContent("7 次");
-      expect(failed).toHaveFocus();
+      expectRetryReveal(reveal, failed);
       fireEvent.click(failed);
       if (result !== "terminal") source.focus();
+      reveal.mockClear();
       await act(async () => pending.resolve());
       if (result === "terminal") {
         expect(screen.queryByRole("button", retry)).toBeNull();
         expect(document.activeElement).toHaveTextContent("无法定位。");
         expect(document.activeElement).toHaveAttribute("tabindex", "-1");
       } else {
+        expect(reveal).not.toHaveBeenCalled();
         expect(source).toHaveFocus();
         expect(!!screen.queryByRole("button", retry)).toBe(result === "fail");
         if (result === "recover") {
@@ -8535,7 +8540,7 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(before);
   });
 
-  function trackSourceScroll() {
+  function trackScroll() {
     // The failure and its button can mount and scroll in the same commit.
     const proto = HTMLElement.prototype;
     const original = Object.getOwnPropertyDescriptor(proto, "scrollIntoView");
@@ -8551,6 +8556,18 @@ describe("desktop investigation", () => {
     return reveal;
   }
 
+  function expectRetryReveal(
+    reveal: ReturnType<typeof trackScroll>,
+    retry: HTMLElement,
+  ) {
+    expect(retry).toHaveFocus();
+    expect(reveal.mock.contexts[0]).toBe(retry.closest('[role="alert"]'));
+    expect(reveal).toHaveBeenCalledExactlyOnceWith({
+      block: "nearest",
+      inline: "nearest",
+    });
+  }
+
   it("skips to retry without activating it and ignores missing and retired source destinations", async () => {
     const late = deferred<unknown>();
     let reads = 0;
@@ -8562,7 +8579,7 @@ describe("desktop investigation", () => {
     });
     const before = invoke.mock.calls.length;
     const skip = expectSourceShortcut("跳到原文");
-    const reveal = trackSourceScroll();
+    const reveal = trackScroll();
     fireEvent.click(screen.getByRole("button", { name: /下一段/ }));
     expectSourceShortcut("正在读取", skip);
     const retry = await screen.findByRole("button", { name: "重试读取原文" });
@@ -8747,7 +8764,7 @@ describe("desktop investigation", () => {
       } else reenterReader();
       expect(heading).toHaveFocus();
       const before = invoke.mock.calls.length;
-      const reveal = trackSourceScroll();
+      const reveal = trackScroll();
       await act(async () => read.resolve());
       expect(heading).toHaveFocus();
       expect(reveal).not.toHaveBeenCalled();
@@ -8805,7 +8822,7 @@ describe("desktop investigation", () => {
       }
       const before = invoke.mock.calls.length;
       const heading = reenterReader();
-      const reveal = trackSourceScroll();
+      const reveal = trackScroll();
       await act(async () => read.resolve());
       expect(heading).toHaveFocus();
       expect(reveal).not.toHaveBeenCalled();
@@ -9389,7 +9406,7 @@ describe("desktop investigation", () => {
   });
 
   it("retries all-untimed activity without replacing evidence or rounding counts", async () => {
-    let fail = true;
+    let attempts = 0;
     const total = "9007199254740993";
     const invoke = bridge((cmd) => {
       if (cmd === "open_log")
@@ -9405,10 +9422,7 @@ describe("desktop investigation", () => {
         return { total: 1, rows: [{ ...group, count: total, global: total }] };
       if (cmd === "source_page") return evidence;
       if (cmd === "pattern_activity") {
-        if (fail) {
-          fail = false;
-          throw temporary;
-        }
+        if (++attempts < 3) throw temporary;
         return { activeMinutes: 0, untimed: total, range: null };
       }
     });
@@ -9422,12 +9436,16 @@ describe("desktop investigation", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: /orders.Service/ }));
     const source = await screen.findByLabelText("日志原文");
-    const retry = await screen.findByRole("button", {
-      name: "重试读取模式活动",
-    });
+    const action = { name: "重试读取模式活动" };
+    const retry = await screen.findByRole("button", action);
     expectFreshEnter(retry);
     fireEvent.click(retry);
+    const reveal = trackScroll();
+    const again = await screen.findByRole("button", action);
+    expectRetryReveal(reveal, again);
+    fireEvent.click(again);
     const summary = await screen.findByLabelText("模式活动");
+    expect(attempts).toBe(3);
     expect(summary).toHaveTextContent("没有可定位的分钟");
     expect(summary).toHaveFocus();
     expect(summary).toHaveTextContent("无有效时间 9,007,199,254,740,993 次");
@@ -12339,8 +12357,9 @@ describe("desktop investigation", () => {
     const retry = await screen.findByRole("button", { name: "重试读取时间线" });
     expect(retry).toHaveFocus();
     invoke.mockClear();
+    const reveal = trackScroll();
     activatePeak(series === "WARN" ? pattern : warn);
-    expect(retry).toHaveFocus();
+    expectRetryReveal(reveal, retry);
     expectFreshEnter(retry);
     expect(invoke).not.toHaveBeenCalled();
     fireEvent.click(retry);
@@ -15466,7 +15485,9 @@ describe("desktop investigation", () => {
       const changed = outcome === "scope" || outcome === "replacement";
       if (changed) await screen.findByText("current.Service");
       if (changed) expect(document.querySelector(".page-wait")).toBeNull();
+      const scroll = trackScroll();
       await act(async () => late.resolve());
+      expect(scroll).not.toHaveBeenCalled();
       expect(status).not.toBeInTheDocument();
       expect(document.querySelector(".page-wait")).toBeNull();
       expect(panel.style.minHeight).toBe("");
@@ -15502,21 +15523,23 @@ describe("desktop investigation", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "时间线下一页" }),
     );
+    const reveal = trackScroll();
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "未能与桌面应用通信",
     );
     expect(screen.queryByText(/private/)).toBeNull();
     expect(screen.queryByLabelText("按本页缩放")).toBeNull();
     const retry = () => screen.getByRole("button", { name: "重试读取时间线" });
-    expect(retry()).toHaveFocus();
+    expectRetryReveal(reveal, retry());
     expectFreshEnter(retry());
     expect(reads).toBe(1);
     fireEvent.click(retry());
     expect(screen.getByRole("heading", { name: "事件时间线" })).toHaveFocus();
+    reveal.mockClear();
     expect(await screen.findByRole("alert")).toHaveTextContent(
       temporary.message,
     );
-    expect(retry()).toHaveFocus();
+    expectRetryReveal(reveal, retry());
     expectFreshEnter(retry());
     expect(reads).toBe(2);
     fireEvent.click(retry());
@@ -15547,10 +15570,11 @@ describe("desktop investigation", () => {
     openFile();
     fireEvent.click(await screen.findByRole("button", { name: /1970-01-01/ }));
     fireEvent.click(await screen.findByRole("button", { name: "模式下一页" }));
+    const reveal = trackScroll();
     const retry = await screen.findByRole("button", {
       name: "重试读取故障模式",
     });
-    expect(retry).toHaveFocus();
+    expectRetryReveal(reveal, retry);
     expectFreshEnter(retry);
     expect(reads).toBe(1);
     fireEvent.click(retry);
@@ -15562,7 +15586,9 @@ describe("desktop investigation", () => {
     expect(reads).toBe(2);
     fireEvent.click(screen.getByRole("button", { name: "全部时间" }));
     expect(await screen.findByText("orders.Service")).toBeVisible();
+    reveal.mockClear();
     await act(async () => late.resolve());
+    expect(reveal).not.toHaveBeenCalled();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByText("整个文件")).toBeVisible();
   });

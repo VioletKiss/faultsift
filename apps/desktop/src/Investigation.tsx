@@ -185,7 +185,7 @@ function useActivityRead<T>(read: () => Promise<T>, invalidate: Invalidate) {
     const panel = region.current;
     if (!panel) return;
     if (error && panel.contains(document.activeElement)) {
-      focusAndReveal(retryButton.current ?? panel);
+      focusReadRetry(retryButton.current, panel);
     } else if (data && document.activeElement === panel) {
       // A held Enter must not activate a restored minute action.
       focusAndReveal(panel);
@@ -354,7 +354,7 @@ function usePageTurn(
       // A direct jump owns only the first failure. An explicit retry
       // chooses the list entry or the pending highest-frequency row.
       if (target.destination === "jump") pending.current = null;
-      if (focused) focusAndReveal(retryButton.current);
+      if (focused) focusReadRetry(retryButton.current);
       return;
     }
     pending.current = null;
@@ -873,7 +873,7 @@ function TimelinePanel({
       // still loading. Reclaim the destination without clearing evidence.
       if (data) focusAndReveal(selectedRow.current);
       else if (res.error)
-        focusAndReveal(turn.retryButton.current ?? heading.current);
+        focusReadRetry(turn.retryButton.current, heading.current);
       else turn.locateMinute(page, start);
       return;
     }
@@ -1223,6 +1223,23 @@ function focusAndReveal(
 ) {
   element?.focus({ preventScroll: true });
   element?.scrollIntoView?.({ block, inline: "nearest" });
+}
+function focusReadRetry(
+  button: HTMLButtonElement | null,
+  fallback: HTMLElement | null = null,
+) {
+  if (!button) return focusAndReveal(fallback);
+  const failure = button.closest(".read-failure");
+  // The centered button can be visible while a wrapped reason is clipped.
+  if (
+    !failure ||
+    failure.getBoundingClientRect().height > window.innerHeight - viewportTop()
+  ) {
+    focusAndReveal(button, "center");
+    return;
+  }
+  button.focus({ preventScroll: true });
+  failure.scrollIntoView?.({ block: "nearest", inline: "nearest" });
 }
 function GroupingDetails({ doc }: { doc: Summary }) {
   const { grouping } = doc;
@@ -2696,21 +2713,6 @@ function SampleHome({
     </button>
   );
 }
-function focusSourceRetry(button: HTMLButtonElement | null) {
-  if (!button) return;
-  const failure = button.closest(".read-failure");
-  // The action is vertically centered beside the reason. Revealing only the
-  // button can leave the last lines of a wrapped message below the window.
-  if (
-    !failure ||
-    failure.getBoundingClientRect().height > window.innerHeight - viewportTop()
-  ) {
-    focusAndReveal(button, "center");
-    return;
-  }
-  button.focus({ preventScroll: true });
-  failure.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-}
 function controlSize(control: Element | null) {
   if (!control) return;
   const { width, height } = control.getBoundingClientRect();
@@ -2847,7 +2849,7 @@ function SourcePanel({
     const { target, ownsFocus } = pending.current;
     const focused = ownsFocus && document.activeElement === heading.current;
     if (!data) {
-      if (res.error && focused) focusSourceRetry(retryButton.current);
+      if (res.error && focused) focusReadRetry(retryButton.current);
       return;
     }
     pending.current = null;
@@ -3052,7 +3054,7 @@ function SourcePanel({
               onKeyDown={preventRepeatedEnter}
               onClick={() => {
                 if (located) revealSource(source.current, "byte", true);
-                else if (canRetry) focusSourceRetry(retryButton.current);
+                else if (canRetry) focusReadRetry(retryButton.current);
                 else focusAndReveal(source.current);
               }}
             >
