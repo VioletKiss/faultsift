@@ -9916,6 +9916,7 @@ describe("desktop investigation", () => {
     await screen.findByRole("button", { name: /orders.Service/ });
     expectUntimedRows(["无效时间", "0", "0", "9,007,199,254,740,993"]);
     expect(screen.queryByRole("group", { name: "全文件分钟峰值" })).toBeNull();
+    expect(screen.queryByLabelText("定位分钟（日志本地时间）")).toBeNull();
     expect(invoke.mock.calls.some(([cmd]) => cmd === "pattern_activity")).toBe(
       false,
     );
@@ -10550,6 +10551,7 @@ describe("desktop investigation", () => {
 
   it("checks the latest peak when two jumps share an in-flight timeline page", async () => {
     const pending = deferred<unknown>();
+    const lookup = deferred<unknown>();
     const invoke = bridge((cmd, args) => {
       if (cmd === "open_log")
         return {
@@ -10559,15 +10561,40 @@ describe("desktop investigation", () => {
         };
       if (cmd === "timeline_page")
         return args.page === 0 ? { ...timeline, total: 18 } : pending.promise;
+      if (cmd === "locate_minute") return lookup.promise;
       if (cmd === "pattern_page") return patterns;
     });
+    const field = () => screen.getByLabelText("定位分钟（日志本地时间）");
+    const submit = () => screen.getByRole("button", { name: "定位" });
+    function expectUnavailable() {
+      expect(field()).toBeDisabled();
+      expect(submit()).toBeDisabled();
+      expect(field()).toHaveValue("");
+      const form = field().closest("form")!;
+      const before = invoke.mock.calls.length;
+      fireEvent.submit(form);
+      expect(invoke).toHaveBeenCalledTimes(before);
+      expect(within(form).queryByRole("status")).toBeNull();
+      expect(within(form).queryByRole("alert")).toBeNull();
+    }
     render(<App />);
     openFile();
     await screen.findByRole("toolbar", { name: "时间线分钟" });
+    fireEvent.change(field(), { target: { value: "1970-01-01 00:01" } });
+    fireEvent.click(submit());
+    expect(screen.getByText("正在定位分钟…")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: /定位 ERROR 峰值/ }));
+    expectUnavailable();
     const warn = screen.getByRole("button", { name: /定位 WARN 峰值/ });
     warn.focus();
     fireEvent.click(warn, { detail: 1 });
+    await act(async () => lookup.resolve(hit({ start: 60, page: 0 })));
+    expectUnavailable();
+    expect(
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === "pattern_page")
+        .map(([, args]) => args.bucket),
+    ).toEqual([null, 1200, 1800]);
     const first = {
       ...timeline.rows[0],
       start: 1200,
@@ -10576,6 +10603,7 @@ describe("desktop investigation", () => {
     };
     await act(async () => pending.resolve({ total: 18, rows: [first] }));
     const retry = screen.getByRole("button", { name: "重试读取时间线" });
+    expectUnavailable();
     expect(warn).toHaveFocus();
     expect(
       invoke.mock.calls.filter(([cmd]) => cmd === "timeline_page"),
@@ -10588,6 +10616,7 @@ describe("desktop investigation", () => {
       ],
     });
     fireEvent.click(retry);
+    expectUnavailable();
     const selected = await screen.findByRole("button", {
       name: /^1970-01-01 00:30/,
       pressed: true,
@@ -10595,6 +10624,16 @@ describe("desktop investigation", () => {
     expect(selected).toHaveFocus();
     expect(invoke.mock.calls).toEqual([
       ["timeline_page", { id: doc.id, page: 1 }],
+    ]);
+    expect(field()).toBeEnabled();
+    expect(field()).toHaveValue("1970-01-01 00:30");
+    expect(submit()).toBeEnabled();
+    invoke.mockClear().mockResolvedValueOnce(hit({ start: 1800, page: 1 }));
+    await act(async () => {
+      fireEvent.click(submit());
+    });
+    expect(invoke.mock.calls).toEqual([
+      ["locate_minute", { id: doc.id, start: 1800 }],
     ]);
   });
 

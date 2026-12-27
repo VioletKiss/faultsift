@@ -28,7 +28,7 @@ export function MinuteLocator({
   invalidate,
 }: {
   id: string;
-  total: number;
+  total: number | undefined;
   utc: boolean;
   selected: number | null;
   reservedHeight?: number;
@@ -90,7 +90,7 @@ export function MinuteLocator({
   }
 
   async function submit() {
-    if (pending.current) return;
+    if (total === undefined || pending.current) return;
     input.current?.focus({ preventScroll: true });
     const start = parseMinute(draft);
     if (start === null) {
@@ -165,6 +165,7 @@ export function MinuteLocator({
       <span>{axis}</span>
       <input
         ref={input}
+        disabled={total === undefined}
         aria-label={`定位分钟（${axis}）`}
         aria-invalid={feedback?.kind === "invalid"}
         aria-describedby={feedback?.kind === "invalid" ? errorId : undefined}
@@ -176,7 +177,11 @@ export function MinuteLocator({
         onFocus={(event) => event.currentTarget.select()}
         onChange={(event) => reset(event.currentTarget.value)}
       />
-      <button type="submit" aria-disabled={feedback?.kind === "loading"}>
+      <button
+        type="submit"
+        disabled={total === undefined}
+        aria-disabled={total === undefined || feedback?.kind === "loading"}
+      >
         定位
       </button>
       {feedback?.kind === "invalid" && (

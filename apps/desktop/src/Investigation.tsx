@@ -973,6 +973,7 @@ function TimelinePanel({
       </button>
     );
   };
+  const hasPeaks = !!(doc.errorPeak || doc.warnPeak || doc.patternPeak);
   const max = timelineMaximum(doc, data?.rows ?? [], pageScale);
   const signal = (b: Bucket, k: "warn" | "error" | "patterns") => (
     <span className={"metric " + k}>
@@ -1022,19 +1023,21 @@ function TimelinePanel({
           </div>
         )}
       </header>
-      {data && data.total > 0 && (
+      {/* A peak guarantees a nonempty timeline. Keep its button under the
+          pointer while the page arrives, without keeping an old lookup. */}
+      {(data ? data.total > 0 : hasPeaks) && (
         <MinuteLocator
-          key={`${page}/${selected}`}
+          key={data ? `${page}/${selected}` : "waiting"}
           reservedHeight={locatorHeight}
           id={doc.id}
-          total={data.total}
+          total={data?.total}
           utc={doc.utc}
-          selected={selected}
+          selected={data ? selected : null}
           invalidate={invalidate}
           locate={(target) => locateMinute(target.start, target.page)}
         />
       )}
-      {(doc.errorPeak || doc.warnPeak || doc.patternPeak) && (
+      {hasPeaks && (
         <div className="peaks" role="group" aria-label="全文件分钟峰值">
           {peakButton("error", doc.errorPeak)}
           {peakButton("warn", doc.warnPeak)}
