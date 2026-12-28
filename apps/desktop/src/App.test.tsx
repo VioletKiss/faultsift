@@ -15451,6 +15451,141 @@ describe("desktop investigation", () => {
     ]);
   });
 
+  const closedSummary = {
+    ...doc,
+    id: "18446744073709551614",
+    name: "closed.log",
+    bytes: "0",
+    events: "0",
+    groups: 0,
+    invalid: "0",
+    grouping: zeroGrouping,
+  };
+  async function releasePublication(path: "direct" | "confirmed" | "stale") {
+    const invoke = bridge(() => {});
+    render(<App />);
+    invoke.mockResolvedValueOnce(undefined);
+    if (path !== "direct") invoke.mockRejectedValueOnce(Error("lost"));
+    if (path === "stale")
+      invoke.mockRejectedValueOnce({ ...changed, closeId: closedSummary.id });
+    else invoke.mockResolvedValueOnce(closedSummary);
+    await act(async () => openFile());
+    const name = path === "stale" ? "关闭失效文件" : "关闭文件";
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name }));
+    });
+    expect(invoke).toHaveBeenLastCalledWith("close_log", {
+      id: closedSummary.id,
+    });
+    return invoke.mockClear();
+  }
+
+  it.each(["direct", "confirmed", "stale"] as const)(
+    "confirms a replay after closing a %s publication and cancelling the picker",
+    async (path) => {
+      const invoke = await releasePublication(path);
+      invoke.mockResolvedValueOnce(undefined).mockResolvedValueOnce(null);
+      await act(async () => openFile());
+      expect(invoke).toHaveBeenCalledTimes(2);
+      invoke
+        .mockClear()
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(closedSummary)
+        .mockResolvedValueOnce({ ...doc, id: maxU64 })
+        .mockResolvedValueOnce(timeline)
+        .mockResolvedValueOnce(patterns);
+      await act(async () => openFile());
+      const request = invoke.mock.calls[0][1].request;
+      expect(invoke.mock.calls).toEqual([
+        ["begin_open", { request }],
+        ["open_log", { request, profile: "springModern" }],
+        ["recover_open", { request, previousId: null }],
+        ["timeline_page", expect.objectContaining({ id: maxU64 })],
+        ["pattern_page", expect.objectContaining({ id: maxU64 })],
+      ]);
+      expect(screen.getByText(doc.name)).toHaveFocus();
+      expect(screen.queryByText(closedSummary.name)).toBeNull();
+    },
+  );
+
+  it.each([
+    ["automatic", "summary"],
+    ["manual", "summary"],
+    ["automatic", "closeId"],
+    ["manual", "closeId"],
+  ])(
+    "rejects a replay after close on %s confirmation of a %s",
+    async (path, kind) => {
+      const invoke = await releasePublication("direct");
+      const manual =
+        path === "manual" ? await loseConfirmation(invoke, null) : null;
+      if (!manual)
+        invoke
+          .mockResolvedValueOnce(undefined)
+          .mockRejectedValueOnce(Error("lost"));
+      if (kind === "summary") invoke.mockResolvedValueOnce(closedSummary);
+      else invoke.mockRejectedValueOnce({ ...changed, closeId: "9" });
+      await act(async () => {
+        if (manual) fireEvent.click(manual.button);
+        else openFile();
+      });
+      if (manual) expect(invoke.mock.calls).toEqual([manual.recovery]);
+      else {
+        expect(invoke).toHaveBeenCalledTimes(3);
+        expect(invoke).toHaveBeenLastCalledWith("recover_open", {
+          request: invoke.mock.calls[0][1].request,
+          previousId: null,
+        });
+      }
+      expect(screen.queryByText(closedSummary.name)).toBeNull();
+      expect(screen.getByRole("alert")).toHaveTextContent("无法确认打开结果");
+      expect(screen.getByRole("button", { name: "关闭提示" })).toHaveFocus();
+      expect(
+        screen.queryByRole("button", { name: /重新确认|关闭.*文件|重试关闭/ }),
+      ).toBeNull();
+      invoke
+        .mockClear()
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce({
+          ...closedSummary,
+          id: maxU64,
+          name: "fresh.log",
+        });
+      await act(async () => openFile());
+      expect(screen.getByText("fresh.log")).toBeVisible();
+      expect(invoke).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("rejects a replay after retirement without trusting a malformed higher ID", async () => {
+    const invoke = await openScopedSample(() => evidence);
+    await loseConfirmation(invoke, doc.id);
+    invoke
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(doc)
+      .mockResolvedValueOnce({ ...doc, id: maxU64, events: null });
+    await act(async () => openFile());
+    expect(invoke).toHaveBeenCalledTimes(3);
+    expect(invoke).toHaveBeenLastCalledWith("recover_open", {
+      request: invoke.mock.calls[0][1].request,
+      previousId: null,
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("无法确认打开结果");
+    expect(screen.queryByText(doc.name)).toBeNull();
+    invoke
+      .mockClear()
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ ...doc, id: maxU64, events: null })
+      .mockResolvedValueOnce({
+        ...closedSummary,
+        id: "18",
+        name: "recovered.log",
+      });
+    await act(async () => openFile());
+    expect(screen.getByText("recovered.log")).toBeVisible();
+    expect(invoke).toHaveBeenCalledTimes(3);
+  });
+
   it("recovers adjacent session IDs at the u64 limit after a stale publication", async () => {
     const previousId = "18446744073709551614";
     const id = "18446744073709551615";

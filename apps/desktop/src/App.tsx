@@ -138,6 +138,9 @@ export default function App() {
   const active = useRef(false);
   const [owner] = useState(() => crypto.randomUUID());
   const attempt = useRef(0n);
+  // Closing or retiring a session clears the reader, but the host's IDs
+  // keep increasing. Only the live predecessor belongs in recover_open.
+  const lastPublicationId = useRef<string | undefined>(undefined);
   const openButton = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
@@ -228,14 +231,16 @@ export default function App() {
         previousId: previous?.id ?? null,
       });
       if (next === null) return "unchanged";
-      if (usableSummary(next, previous?.id)) {
+      if (usableSummary(next, lastPublicationId.current)) {
+        lastPublicationId.current = next.id;
         setSession(next);
         return "opened";
       }
     } catch (error) {
       if (isDesktopFailure(error)) {
-        const id = stalePublicationId(error, previous?.id);
+        const id = stalePublicationId(error, lastPublicationId.current);
         if (id) {
+          lastPublicationId.current = id;
           setSession({ id, release: "changed" });
           return "changed";
         }
@@ -298,8 +303,9 @@ export default function App() {
         const next = await call("open_log", { request, profile });
         if (next === null) return;
         // An unusable reply can still follow a successful host publication.
-        if (!usableSummary(next, session?.id))
+        if (!usableSummary(next, lastPublicationId.current))
           throw new Error("Invalid open_log summary");
+        lastPublicationId.current = next.id;
         setSession(next);
       } catch (e) {
         if (registeredWithHost && !isDesktopFailure(e)) {
