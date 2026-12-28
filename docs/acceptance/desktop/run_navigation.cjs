@@ -218,7 +218,7 @@ async function main() {
           () => pickLogback(frequency),
           () => pickLogback(overlap),
         );
-        assert.equal(report.checks.length, 207);
+        assert.equal(report.checks.length, 209);
       },
     ).finally(async () => {
       const hashes = await Promise.allSettled([

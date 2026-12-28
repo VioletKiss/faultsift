@@ -564,8 +564,12 @@ async function exercisePreviews({
         );
       }
     }
+    return await evaluate("specialReads.calls[0].id");
   } finally {
-    assert(await evaluate("specialReads.restore()"), "restore preview bridge");
+    assert(
+      await evaluate("specialReads.restore() && delete window.specialReads"),
+      "restore preview bridge",
+    );
   }
 }
 
@@ -573,6 +577,7 @@ module.exports = {
   readJump,
   directionFixture,
   verifyDirectionActions,
+  verifyControlJump,
   verifyDirectionJump,
   verifySpecialActions,
   verifySpecialJump,

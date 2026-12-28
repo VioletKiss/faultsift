@@ -46,6 +46,7 @@ const { verifyReaderKey } = require("./reader.cjs");
 const { holdPages, verifyCalls, verifyPending } = require("./paging.cjs");
 const { holdPeak, verifyPeakCalls } = require("./peaks.cjs");
 const { faultSource, verifySourceCalls } = require("./source.cjs");
+const { faultEdges, verifyEdgeCalls } = require("./edges.cjs");
 const {
   faultReplies,
   verifyCalls: verifyReplyCalls,
@@ -4349,7 +4350,42 @@ const sourceReads = [
   },
 ];
 
-async function sourceBridge(step = 0) {
+const installEdges = new Function(
+  "window",
+  "id",
+  `return (${faultEdges})(window, ${installInvoke}, id)`,
+);
+const edgeReads = [
+  {
+    cmd: "source_at_byte",
+    args: { id, index: 0, sample: "first", offset: "8176" },
+    reply: {
+      page: 0,
+      evidence: {
+        start: "0",
+        loggerSpan: { start: 8171, end: 8180 },
+        bytes: [...directionFixture.subarray(0, 8191)],
+      },
+    },
+  },
+  {
+    cmd: "source_page",
+    args: { ...sessionReads.source_page, page: 1 },
+    reply: {
+      start: "8191",
+      continuesPreviousLine: true,
+      startsWithSplitCrlf: false,
+      bytes: [...directionFixture.subarray(8191)],
+    },
+  },
+];
+const edgeBridge = (step) => sourceBridge(step, installEdges, edgeReads);
+
+async function sourceBridge(
+  step = 0,
+  install = installSource,
+  reads = sourceReads,
+) {
   const options = { headers: {} };
   const requests = [];
   let forwarded = 0;
@@ -4365,12 +4401,12 @@ async function sourceBridge(step = 0) {
   });
   const host = Object.freeze({ core });
   const win = { __TAURI__: host };
-  const { report, finish } = installSource(win, id);
+  const { report, finish } = install(win, id);
   function read(request) {
     requests.push(request);
     return win.__TAURI__.core.invoke(request.cmd, request.args, options);
   }
-  for (const prior of sourceReads.slice(0, step)) {
+  for (const prior of reads.slice(0, step)) {
     await read(prior);
     await read(prior);
   }
@@ -4422,41 +4458,107 @@ test("source retries preserve the original highlight, minute and segment replies
   restore();
 });
 
-test("incorrect source reads and unrecognized host evidence never trigger a fault", async () => {
-  const [byte, last, first] = sourceReads.map(({ reply }) => reply);
-  const malformed = [
-    { ...byte, evidence: { ...byte.evidence, bytes: [13] } },
-    { ...last, sampleMinute: { start: 1020 } },
-    { ...first, sampleEnd: "8192" },
-  ];
-  for (const [i, request] of sourceReads.entries()) {
+test("boundary faults change only the first Logger end and split CRLF flag", async () => {
+  const { read, report, restore } = await edgeBridge();
+  const originals = structuredClone(edgeReads);
+  const changed = structuredClone(edgeReads);
+  changed[0].reply.evidence.loggerSpan.end = 8177;
+  changed[1].reply.startsWithSplitCrlf = true;
+  for (const [i, request] of edgeReads.entries()) {
+    assert.deepEqual(await read(request), changed[i].reply);
+    verifyEdgeCalls(id, report, i * 2 + 1);
+    assert.equal(await read(request), request.reply);
+    verifyEdgeCalls(id, report, i * 2 + 2);
+  }
+  assert.deepEqual(edgeReads, originals);
+  const { calls, faults } = report;
+  assert.deepEqual(faults, ["logger", "crlf"]);
+  const change = (i, patch) =>
+    calls.with(i, { ...calls[i], args: { ...calls[i].args, ...patch } });
+  for (const wrong of [
+    { calls: calls.slice(1), faults },
+    { calls: calls.toReversed(), faults },
+    { calls: change(1, { offset: "8179" }), faults },
+    { calls: change(2, { id: previousId }), faults },
+    { calls: change(3, { page: 0 }), faults },
+    { calls, faults: faults.slice(0, 1) },
+    { calls, faults: faults.toReversed() },
+  ])
+    assert.throws(() => verifyEdgeCalls(id, wrong, 4), assert.AssertionError);
+  assert.throws(() => verifyEdgeCalls(id, report, 5), assert.AssertionError);
+  for (const request of edgeReads)
+    assert.equal(await read(request), request.reply);
+  assert.equal(calls.length, 5);
+  assert.throws(() => verifyEdgeCalls(id, report, 4), assert.AssertionError);
+  restore();
+});
+
+async function checkUnmatchedReads(reads, bridge, verify, malformed) {
+  for (const [i, request] of reads.entries()) {
     const { args } = request;
     for (const patch of [
       { cmd: "pattern_page" },
       { args: { ...args, id: previousId } },
       { args: { ...args, index: 1 } },
       { args: { ...args, sample: args.sample === "last" ? "first" : "last" } },
-      { args: i ? { ...args, page: 1 } : { ...args, offset: "8193" } },
+      {
+        args:
+          "page" in args
+            ? { ...args, page: 1 - args.page }
+            : { ...args, offset: String(Number(args.offset) + 1) },
+      },
       { reply: null },
-      { reply: malformed[i] },
+      ...malformed[i].map((reply) => ({ reply })),
     ]) {
-      const { read, report, restore } = await sourceBridge(i);
+      const { read, report, restore } = await bridge(i);
       const wrong = { ...request, ...patch };
       assert.equal(await read(wrong), wrong.reply);
       assert.equal(await read(request), request.reply);
       assert.equal(report.faults.length, i);
-      assert.throws(
-        () => verifySourceCalls(id, report, i * 2 + 2),
-        assert.AssertionError,
-      );
+      assert.throws(() => verify(id, report, i * 2 + 2), assert.AssertionError);
       restore();
     }
   }
+}
+
+test("incorrect source reads and unrecognized host evidence never trigger a fault", async () => {
+  const [byte, last, first] = sourceReads.map(({ reply }) => reply);
+  await checkUnmatchedReads(sourceReads, sourceBridge, verifySourceCalls, [
+    [{ ...byte, evidence: { ...byte.evidence, bytes: [13] } }],
+    [{ ...last, sampleMinute: { start: 1020 } }],
+    [{ ...first, sampleEnd: "8192" }],
+  ]);
 });
 
-test("source rejection and delivery after cleanup preserve the native result", async () => {
-  for (const [i, request] of sourceReads.entries()) {
-    const rejected = await sourceBridge(i);
+test("boundary faults require the exact jump, Logger bytes and continuation", async () => {
+  const [byte, page] = edgeReads.map(({ reply }) => reply);
+  const { evidence } = byte;
+  const jump = (patch) => ({ ...byte, evidence: { ...evidence, ...patch } });
+  await checkUnmatchedReads(edgeReads, edgeBridge, verifyEdgeCalls, [
+    [
+      { ...byte, page: 1 },
+      jump({ start: "1" }),
+      jump({ loggerSpan: { start: 8172, end: 8180 } }),
+      jump({ loggerSpan: { start: 8171, end: 8179 } }),
+      jump({ bytes: evidence.bytes.slice(0, -1) }),
+      ...[8176, 8177, 8178, 8179].map((i) =>
+        jump({ bytes: evidence.bytes.with(i, 0) }),
+      ),
+    ],
+    [
+      { ...page, start: "8192" },
+      { ...page, continuesPreviousLine: false },
+      { ...page, startsWithSplitCrlf: true },
+      { ...page, bytes: page.bytes.slice(0, -1) },
+      { ...page, bytes: page.bytes.with(0, 10) },
+      { ...page, bytes: page.bytes.with(1, 0) },
+    ],
+  ]);
+});
+
+async function checkSourceCleanup(reads, bridge) {
+  for (const [i, request] of reads.entries()) {
+    const rejected = await bridge(i);
     const error = new Error("source read failed");
     await assert.rejects(
       rejected.read({ ...request, reply: Promise.reject(error) }),
@@ -4465,7 +4567,7 @@ test("source rejection and delivery after cleanup preserve the native result", a
     assert.equal(rejected.report.faults.length, i);
     rejected.restore();
 
-    const late = await sourceBridge(i);
+    const late = await bridge(i);
     const { promise, resolve } = Promise.withResolvers();
     const pending = late.read({ ...request, reply: promise });
     late.restore();
@@ -4473,6 +4575,11 @@ test("source rejection and delivery after cleanup preserve the native result", a
     assert.equal(await pending, request.reply);
     assert.equal(late.report.faults.length, i);
   }
+}
+
+test("source rejection and delivery after cleanup preserve the native result", async () => {
+  await checkSourceCleanup(sourceReads, sourceBridge);
+  await checkSourceCleanup(edgeReads, edgeBridge);
 });
 
 const {

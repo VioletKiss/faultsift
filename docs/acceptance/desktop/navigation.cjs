@@ -16,6 +16,7 @@ const { exerciseReplies } = require("./replies.cjs");
 const { exercisePeaks } = require("./peaks.cjs");
 const { exerciseOverlap } = require("./overlap.cjs");
 const { exerciseSource } = require("./source.cjs");
+const { exerciseEdges } = require("./edges.cjs");
 const { exercisePreviews } = require("./preview.cjs");
 const {
   checkActivity,
@@ -1277,7 +1278,7 @@ async function verifyNavigation(
   resize(compact);
   await wait("compact preview window", "innerWidth===660 && innerHeight===520");
   await pickPreviews();
-  await exercisePreviews({
+  const previewSession = await exercisePreviews({
     evaluate,
     wait,
     enter,
@@ -1285,6 +1286,15 @@ async function verifyNavigation(
     pressEnter,
     checks,
     pickDirections,
+  });
+  await exerciseEdges({
+    evaluate,
+    wait,
+    enter,
+    send,
+    submitByte,
+    checks,
+    session: previewSession,
   });
   resize(viewports[0]);
   await wait("wide class window", "innerWidth===1050 && innerHeight===680");
