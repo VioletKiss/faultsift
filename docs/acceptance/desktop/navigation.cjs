@@ -16,6 +16,7 @@ const { exerciseReplies } = require("./replies.cjs");
 const { exercisePeaks } = require("./peaks.cjs");
 const { exerciseOverlap } = require("./overlap.cjs");
 const { exerciseSource } = require("./source.cjs");
+const { exerciseDeparture } = require("./departure.cjs");
 const { exerciseEdges } = require("./edges.cjs");
 const { exercisePreviews } = require("./preview.cjs");
 const {
@@ -1348,6 +1349,15 @@ async function verifyNavigation(
     recordInput,
   });
   await exerciseSource({ evaluate, wait, enter, submitByte, checks, session });
+  await exerciseDeparture({
+    evaluate,
+    wait,
+    enter,
+    pressEnter,
+    submitByte,
+    checks,
+    session,
+  });
   await exerciseOverlap({
     evaluate,
     wait,

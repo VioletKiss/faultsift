@@ -4401,7 +4401,7 @@ async function sourceBridge(
   });
   const host = Object.freeze({ core });
   const win = { __TAURI__: host };
-  const { report, finish } = install(win, id);
+  const bridge = install(win, id);
   function read(request) {
     requests.push(request);
     return win.__TAURI__.core.invoke(request.cmd, request.args, options);
@@ -4412,9 +4412,9 @@ async function sourceBridge(
   }
   return {
     read,
-    report,
+    ...bridge,
     restore() {
-      assert(finish());
+      assert(bridge.finish());
       assert.equal(win.__TAURI__, host);
       assert.equal(forwarded, requests.length);
     },
@@ -4580,6 +4580,178 @@ async function checkSourceCleanup(reads, bridge) {
 test("source rejection and delivery after cleanup preserve the native result", async () => {
   await checkSourceCleanup(sourceReads, sourceBridge);
   await checkSourceCleanup(edgeReads, edgeBridge);
+});
+
+const { holdDeparture, verifyDepartureCalls } = require("./departure.cjs");
+const installDeparture = new Function(
+  "window",
+  "id",
+  `return (${holdDeparture})(window, ${installInvoke}, id)`,
+);
+const departureCalls = [
+  { cmd: "pattern_page", args: { ...peakPage, page: 1 } },
+  { cmd: "pattern_page", args: peakPage },
+  { cmd: "pattern_neighbors", args: { id, index: 0, bucket: 1020 } },
+  { cmd: "source_page", args: sessionReads.source_page },
+  { cmd: "pattern_activity", args: sessionReads.pattern_activity },
+  { cmd: "locate_minute", args: lookupArgs },
+  { cmd: "source_at_byte", args: sourceReads[0].args },
+];
+
+async function departureBridge(slot = 0) {
+  const bridge = await sourceBridge(0, installDeparture);
+  for (const prior of departureCalls.slice(0, slot)) await bridge.read(prior);
+  return bridge;
+}
+
+test("only the three successful navigation replies wait for release after scrolling", async () => {
+  const { read, held, release, calls, restore } = await departureBridge();
+  const replies = new Map([
+    [0, patternsReply],
+    [5, lookupReply],
+    [6, sourceReads[0].reply],
+  ]);
+  for (const [i, request] of departureCalls.entries()) {
+    if (!replies.has(i)) {
+      const reply = {};
+      assert.equal(await read({ ...request, reply }), reply);
+      continue;
+    }
+    const { promise, resolve } = Promise.withResolvers();
+    let delivered = false;
+    const pending = read({ ...request, reply: promise }).then((reply) => {
+      delivered = true;
+      return reply;
+    });
+    assert(!held() && !release());
+    resolve(replies.get(i));
+    await new Promise(setImmediate);
+    assert(held() && !delivered);
+    verifyDepartureCalls(id, calls, i + 1);
+    assert(release());
+    assert.equal(await pending, replies.get(i));
+    assert(!held() && !release());
+  }
+  for (const [i, reply] of replies)
+    assert.equal(await read({ ...departureCalls[i], reply }), reply);
+  assert.deepEqual(calls, [...departureCalls, departureCalls[0]]);
+  assert.throws(
+    () => verifyDepartureCalls(id, calls, 7),
+    assert.AssertionError,
+  );
+  restore();
+});
+
+test("wrong, empty and rejected navigation reads pass through at every pause", async () => {
+  for (const [slot, changes] of [
+    [0, [{ page: 0 }, { bucket: 180 }]],
+    [5, [{ start: 180 }]],
+    [6, [{ index: 1 }, { sample: "last" }, { offset: 8192 }]],
+  ]) {
+    const request = departureCalls[slot];
+    for (const patch of [
+      { cmd: "timeline_page" },
+      ...[{ id: previousId }, ...changes].map((change) => ({
+        args: { ...request.args, ...change },
+      })),
+      { reply: null },
+    ]) {
+      const { read, held, release, restore } = await departureBridge(slot);
+      const wrong = { ...request, reply: {}, ...patch };
+      assert.equal(await read(wrong), wrong.reply);
+      assert(!held() && !release());
+      restore();
+    }
+    const { read, held, restore } = await departureBridge(slot);
+    const error = new Error("navigation failed");
+    await assert.rejects(
+      read({ ...request, reply: Promise.reject(error) }),
+      (e) => e === error,
+    );
+    assert(!held());
+    restore();
+  }
+});
+
+test("only a confirmed 00:17 hit can pause the repeated minute lookup", async () => {
+  for (const reply of [
+    { ...lookupReply, exact: { start: 180, page: 0 } },
+    { ...lookupReply, exact: { ...exact, page: 1 } },
+    { ...lookupReply, exact: { ...exact, page: "0" } },
+    { exact: null, previous: { start: 180, page: 0 }, next: null },
+    { ...lookupReply, previous: exact },
+    { ...lookupReply, next: exact },
+    { exact, previous: null },
+    { exact, next: null },
+    {},
+  ]) {
+    const { read, held, restore } = await departureBridge(5);
+    const pending = read({ ...departureCalls[5], reply });
+    await new Promise(setImmediate);
+    const paused = held();
+    restore();
+    assert.equal(await pending, reply);
+    assert.equal(paused, false);
+  }
+});
+
+test("departure cleanup frees a held reply and cannot strand a late one", async () => {
+  for (const early of [true, false]) {
+    const { read, held, release, restore } = await departureBridge();
+    const { promise, resolve } = Promise.withResolvers();
+    const pending = read({ ...departureCalls[0], reply: promise });
+    if (!early) {
+      resolve(patternsReply);
+      await new Promise(setImmediate);
+      assert(held());
+    }
+    restore();
+    if (early) resolve(patternsReply);
+    assert.equal(await pending, patternsReply);
+    assert(!held() && !release());
+  }
+});
+
+test("departure checkpoints allow reordering only the three selection reads", () => {
+  const calls = departureCalls;
+  const reject = (wrong, count = 7, session = id) =>
+    assert.throws(
+      () => verifyDepartureCalls(session, wrong, count),
+      assert.AssertionError,
+    );
+  for (const count of [1, 2, 5, 6, 7]) {
+    const prefix = calls.slice(0, count);
+    verifyDepartureCalls(id, prefix, count);
+    reject(prefix.slice(0, -1), count);
+    reject([...prefix, calls[0]], count);
+  }
+  for (const count of [0, 3, 4, 8]) reject(calls.slice(0, count), count);
+  for (const session of [0, 1, "0", "01"])
+    reject(
+      [{ cmd: "pattern_page", args: { ...peakPage, page: 1, id: session } }],
+      1,
+      session,
+    );
+  const swap = (i, j) => calls.with(i, calls[j]).with(j, calls[i]);
+  verifyDepartureCalls(id, swap(2, 4), 7);
+  const change = (i, patch) =>
+    calls.with(i, { ...calls[i], args: { ...calls[i].args, ...patch } });
+  for (const wrong of [
+    swap(0, 1),
+    swap(1, 2),
+    swap(4, 5),
+    swap(5, 6),
+    calls.with(2, calls[4]),
+    change(0, { bucket: 180 }),
+    change(1, { page: 1 }),
+    change(2, { index: 1 }),
+    change(3, { sample: "last" }),
+    change(4, { bucket: 1020 }),
+    calls.with(5, { cmd: "locate_minute", args: { id } }),
+    change(5, { id: previousId }),
+    change(6, { offset: 8192 }),
+  ])
+    reject(wrong);
 });
 
 const {
