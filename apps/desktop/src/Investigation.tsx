@@ -2914,6 +2914,7 @@ function SourcePanel({
   const [hex, setHex] = useState(false);
   const source = useRef<HTMLPreElement>(null);
   const reader = useRef<HTMLDivElement>(null);
+  const waitingScroll = useRef<number | null>(null);
   const navigation = useRef<HTMLElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
   const pending = useRef<{
@@ -2956,16 +2957,30 @@ function SourcePanel({
       revealTextByte(source.current, data.bytes, target.index);
   }, [data, hex, address]);
   useLayoutEffect(() => {
-    if (!data && !res.error) return;
+    if (!data && !res.error) {
+      waitingScroll.current = window.scrollY;
+      return;
+    }
+    const initial = waitingScroll.current;
+    waitingScroll.current = null;
     if (reader.current) reader.current.style.minHeight = "";
     // Previous should show the lines immediately before the page we left.
     if (data && source.current)
       source.current.scrollTop = alignEnd ? source.current.scrollHeight : 0;
+    // The heading can be far above a visible pager. Only retire the reveal
+    // after scrolling back past the entire panel. Keep the jump for retry.
+    if (initial !== null && window.scrollY < initial) {
+      const panel = reader.current?.closest("section");
+      if (panel && panel.getBoundingClientRect().top >= window.innerHeight) {
+        if (pending.current) pending.current.ownsFocus = false;
+        return;
+      }
+    }
     const active = document.activeElement;
     if (active && navigation.current?.contains(active)) {
       active.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     }
-  }, [data, res.error, alignEnd]);
+  }, [data, res.error, alignEnd, request, sample]);
   // A jump owns the edge only while this view keeps uninterrupted focus.
   // Re-entering the reader later is ordinary browsing.
   useLayoutEffect(

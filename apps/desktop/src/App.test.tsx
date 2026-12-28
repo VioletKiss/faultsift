@@ -9543,6 +9543,155 @@ describe("desktop investigation", () => {
     expect(invoke).toHaveBeenCalledTimes(before);
   });
 
+  function sourceViewport() {
+    const heading = screen.getByRole("heading", { name: "原文上下文" });
+    const panel = heading.closest(".evidence")!;
+    vi.stubGlobal("innerHeight", 600);
+    vi.stubGlobal("scrollY", 2100);
+    const top = () => 1000 - window.scrollY;
+    panel.getBoundingClientRect = () => new DOMRect(0, top(), 500, 1680);
+    heading.getBoundingClientRect = () => new DOMRect(0, top() + 16, 200, 24);
+    const scroll = vi.fn();
+    vi.stubGlobal("scrollBy", scroll);
+    const reveal = trackScroll();
+    async function deliver(reply: () => void, position = "hidden") {
+      expectSourceLoading(true);
+      reveal.mockClear();
+      const active = document.activeElement;
+      // One visible pixel of panel still counts, even with the heading hidden.
+      if (position !== "stationary")
+        vi.stubGlobal("scrollY", position === "partial" ? 401 : 400);
+      await act(async () => reply());
+      expectSourceLoading(false);
+      if (position === "hidden") {
+        expect(active).toHaveFocus();
+        expect(reveal).not.toHaveBeenCalled();
+        expect(scroll).not.toHaveBeenCalled();
+        vi.stubGlobal("scrollY", 1000);
+      } else {
+        expect(reveal.mock.contexts).toEqual([
+          screen.getByLabelText("日志原文"),
+        ]);
+      }
+    }
+    return { heading, reveal, deliver };
+  }
+
+  it.each(["hidden", "retry", "partial", "stationary"])(
+    "respects the source viewport during a delayed byte jump (%s)",
+    async (action) => {
+      let read = deferred<boolean>();
+      const invoke = await openScopedSample(
+        () => evidence,
+        async () => {
+          if (!(await read.promise)) throw temporary;
+          return {
+            page: 1,
+            evidence: {
+              ...evidence,
+              start: "8192",
+              bytes: [66, 67],
+              selectedEnd: 0,
+              previous: true,
+            },
+          };
+        },
+      );
+      const { heading, reveal, deliver } = sourceViewport();
+      const measure = vi
+        .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+        .mockImplementation(function (this: HTMLElement) {
+          return this.matches("[data-byte-target]")
+            ? new DOMRect(0, 500, 30, 20)
+            : new DOMRect();
+        });
+      onTestFinished(() => measure.mockRestore());
+      const skip = expectSourceShortcut("跳到原文");
+      invoke.mockClear();
+      locateByte("8193");
+      const failures = action === "retry" ? 2 : 0;
+      for (let i = 0; i < failures; i++) {
+        expect(heading).toHaveFocus();
+        await deliver(() => read.resolve(false));
+        fireEvent.click(expectSourceShortcut("跳到重试", skip));
+        const retry = screen.getByRole("button", { name: "重试读取原文" });
+        expectRetryReveal(reveal, retry);
+        read = deferred<boolean>();
+        fireEvent.click(retry);
+      }
+      expect(heading).toHaveFocus();
+      expectSourceShortcut("正在读取", skip);
+      const position = action === "retry" ? "hidden" : action;
+      await deliver(() => read.resolve(true), position);
+      const pane = screen.getByLabelText("日志原文");
+      expect(pane.querySelector("[data-byte-target]")).toHaveTextContent("43");
+      expect(pane.scrollTop).toBeGreaterThan(0);
+      expect(byteField()).toHaveValue("8193");
+      if (position === "hidden")
+        fireEvent.click(expectSourceShortcut("跳到标记", skip));
+      expect(pane).toHaveFocus();
+      expect(invoke.mock.calls).toEqual(
+        Array(failures + 1).fill([
+          "source_at_byte",
+          { id: doc.id, index: 0, sample: "first", offset: "8193" },
+        ]),
+      );
+    },
+  );
+
+  it.each([-1, 1])(
+    "respects the source viewport during a delayed page turn (%i)",
+    async (page) => {
+      let read = deferred<boolean>();
+      const sample = { ...evidence, sampleStart: "8192", sampleEnd: "8193" };
+      const invoke = await openScopedSample(async (args) => {
+        if (!args.page) return { ...sample, start: "8192", previous: true };
+        if (!(await read.promise)) throw temporary;
+        if (page === 1)
+          return { ...sample, start: "16384", previous: true, selectedEnd: 0 };
+        return { ...sample, bytes: [80], selectedStart: 1 };
+      });
+      const { heading, deliver } = sourceViewport();
+      const height = vi
+        .spyOn(HTMLPreElement.prototype, "scrollHeight", "get")
+        .mockReturnValue(1200);
+      onTestFinished(() => height.mockRestore());
+      const button = screen.getByRole("button", {
+        name: page === 1 ? /下一段/ : /上一段/,
+      });
+      const pager = button.closest("nav")!;
+      const reader = screen.getByLabelText("日志原文").parentElement!;
+      reader.getBoundingClientRect = () => new DOMRect(0, -120, 500, 600);
+      pager.getBoundingClientRect = () => new DOMRect(0, 480, 500, 70);
+      invoke.mockClear();
+      button.focus();
+      fireEvent.click(button);
+      expect(button).toHaveFocus();
+      expect(pager.style.minHeight).toBe("70px");
+      expect(reader.style.minHeight).toBe("600px");
+      await deliver(() => read.resolve(page === -1));
+      expect(pager.style.minHeight).toBe("");
+      expect(reader.style.minHeight).toBe("");
+      if (page === 1) {
+        read = deferred<boolean>();
+        fireEvent.click(expectSourceShortcut("跳到重试"));
+        fireEvent.click(screen.getByRole("button", { name: "重试读取原文" }));
+        expect(heading).toHaveFocus();
+        await deliver(() => read.resolve(true));
+      }
+      const pane = screen.getByLabelText("日志原文");
+      expect(pane).toHaveTextContent(page === 1 ? "A" : "P");
+      expect(pane.scrollTop).toBe(page === 1 ? 0 : 1200);
+      const request = [
+        "source_page",
+        { id: doc.id, index: 0, sample: "first", page },
+      ];
+      expect(invoke.mock.calls).toEqual(
+        page === 1 ? [request, request] : [request],
+      );
+    },
+  );
+
   function reenterReader() {
     const heading = screen.getByRole("heading", { name: "原文上下文" });
     expect(heading).toHaveFocus();
