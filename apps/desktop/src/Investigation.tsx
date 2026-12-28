@@ -75,7 +75,6 @@ type FrequencyJump = {
   leader: FrequentPattern;
   total: number;
   leftHeading?: boolean;
-  headingVisible?: boolean;
 };
 type ScopeLink = {
   control: Ref<HTMLButtonElement>;
@@ -337,6 +336,7 @@ function usePageTurn(
         destination: -1 | 1 | "entry" | "minute" | "frequent" | "jump";
         pointerHeight?: number;
         leftHeading?: boolean;
+        headingVisible?: boolean;
         keyboardRetry?: boolean;
       })
     | null
@@ -354,8 +354,13 @@ function usePageTurn(
     const current = target.page === page && target.bucket === bucket;
     const jump = frequency?.current;
     if (current && !data && !error) {
-      // A visible pointer action can start with its heading offscreen.
-      if (jump) jump.headingVisible = inViewport(heading.current);
+      // A visible pager can start with its heading offscreen. Only compare
+      // explicit turns and retries, not implicit entry or minute navigation.
+      if (
+        target.destination !== "minute" &&
+        (target.destination !== "entry" || target.keyboardRetry !== undefined)
+      )
+        target.headingVisible ??= inViewport(heading.current);
       const space = waiting.current;
       if (!space || target.pointerHeight === undefined) return;
       // Keep the notice in the space vacated by the list or failure.
@@ -376,7 +381,8 @@ function usePageTurn(
       pending.current = null;
       return;
     }
-    if (jump?.headingVisible && !inViewport(heading.current)) {
+    const scrolledAway = target.headingVisible && !inViewport(heading.current);
+    if (jump && scrolledAway) {
       // The leader is selected in a later render. Retire both focus
       // transfers without cancelling that selection or a fresh retry.
       jump.leftHeading = true;
@@ -387,11 +393,11 @@ function usePageTurn(
       // A direct jump owns only the first failure. An explicit retry
       // chooses the list entry or the pending highest-frequency row.
       if (target.destination === "jump") pending.current = null;
-      if (focused) focusReadRetry(retryButton.current);
+      if (focused && !scrolledAway) focusReadRetry(retryButton.current);
       return;
     }
     pending.current = null;
-    if (!data || !focused) return;
+    if (!data || !focused || scrolledAway) return;
     // A numeric jump stays on the heading. The frequency action selects
     // its own row once the page arrives.
     if (target.destination === "jump" || target.destination === "frequent")
@@ -475,6 +481,7 @@ function usePageTurn(
     retry(destination: "entry" | "frequent" | "minute", keyboard: boolean) {
       pending.current ??= { page, bucket, destination };
       pending.current.leftHeading = false;
+      pending.current.headingVisible = undefined;
       pending.current.keyboardRetry = keyboard;
       pending.current.pointerHeight = keyboard
         ? undefined

@@ -11606,6 +11606,127 @@ describe("desktop investigation", () => {
     },
   );
 
+  it.each([
+    ["时间线", "下一页", "turn", "hidden"],
+    ["模式", "上一页", "edge", "covered"],
+    ["时间线", "上一页", "turn", "failure"],
+    ["模式", "下一页", "retry", "failure"],
+    ["模式", "上一页", "retry", "hidden"],
+    ["时间线", "下一页", "retry", "covered"],
+    ["时间线", "页码", "jump", "failure"],
+    ["模式", "页码", "jump", "failure"],
+    ["模式", "页码", "retry", "hidden"],
+    ["时间线", "下一页", "turn", "partial"],
+    ["模式", "上一页", "turn", "offscreen start"],
+    ["时间线", "上一页", "retry", "offscreen start"],
+  ])(
+    "respects scrolling during %s%s paging (%s, %s)",
+    async (label, control, action, outcome) => {
+      const time = label === "时间线";
+      const { invoke } = openThreePages(time ? 16 : 20);
+      const next = await screen.findByRole("button", {
+        name: label + "下一页",
+      });
+      const panel = next.closest("section")!;
+      const list = within(panel);
+      const heading = list.getByRole("heading");
+      const arrow = (direction: string) =>
+        list.getByRole("button", { name: label + direction });
+      const retry = () => list.getByRole("button", { name: /^重试读取/ });
+      const placeHeading = (bottom: number) => {
+        heading.getBoundingClientRect = () =>
+          new DOMRect(0, bottom - 20, 200, 20);
+      };
+      const edge = action === "edge";
+      const previous = control === "上一页";
+      if (previous) {
+        await act(async () => fireEvent.click(next));
+        if (!edge) await act(async () => fireEvent.click(arrow("下一页")));
+      }
+      const partial = outcome === "partial";
+      if (partial || outcome === "covered")
+        await startTimelineReplacement(invoke);
+      vi.spyOn(panel, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 0, 600, 372),
+      );
+      const number = control === "页码";
+      const offscreen = outcome === "offscreen start";
+      const pointer = offscreen || !time;
+      const start = () => {
+        if (number) {
+          const input = list.getByLabelText(label + "页码");
+          input.focus();
+          fireEvent.change(input, { target: { value: "2" } });
+          fireEvent.submit(input.closest("form")!);
+        } else {
+          arrow(control).focus();
+          fireEvent.click(arrow(control), { detail: pointer ? 1 : 0 });
+        }
+      };
+      if (action === "retry") {
+        // The failed attempt and its retry start with opposite visibility.
+        placeHeading(offscreen ? 140 : 0);
+        invoke.mockRejectedValueOnce(temporary);
+        await act(async () => start());
+        expect(retry()).toHaveFocus();
+      }
+      const late = deferred<void>();
+      const read = invoke.getMockImplementation()!;
+      const reads = invoke.mock.calls.length;
+      const failed = outcome === "failure";
+      invoke.mockImplementationOnce(async (cmd, args) => {
+        await late.promise;
+        if (failed) throw temporary;
+        return read(cmd, args);
+      });
+      placeHeading(offscreen ? 0 : 140);
+      if (action === "retry")
+        fireEvent.click(retry(), { detail: pointer ? 1 : 0 });
+      else start();
+      expect(heading).toHaveFocus();
+      const status = list.getByRole("status");
+      const waiting = status.parentElement!;
+      expect(waiting.classList.contains("page-wait")).toBe(
+        pointer && action !== "jump",
+      );
+      if (!number && action !== "retry")
+        expect(panel.style.minHeight).toBe("372px");
+      placeHeading(partial ? 78 : outcome === "covered" ? 77 : 0);
+      const reveal = trackScroll();
+      await act(async () => late.resolve());
+      expect(status).not.toBeInTheDocument();
+      expect(panel.style.minHeight).toBe("");
+      expect(waiting).not.toHaveClass("page-wait");
+      expect(waiting.style.minHeight).toBe("");
+      if (!partial && !offscreen) {
+        expect(heading).toHaveFocus();
+        expect(reveal).not.toHaveBeenCalled();
+      }
+      if (failed) {
+        expect(list.getByRole("alert")).toHaveTextContent(temporary.message);
+        placeHeading(140);
+        retry().focus();
+        await act(async () => fireEvent.click(retry()));
+      }
+      expect(list.getByLabelText(label + "页码")).toHaveValue(edge ? "1" : "2");
+      const [first] = resultRows(time ? "时间线分钟" : "故障模式列表");
+      expect(first).toHaveAttribute("aria-pressed", "false");
+      if (edge) expect(arrow(control)).toBeDisabled();
+      if (failed || partial || offscreen)
+        expect(number ? first : arrow(control)).toHaveFocus();
+      expect(invoke).toHaveBeenCalledTimes(reads + 1 + Number(failed));
+      const attempts = 1 + Number(action === "retry") + Number(failed);
+      expect(
+        invoke.mock.calls
+          .filter(([cmd]) => cmd === (time ? "timeline_page" : "pattern_page"))
+          .map(([, args]) => args.page),
+      ).toEqual([
+        ...(previous ? (edge ? [0, 1] : [0, 1, 2]) : [0]),
+        ...Array(attempts).fill(edge ? 0 : 1),
+      ]);
+    },
+  );
+
   it.each(["success", "failure", "scope"])(
     "leaves a newer focus alone during a delayed pattern turn (%s)",
     async (outcome) => {
