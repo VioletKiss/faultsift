@@ -7,6 +7,19 @@ export function viewportTop() {
   );
 }
 
+export function inViewport(element?: Element | null) {
+  if (!element) return false;
+  const box = element.getBoundingClientRect();
+  if (box.top >= window.innerHeight || (box.top < 0 && box.bottom <= 0))
+    return false;
+  // Scroll padding reserves extra room for focus and cancellation errors.
+  // Even a sliver below the actual banner still counts as visible.
+  const banner = element
+    .closest(".app")
+    ?.querySelector(".replacement-progress");
+  return !banner || box.bottom > banner.getBoundingClientRect().bottom;
+}
+
 export function rowInView(row: HTMLButtonElement) {
   const list = row.parentElement;
   if (!list) return false;

@@ -12,6 +12,7 @@ import {
   revealNavigationFeedback,
   useNavigationInput,
 } from "./useNavigationInput";
+import { inViewport } from "./viewport";
 
 type Feedback =
   | { kind: "invalid" | "loading" }
@@ -32,7 +33,7 @@ export function MinuteLocator({
   utc: boolean;
   selected: number | null;
   reservedHeight?: number;
-  locate: (target: MinutePosition) => void;
+  locate: (target: MinutePosition, reveal: boolean) => void;
   invalidate: (error: DesktopFailure) => void;
 }) {
   const axis = utc ? "UTC" : "日志本地时间";
@@ -84,9 +85,9 @@ export function MinuteLocator({
     setDraft(value);
   }
 
-  function navigate(target: MinutePosition) {
+  function navigate(target: MinutePosition, reveal = true) {
     reset(stamp(target.start).slice(0, -3));
-    locate(target);
+    locate(target, reveal);
   }
 
   async function submit() {
@@ -107,8 +108,13 @@ export function MinuteLocator({
       const result = await readMinuteLookup({ id, start }, total);
       if (pending.current !== ticket) return;
       pending.current = null;
-      if (result.exact) navigate(result.exact);
-      else setFeedback({ kind: "gap", options: result });
+      if (result.exact) {
+        // The loading notice can move the window too. Compare against
+        // its settled position and allow even a partially visible field.
+        const reveal =
+          window.scrollY === lookupScroll.current || inViewport(input.current);
+        navigate(result.exact, reveal);
+      } else setFeedback({ kind: "gap", options: result });
     } catch (reason) {
       if (pending.current !== ticket) return;
       pending.current = null;

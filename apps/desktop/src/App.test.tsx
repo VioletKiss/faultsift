@@ -10652,6 +10652,133 @@ describe("desktop investigation", () => {
     },
   );
 
+  it.each(["hidden", "covered", "partial", "loading adjustment"])(
+    "keeps evidence on a repeated exact minute lookup (%s)",
+    async (view) => {
+      const reply = deferred<unknown>();
+      const { field, submit, invoke } = await openLocator(() => reply.promise);
+      const [row] = resultRows("时间线分钟");
+      fireEvent.click(row);
+      fireEvent.click(await screen.findByText("orders.Service"));
+      const source = await screen.findByLabelText("日志原文");
+      if (view === "covered" || view === "partial")
+        await startTimelineReplacement(invoke);
+      const input = field();
+      const scroll = minuteViewport(input);
+      invoke.mockClear();
+      submit("1969-12-31 23:59");
+      expect(scroll).toHaveBeenCalledExactlyOnceWith(0, 24);
+      if (view === "loading adjustment") {
+        // The viewport shrank, but only the loading message moved the window.
+        vi.stubGlobal("innerHeight", 450);
+      } else {
+        // The banner ends at 77, before the 83px scroll padding.
+        const bottom = view === "hidden" ? 0 : view === "covered" ? 77 : 78;
+        vi.stubGlobal("scrollY", 514 - bottom);
+        fireEvent.scroll(window);
+      }
+      const reveal = trackScroll();
+      await act(async () => reply.resolve(hit(earlier)));
+      expect(screen.getByLabelText("日志原文")).toBe(source);
+      expect(row).toHaveAttribute("aria-pressed", "true");
+      expect(invoke.mock.calls).toEqual([
+        ["locate_minute", { id: doc.id, start: earlier.start }],
+      ]);
+      expect(scroll).toHaveBeenCalledTimes(1);
+      const away = view === "hidden" || view === "covered";
+      expect(away ? input : row).toHaveFocus();
+      expect(reveal.mock.contexts).toEqual(away ? [] : [row]);
+    },
+  );
+
+  it("selects a new exact minute on the current page without scrolling back", async () => {
+    const reply = deferred<unknown>();
+    const { field, submit, requests } = await openLocator(() => reply.promise);
+    const scroll = minuteViewport(field());
+    const heading = screen.getByRole("heading", { name: "事件时间线" });
+    const focus = vi.spyOn(heading, "focus");
+    submit("1969-12-31 23:59");
+    vi.stubGlobal("scrollY", 530);
+    fireEvent.scroll(window);
+    const reveal = trackScroll();
+    await act(async () => reply.resolve(hit(earlier)));
+    expect(heading).toHaveFocus();
+    expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+    expect(reveal).not.toHaveBeenCalled();
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(resultRows("时间线分钟")[0]).toHaveAttribute("aria-pressed", "true");
+    expect(requests("timeline_page")).toHaveLength(1);
+    expect(requests("pattern_page").map((a) => a.bucket)).toEqual([null, -60]);
+  });
+
+  it.each(["success", "retry"])(
+    "respects scrolling during an exact minute lookup through page load (%s)",
+    async (outcome) => {
+      const reply = deferred<unknown>();
+      const page = deferred<void>();
+      const lookup = vi.fn(() => reply.promise);
+      const read = vi.fn(() => page.promise);
+      const retry = outcome === "retry";
+      if (retry) {
+        lookup.mockRejectedValueOnce(temporary);
+        read.mockImplementationOnce(async () => {
+          await page.promise;
+          throw temporary;
+        });
+      }
+      const { field, submit, requests } = await openLocator(
+        lookup,
+        false,
+        read,
+      );
+      const scroll = minuteViewport(field());
+      vi.stubGlobal("innerHeight", 430);
+      submit("1970-01-01 00:30");
+      if (retry) {
+        const button = await screen.findByText("重试定位分钟");
+        button.focus();
+        fireEvent.click(button);
+      }
+      expect(field()).toHaveFocus();
+      // Scroll the field below the window but leave the heading in view.
+      vi.stubGlobal("scrollY", 0);
+      fireEvent.scroll(window);
+      scroll.mockClear();
+      const reveal = trackScroll();
+      const heading = screen.getByRole("heading", { name: "事件时间线" });
+      heading.getBoundingClientRect = () => new DOMRect(0, 360, 200, 20);
+      await act(async () => reply.resolve(hit(distant)));
+      expect(heading).toHaveFocus();
+      expect(requests("timeline_page").map((a) => a.page)).toEqual([0, 2]);
+      const top = vi
+        .spyOn(HTMLElement.prototype, "offsetTop", "get")
+        .mockReturnValue(180);
+      onTestFinished(() => top.mockRestore());
+      await act(async () => page.resolve());
+      expect(heading).toHaveFocus();
+      expect(reveal).not.toHaveBeenCalled();
+      expect(scroll).not.toHaveBeenCalled();
+      if (retry) {
+        const button = screen.getByRole("button", { name: "重试读取时间线" });
+        button.focus();
+        await act(async () => fireEvent.click(button));
+      }
+      const rows = resultRows("时间线分钟");
+      expect(tabStops(rows)).toEqual([-1, 0]);
+      expect(rows[1]).toHaveAttribute("aria-pressed", "true");
+      expect(rows[1].parentElement!.scrollTop).toBe(180);
+      expect(retry ? rows[1] : heading).toHaveFocus();
+      expect(requests("locate_minute")).toHaveLength(retry ? 2 : 1);
+      expect(requests("timeline_page").map((a) => a.page)).toEqual(
+        retry ? [0, 2, 2] : [0, 2],
+      );
+      expect(requests("pattern_page").map((a) => a.bucket)).toEqual([
+        null,
+        1800,
+      ]);
+    },
+  );
+
   it.each(["invalid", "gap", "pending", "retry"])(
     "keeps the clicked minute in place when retiring locator feedback (%s)",
     async (state) => {

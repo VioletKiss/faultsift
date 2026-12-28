@@ -44,7 +44,12 @@ import {
   ByteValue,
 } from "./ByteJump";
 import { ResultRows } from "./ResultRows";
-import { followVisibleOnResize, rowInView, viewportTop } from "./viewport";
+import {
+  followVisibleOnResize,
+  inViewport,
+  rowInView,
+  viewportTop,
+} from "./viewport";
 import { preventRepeatedEnter, useNavigationInput } from "./useNavigationInput";
 import { stamp } from "./minute";
 import {
@@ -304,18 +309,6 @@ function PageJump({
       )}
     </>
   );
-}
-function inViewport(element?: Element | null) {
-  if (!element) return false;
-  const box = element.getBoundingClientRect();
-  if (box.top >= window.innerHeight || (box.top < 0 && box.bottom <= 0))
-    return false;
-  // Scroll padding reserves extra room for focus and cancellation errors.
-  // Even a sliver below the actual banner still counts as visible.
-  const banner = element
-    .closest(".app")
-    ?.querySelector(".replacement-progress");
-  return !banner || box.bottom > banner.getBoundingClientRect().bottom;
 }
 function usePageTurn(
   heading: RefObject<HTMLHeadingElement | null>,
@@ -991,8 +984,9 @@ function TimelinePanel({
     if (button && button === document.activeElement && !rowInView(button))
       button.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [position, data, selectedRow]);
-  function locateMinute(start: number, targetPage: number) {
+  function locateMinute(start: number, targetPage: number, reveal = true) {
     if (start === selected) {
+      if (!reveal) return;
       // Another peak can point at this same minute while the page is
       // still loading. Reclaim the destination without clearing evidence.
       if (data) focusAndReveal(selectedRow.current);
@@ -1001,7 +995,10 @@ function TimelinePanel({
       else turn.locateMinute(page, start);
       return;
     }
-    turn.locateMinute(targetPage, start);
+    // A new scope replaces the locator. Park focus before it unmounts,
+    // without handing it on to the row when the user scrolled away.
+    if (reveal) turn.locateMinute(targetPage, start);
+    else heading.current?.focus({ preventScroll: true });
     select(start, targetPage);
   }
   const peakButton = (
@@ -1106,7 +1103,9 @@ function TimelinePanel({
           utc={doc.utc}
           selected={data ? selected : null}
           invalidate={invalidate}
-          locate={(target) => locateMinute(target.start, target.page)}
+          locate={(target, reveal) =>
+            locateMinute(target.start, target.page, reveal)
+          }
         />
       )}
       {hasPeaks && (
